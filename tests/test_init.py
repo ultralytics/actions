@@ -2,8 +2,7 @@
 
 import importlib
 import re
-
-import pytest
+from pathlib import Path
 
 from actions import __version__
 from actions.utils import (
@@ -66,22 +65,13 @@ def test_all_modules_importable():
 
 
 def test_cli_entry_points():
-    """Test that CLI entry points are defined in pyproject.toml."""
-    from pathlib import Path
+    """Test every console script in pyproject.toml resolves to a callable."""
+    content = (Path(__file__).parents[1] / "pyproject.toml").read_text()
+    section = content.split("[project.scripts]\n", 1)[1].split("\n[", 1)[0]
+    scripts = dict(re.findall(r'^(\S+) = "([\w.]+:\w+)"$', section, re.MULTILINE))
 
-    pyproject_path = Path(__file__).parents[1] / "pyproject.toml"
-    if not pyproject_path.exists():
-        pytest.skip("pyproject.toml not found")
-
-    content = pyproject_path.read_text()
-    expected_names = [
-        "ultralytics-actions-first-interaction",
-        "ultralytics-actions-summarize-pr",
-        "ultralytics-actions-summarize-release",
-        "ultralytics-actions-update-markdown-code-blocks",
-        "ultralytics-actions-github-report",
-        "ultralytics-actions-info",
-    ]
-
-    for name in expected_names:
-        assert name in content, f"Entry point {name} not found in pyproject.toml"
+    assert len(scripts) == len(section.strip().splitlines()), "unparsed [project.scripts] line"
+    assert "ultralytics-actions-info" in scripts
+    for name, target in scripts.items():
+        module, attr = target.split(":")
+        assert callable(getattr(importlib.import_module(module), attr, None)), f"{name} -> {target} is not callable"
