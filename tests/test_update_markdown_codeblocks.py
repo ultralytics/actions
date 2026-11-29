@@ -148,8 +148,21 @@ def test_main_skips_symlinked_markdown(tmp_path):
     assert mock_process.call_args.args[0] == target
 
 
-def test_main_real_files():
-    """Test main function on actual repository Markdown files."""
-    # Run main on current directory which contains README.md and other Markdown files
-    # This provides real-world test coverage of the entire pipeline
-    main(process_python=True, process_bash=True, verbose=False)
+def test_main_formats_code_blocks(tmp_path, monkeypatch):
+    """Test the CLI formats Python blocks with ruff and the docstring formatter, then removes its temp files."""
+    monkeypatch.chdir(tmp_path)  # temp_code_blocks is created in the working directory
+    doc = tmp_path / "docs" / "guide.md"
+    doc.parent.mkdir()
+    doc.write_text(
+        "# Guide\n\n"
+        "```python\nimport os,sys\ndef f( x ):\n    '''do it'''\n    return x\n```\n\n"
+        "```bash\necho  hi\n```\n",
+        encoding="utf-8",
+    )
+
+    main(root_dir=tmp_path)
+
+    text = doc.read_text(encoding="utf-8")
+    assert '```python\nimport os\nimport sys\n\n\ndef f(x):\n    """Do it."""\n    return x\n```' in text
+    assert "```bash\necho" in text
+    assert not (tmp_path / "temp_code_blocks").exists()

@@ -1,5 +1,9 @@
 # Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 
+import sys
+
+import pytest
+
 # Import CLI command modules
 from actions import (
     first_interaction,
@@ -85,3 +89,112 @@ def test_docstring_formatter_keeps_colons_in_param_continuations():
         once = format_python_docstrings.format_docstring(text, 8, 120, '"""', "")
         assert kept in once and "|:" not in once
         assert format_python_docstrings.format_docstring(once[3:-3], 8, 120, '"""', "") == once
+
+
+DOCSTRING_SOURCE = """'''Module docstrings are left alone.'''
+
+
+class Model:
+    '''a model with a long summary line that needs wrapping because it is much too long for the width
+
+    Extra description paragraph that also runs long enough that it must be wrapped onto more lines here.
+    - first list item
+    - second list item
+
+    ```python
+    model = Model()   # fenced code is kept verbatim
+    ```
+    | col | val |
+    |-----|-----|
+    root
+    └── leaf
+
+    Attributes:
+        name (str): The model name, described at length so that the hanging indent has to wrap it.
+          ...and an odd continuation line.
+
+    Methods:
+        run: Run it.
+    '''
+
+    def predict(self, x, *args, **kwargs):
+        r'''Predict.
+
+        Arguments:
+            x (int): Input.
+            *args: Extra args.
+            **kwargs (dict): Keyword args.
+                - nested bullet
+
+        Return:
+            (int): Output.
+
+        Raises:
+            ValueError: If bad.
+
+        Usage:
+            >>> Model().predict(1)
+
+        Note:
+            Keep this.
+
+        Reference:
+            https://example.com
+        '''
+
+    async def stream(self):
+        '''Yields:
+        int: Values.
+        '''
+
+    def numpy_style(self):
+        '''Numpy docstrings are skipped.
+
+        Parameters
+        ----------
+        x : int
+        '''
+
+    def empty(self):
+        ''' '''
+"""
+DOCSTRING_CHANGES = (  # (before, after) for every docstring the formatter rewrites at --line-width=80
+    ("much too long for the width\n", "much\n    too long for the width.\n"),
+    ("it must be wrapped onto", "it must be\n    wrapped onto"),
+    ("hanging indent has to wrap it.\n          ...and", "hanging\n            indent has to wrap it. ...and"),
+    ("Arguments:", "Args:"),
+    ("Return:", "Returns:"),
+    ("Usage:", "Examples:"),
+    ("Note:", "Notes:"),
+    ("Reference:", "References:"),
+    ("'''Yields:\n        int: Values.\n", "'''\n        Yields:\n            int: Values.\n"),
+    ("''' '''", "''''''"),
+)
+
+
+def test_docstring_formatter_cli_checks_then_formats_tree(tmp_path, monkeypatch, capsys):
+    """Test the CLI finds Python files, reports them in --check mode, rewrites them, and then checks clean."""
+    file = tmp_path / "pkg" / "mod.py"
+    (tmp_path / "pkg" / "__pycache__").mkdir(parents=True)
+    (tmp_path / "pkg" / "__pycache__" / "skip.py").write_text(DOCSTRING_SOURCE)
+    (tmp_path / "pkg" / "notes.txt").write_text(DOCSTRING_SOURCE)
+    file.write_text(DOCSTRING_SOURCE)
+    expected = DOCSTRING_SOURCE
+    for before, after in DOCSTRING_CHANGES:
+        assert before in expected
+        expected = expected.replace(before, after)
+
+    def cli(*args):
+        """Run the console script in-process and return its output."""
+        monkeypatch.setattr(sys, "argv", ["ultralytics-actions-format-python-docstrings", *args])
+        format_python_docstrings.main()
+        return capsys.readouterr().out
+
+    with pytest.raises(SystemExit):
+        cli("--check", "--line-width=80", str(tmp_path))
+    assert file.read_text() == DOCSTRING_SOURCE
+    assert "1 file reformatted" in cli("--line-width=80", str(tmp_path))
+    assert file.read_text() == expected
+    assert (tmp_path / "pkg" / "__pycache__" / "skip.py").read_text() == DOCSTRING_SOURCE
+    assert "1 file left unchanged" in cli("--check", "--line-width=80", str(file))
+    assert "No Python files found" in cli(str(tmp_path / "pkg" / "notes.txt"))

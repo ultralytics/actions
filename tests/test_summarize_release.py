@@ -7,6 +7,7 @@ from actions.summarize_release import (
     generate_release_summary,
     get_prs_between_tags,
     get_release_diff,
+    main,
 )
 from actions.utils import Action
 
@@ -154,3 +155,33 @@ def test_create_github_release_retries_server_error(mock_sleep):
     assert mock_event.post.call_count == 2
     mock_sleep.assert_called_once_with(30)
     mock_event.get.assert_called_once_with("https://api.github.com/repos/test/repo/releases/tags/v1.1.0", hard=True)
+
+
+@patch("actions.summarize_release.time.sleep")
+def test_main_publishes_release_with_prs_and_new_contributors(mock_sleep, github_api, monkeypatch):
+    """Test the release CLI lists merged PRs, credits first-time contributors, and publishes the release."""
+    routes, calls = github_api
+    pr = {"number": 3, "title": "Add feature", "body": "Adds it", "user": {"login": "dev"}, "merged_at": "2026-01-01"}
+    pr.update(merge_commit_sha="c1", html_url="https://github.com/o/r/pull/3")
+    search = "search/issues?q=repo:o/r+author:dev+is:pr+is:merged&sort=created&order=asc"
+    routes.update(
+        {
+            ("get", "repos/o/r/compare/v1.0.0...v1.1.0"): (
+                200,
+                {"commits": [{"sha": "c1", "commit": {"message": "Add (#3)"}}]},
+            ),
+            ("get", "repos/o/r/commits/c1/pulls"): (200, [pr]),
+            ("get", search): (200, {"total_count": 1, "items": [{"number": 3}]}),
+            ("post", "repos/o/r/releases"): (201, {}),
+        }
+    )
+    monkeypatch.setattr("actions.summarize_release.CURRENT_TAG", "v1.1.0")
+    monkeypatch.setattr("actions.summarize_release.PREVIOUS_TAG", "v1.0.0")
+    with patch("actions.summarize_release.get_response", return_value="## 🌟 Summary"):
+        main(token="t", event_name="push", event_data={"repository": {"full_name": "o/r"}})
+
+    release = calls[-1][2]
+    assert calls[-1][:2] == ("post", "repos/o/r/releases")
+    assert release["tag_name"] == "v1.1.0" and release["name"].startswith("v1.1.0 - ")
+    assert "* Add feature by @dev in https://github.com/o/r/pull/3" in release["body"]
+    assert "* @dev made their first contribution in https://github.com/o/r/pull/3" in release["body"]

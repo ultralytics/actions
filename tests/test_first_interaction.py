@@ -470,3 +470,137 @@ def test_review_agent_tools_can_list_and_read_changed_file_diffs():
     late_diff = handlers["read_diff"](path="nested/late.py", start_line=None, end_line=None)
     assert "R   10 +value = 2" in late_diff
     assert "L   10 -value = 1" in late_diff
+
+
+def test_main_pr_open_summarizes_labels_greets_and_reviews(github_api, monkeypatch):
+    """Test a PR open runs summary, labels, greeting, and a review that supersedes the bot's prior review end to end."""
+    diff = "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1,2 +1,3 @@\n x = 1\n-y = 2\n+y = 3\n+z = 4\n"
+    pr = {
+        "number": 7,
+        "state": "open",
+        "title": "Fix y",
+        "body": "Fixes y.",
+        "labels": [],
+        "user": {"login": "contrib"},
+    }
+    head = "f" * 40  # absent from this checkout, so the review reads files through the API
+    pr.update(base={"sha": "base"}, head={"sha": head, "repo": {"full_name": "fork/repo"}})
+    prior = f"{review_pr.REVIEW_MARKER}\n\nOld finding"
+    routes, calls = github_api
+    monkeypatch.setattr("actions.utils.openai_utils.OPENAI_API_KEY", "key")
+    routes.update(
+        {
+            ("post", "graphql"): (200, {"data": {"viewer": {"login": "bot"}}}),
+            ("get", "repos/org/repo/labels"): (200, [{"name": "bug", "description": "Broken"}, {"name": "docs"}]),
+            ("get", "repos/org/repo/pulls/7"): (200, pr),
+            ("get", f"repos/org/repo/compare/base...{head}"): (200, diff),
+            ("post", "repos/org/repo/issues/7/labels"): (200, {}),
+            ("patch", "repos/org/repo/pulls/7"): (200, {}),
+            ("post", "repos/org/repo/issues/7/comments"): (201, {}),
+            ("get", "repos/org/repo/pulls/7/reviews"): (
+                200,
+                [{"id": 1, "state": "APPROVED", "commit_id": "a" * 40, "body": prior, "user": {"login": "bot"}}],
+            ),
+            ("get", "repos/org/repo/pulls/7/comments"): (200, [{"id": 4, "pull_request_review_id": 1}]),
+            ("put", "repos/org/repo/pulls/7/reviews/1/dismissals"): (200, {}),
+            ("post", "repos/org/repo/pulls/7/reviews"): (200, {}),
+            ("delete", "repos/org/repo/pulls/comments/4"): (204, {}),
+        },
+    )
+    comment = {"file": "app.py", "line": 2, "side": "RIGHT", "severity": "MEDIUM", "start_line": None}
+    comments = [
+        {**comment, "message": "y should stay 2", "suggestion": "y = 2"},
+        {**comment, "message": "duplicate", "suggestion": None},
+        {**comment, "file": "other.py", "message": "not in diff", "suggestion": None},
+        {**comment, "line": 99, "message": "line not in diff", "suggestion": None},
+        {**comment, "side": "LEFT", "message": "old value", "suggestion": "y = 4"},
+        {**comment, "line": 3, "start_line": 3, "message": "bad range", "suggestion": None},
+    ]
+    with patch("actions.utils.openai_utils.get_response") as llm, patch(
+        "actions.review_pr.get_agent_response"
+    ) as agent:
+        llm.return_value = {"summary": "Changes y.", "labels": ["BUG", "Alert"]}
+        agent.return_value = {"summary": "One issue.", "comments": comments}
+        first_interaction.main(
+            token="t",
+            event_name="pull_request",
+            event_data={
+                "action": "opened",
+                "repository": {"full_name": "org/repo", "language": "Python"},
+                "pull_request": pr,
+            },
+        )
+
+    writes = [(method, url, body) for method, url, body in calls if method != "get" and url != "graphql"]
+    assert writes[:3] == [
+        (
+            "patch",
+            "repos/org/repo/pulls/7",
+            {
+                "body": f"Fixes y.\n\n{first_interaction.SUMMARY_MARKER}\n\n{first_interaction.ACTIONS_CREDIT}\n\nChanges y."
+            },
+        ),
+        ("post", "repos/org/repo/issues/7/labels", {"labels": ["bug"]}),  # unknown and unoffered labels dropped
+        (
+            "post",
+            "repos/org/repo/issues/7/comments",
+            {"body": first_interaction.get_pr_first_comment_template("org/repo", "contrib")},
+        ),
+    ]
+    assert [(method, url) for method, url, _ in writes[3:]] == [
+        ("put", "repos/org/repo/pulls/7/reviews/1/dismissals"),
+        ("post", "repos/org/repo/pulls/7/reviews"),
+        ("delete", "repos/org/repo/pulls/comments/4"),  # old inline comments go only after the new review posts
+    ]
+    review = writes[4][2]
+    assert review["event"] == "COMMENT" and review["commit_id"] == head
+    assert review["body"].startswith(f"{review_pr.REVIEW_MARKER} 2")
+    assert [(c["path"], c["line"], c["side"]) for c in review["comments"]] == [
+        ("app.py", 2, "RIGHT"),
+        ("app.py", 2, "LEFT"),
+        ("app.py", 3, "RIGHT"),
+    ]
+    assert "```suggestion\ny = 2\n```" in review["comments"][0]["body"]
+    assert "suggestion" not in review["comments"][1]["body"]  # GitHub rejects suggestions on removed lines
+
+
+@pytest.mark.parametrize("issue_type", ["issues", "discussion"])
+def test_main_alert_hides_and_locks_non_member_content(github_api, monkeypatch, issue_type):
+    """Test an Alert label from the model rewrites, closes, locks, and blocks for issues and discussions."""
+    item = {"number": 3, "node_id": "N", "title": "spam", "body": "buy now", "user": {"login": "spammer"}}
+    key = "issue" if issue_type == "issues" else "discussion"
+    labels = {"data": {"repository": {"labels": {"nodes": [{"name": "Alert", "id": "L1"}]}}}}
+    routes, calls = github_api
+    monkeypatch.setattr("actions.utils.openai_utils.OPENAI_API_KEY", "key")
+    routes.update(
+        {
+            ("post", "graphql"): (200, labels),
+            ("get", "repos/org/repo/labels"): (200, [{"name": "Alert", "description": "Spam"}]),
+            ("post", "repos/org/repo/issues/3/labels"): (200, {}),
+            ("patch", "repos/org/repo/issues/3"): (200, {}),
+            ("put", "repos/org/repo/issues/3/lock"): (200, {}),
+            ("put", "orgs/org/blocks/spammer"): (204, {}),
+        },
+    )
+    monkeypatch.setattr("actions.first_interaction.BLOCK_USER", True)
+    with patch("actions.first_interaction.get_response", return_value={"labels": ["Alert"], "first_comment": "Hi"}):
+        first_interaction.main(
+            token="t",
+            event_name=issue_type,
+            event_data={"action": "opened", "repository": {"full_name": "org/repo"}, key: item},
+        )
+
+    writes = [(method, url) for method, url, body in calls if method != "get"]
+    if issue_type == "issues":
+        assert writes[1:] == [
+            ("post", "repos/org/repo/issues/3/labels"),
+            ("patch", "repos/org/repo/issues/3"),  # title and body replaced
+            ("patch", "repos/org/repo/issues/3"),  # closed
+            ("put", "repos/org/repo/issues/3/lock"),
+            ("put", "orgs/org/blocks/spammer"),
+        ]
+    else:
+        mutations = [body for method, url, body in calls if url == "graphql" and "mutation" in body["query"]]
+        assert len(mutations) == 4  # label, update, close, and lock run as GraphQL mutations
+        assert writes[-1] == ("put", "orgs/org/blocks/spammer")
+    assert not any(url.endswith("/comments") for _, url in writes)  # flagged content gets no greeting
