@@ -13,10 +13,10 @@ Set `activate-environment: false` when the job manages its own environment (self
 
 ## Inputs
 
-| Input                  | Description                               | Required | Default                       |
-| ---------------------- | ----------------------------------------- | -------- | ----------------------------- |
-| `python-version`       | Python version for uv commands            | No       | Newest preinstalled on runner |
-| `activate-environment` | Create and activate a venv                | No       | `true`                        |
-| `venv-path`            | Directory for the activated venv          | No       | `$RUNNER_TEMP/.venv`           |
-| `enable-cache`         | Cache uv downloads between workflow runs  | No       | `false`                       |
-| `ignore-empty-workdir` | Suppress warnings for an empty workdir    | No       | `false`                       |
+| Input                  | Description                              | Required | Default                       |
+| ---------------------- | ---------------------------------------- | -------- | ----------------------------- |
+| `python-version`       | Python version for uv commands           | No       | Newest preinstalled on runner |
+| `activate-environment` | Create and activate a venv               | No       | `true`                        |
+| `venv-path`            | Directory for the activated venv         | No       | `$RUNNER_TEMP/.venv`          |
+| `enable-cache`         | Cache uv downloads between workflow runs | No       | `false`                       |
+| `ignore-empty-workdir` | Suppress warnings for an empty workdir   | No       | `false`                       |
