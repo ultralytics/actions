@@ -110,15 +110,19 @@ def test_ledger_preserves_existing_schema_and_never_creates_missing_file():
 
 
 @pytest.mark.parametrize(
-    ("total", "sha", "message"), [(2, "head", "returned 1 of 2"), (1, "moved", "different PR head")]
+    ("total", "sha", "more", "message"),
+    [
+        (2, "head", False, "returned 1 of 2"),
+        (1, "moved", False, "different PR head"),
+        (100, "head", True, "different PR head"),
+    ],
 )
-def test_contributors_rejects_an_incomplete_or_changed_commit_list(total, sha, message):
-    """Require the same head and every commit before checking the ledger."""
+def test_contributors_rejects_an_incomplete_or_changed_commit_list(total, sha, more, message):
+    """Require one complete snapshot at the expected head before checking the ledger."""
     source = action()
-    source.get.side_effect = [
-        pr_response({"id": 1, "login": "person"}, total),
-        response(data=[{"sha": sha}]),
-    ]
+    page = response(data=[{"sha": sha}] * (100 if more else 1))
+    page.links = {"next": {"url": "next-page"}} if more else {}
+    source.get.side_effect = [pr_response({"id": 1, "login": "person"}, total), page]
 
     with pytest.raises(RuntimeError, match=message):
         cla._contributors(source, 7)
