@@ -62,9 +62,8 @@ def _enabled(name: str) -> bool:
 
 def _ruff_check() -> list[str]:
     """Return the ruff check command, targeting Python 3.8 unless the repository declares its own version."""
-    declared = re.compile(
-        r"""^\s*(requires-python|target-version)\s*=\s*["']""", re.MULTILINE
-    )  # a string, not Black's list
+    # A quoted value only: Black's `target-version` is a list and declares nothing about the code's own floor
+    declared = re.compile(r"""^\s*(requires-python|target-version)\s*=\s*["']""", re.MULTILINE)
     for name in ("pyproject.toml", "ruff.toml", ".ruff.toml"):
         path = Path(name)
         if path.is_file() and declared.search(path.read_text(encoding="utf-8")):
