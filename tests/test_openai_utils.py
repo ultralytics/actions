@@ -506,7 +506,7 @@ def test_get_response_anthropic(mock_post):
 
     assert result == "Test response from Claude"
     printed = "\n".join(str(c.args[0]) for c in mock_print.call_args_list if c.args)
-    # Cache reads/writes fold into input, reads at 0.1x and writes at 1.25x, matching ultralytics/assistant telemetry
+    # Cache reads/writes fold into input, reads at 0.1x and writes at 1.25x, matching ultralytics/automations telemetry
     assert "1000→20 tokens (90% cached, 5% cache write), $0.00091" in printed
     mock_post.assert_called_once()
     assert mock_post.call_args[0][0] == "https://api.anthropic.com/v1/messages"

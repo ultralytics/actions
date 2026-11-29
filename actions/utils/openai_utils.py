@@ -272,7 +272,7 @@ def _normalize_usage_tokens(usage: dict) -> tuple[int, int, int]:
     """Return input, cache-read, and cache-write tokens for OpenAI Responses or Anthropic Messages usage shapes.
 
     Anthropic reports cache reads/writes outside input_tokens, so both fold back into the input total and reads count as
-    cached — the same normalization ultralytics/assistant applies, keeping cross-repo telemetry identical.
+    cached — the same normalization ultralytics/automations applies, keeping cross-repo telemetry identical.
     """
     cache_read, cache_write = usage.get("cache_read_input_tokens", 0), usage.get("cache_creation_input_tokens", 0)
     input_tokens = usage.get("input_tokens", 0) + cache_read + cache_write
@@ -326,7 +326,7 @@ def _print_openai_usage(
             notes.append(f"{thinking_tokens} thinking")
         note_str = f" ({', '.join(notes)})" if notes else ""
         metadata = f", {metadata}" if metadata else ""
-        cost_str = f"${cost:.2f}" if cost == 0 or cost >= 0.01 else f"${cost:.5f}"  # match ultralytics/assistant
+        cost_str = f"${cost:.2f}" if cost == 0 or cost >= 0.01 else f"${cost:.5f}"  # match ultralytics/automations
         print(f"{model}: {input_tokens}→{output_tokens} tokens{note_str}, {cost_str}, {elapsed:.1f}s{metadata}")
 
 
