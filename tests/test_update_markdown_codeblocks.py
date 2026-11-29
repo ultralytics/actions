@@ -148,7 +148,7 @@ def test_main_skips_symlinked_markdown(tmp_path):
     assert mock_process.call_args.args[0] == target
 
 
-def test_main_formats_code_blocks_and_tables(tmp_path, monkeypatch):
+def test_main_formats_code_blocks(tmp_path, monkeypatch):
     """Test the CLI formats Python blocks with ruff and the docstring formatter, then removes its temp files."""
     monkeypatch.chdir(tmp_path)  # temp_code_blocks is created in the working directory
     doc = tmp_path / "docs" / "guide.md"
