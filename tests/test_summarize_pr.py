@@ -170,6 +170,7 @@ def test_main_skips_opened_prs_and_runs_without_llm_keys(github_api, monkeypatch
         (406, "", False),  # over GitHub's diff size limit
         (200, "diff --git a/a.py b/a.py\n" + "+x\n" * 300000, True),  # truncated, so the summary warns
     ],
+    ids=["missing", "too-large-for-github", "truncated"],  # keep the 900 KB diff out of test IDs and CI logs
 )
 def test_main_summarizes_only_retrievable_diffs(github_api, monkeypatch, status, diff, updated):
     """Test the summary is written only for a retrievable diff, compared at this run's auto-format push."""
