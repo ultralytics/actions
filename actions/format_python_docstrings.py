@@ -438,9 +438,11 @@ def format_python_file(text: str, width: int = 120, start_newline: bool = False)
         tree = ast.parse(s)
     except SyntaxError:
         return s
-    src = s.split("\n")  # the AST's line numbers; splitlines() also splits on form feeds and Unicode separators
+    src = re.split(r"\r\n?|\n", s)  # the tokenizer's line breaks; splitlines() also splits on \f and U+2028
     v = Visitor(src, width, start_newline=start_newline)
     v.visit(tree)
+    if not v.repl:
+        return s  # unchanged files keep their exact bytes, including CRLF or CR line endings
     for sl, el, sc, ec, rep in reversed(v.repl):
         if sl == el:
             src[sl] = src[sl][:sc] + rep + src[sl][ec:]

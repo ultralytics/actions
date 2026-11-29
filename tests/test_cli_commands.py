@@ -302,3 +302,8 @@ def test_docstring_formatter_cli_skips_and_reports_files_it_cannot_format(tmp_pa
     assert "0 files left unchanged, 1 error" in cli(str(latin1))
     for text in ("", "x = 1\n", 'def f(:\n    """doc"""\n'):  # empty, no docstrings, unparsable
         assert format_python_docstrings.format_python_file(text) == text
+    for eol in ("\r\n", "\r"):  # Windows and classic Mac line endings: formatted files stay byte-identical
+        formatted = eol.join(("def f(a):", '    """Do it.', "", "    Args:", "        a (int): Value.", '    """', ""))
+        assert format_python_docstrings.format_python_file(formatted) == formatted
+        fixed = format_python_docstrings.format_python_file(formatted.replace("Do it.", "Do it"))
+        assert fixed == formatted.replace(eol, "\n")  # a fixed file gets consistent LF endings

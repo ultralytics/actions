@@ -256,6 +256,8 @@ def process_markdown_string(
         temp_md = temp_dir / "input.md"
         temp_md.write_text(markdown_content, encoding="utf-8")
         _, temp_files = process_markdown_file(temp_md, temp_dir, process_python, process_bash, verbose)
+        if temp_files is None:  # extraction failed and was reported; return the input unchanged
+            return markdown_content
         format_code_with_ruff(temp_dir)  # each formatter skips the run when no snippet of its language was extracted
         format_bash_with_shfmt(temp_dir)
         update_markdown_file(temp_md, markdown_content, temp_files)
