@@ -1,30 +1,45 @@
 # Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 
+import json
 import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from actions.utils import Action, check_pypi_version, ultralytics_actions_info
+from actions import __version__
+from actions.utils import Action, check_pubdev_version, check_pypi_version, ultralytics_actions_info
 
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="tomllib requires Python 3.11+")
 def test_check_pypi_version():
-    """Test check_pypi_version function."""
-    with patch("tomllib.load", return_value={"project": {"name": "test-package", "version": "1.0.0"}}), patch(
-        "requests.get"
-    ) as mock_get:
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.elapsed.total_seconds.return_value = 0.5
-        mock_response.json.return_value = {"info": {"version": "0.9.0"}}
-        mock_get.return_value = mock_response
-
+    """Test check_pypi_version reads this repo's dynamic version and compares it with PyPI."""
+    response = MagicMock(status_code=200, **{"json.return_value": {"info": {"version": "0.0.1"}}})
+    with patch("requests.get", return_value=response) as mock_get:
         local_version, online_version, publish = check_pypi_version()
 
-        assert local_version == "1.0.0"
-        assert online_version == "0.9.0"
-        assert publish is True
+    mock_get.assert_called_once_with("https://pypi.org/pypi/ultralytics-actions/json", timeout=30)
+    assert (local_version, online_version, publish) == (__version__, "0.0.1", False)
+
+
+@pytest.mark.parametrize(
+    ("local", "status", "remote", "publish"),
+    [
+        ("1.2.3", 404, None, True),  # first release
+        ("1.2.4", 200, "1.2.3", True),
+        ("1.2.6", 200, "1.2.3", False),  # skipped versions
+        ("1.3.0", 200, "1.2.3", True),
+        ("2.0.0", 200, "1.2.3", True),
+        ("2.1.0", 200, "1.2.3", False),
+        ("1.2", 200, None, False),  # invalid local version is never published
+    ],
+)
+def test_check_pubdev_version(tmp_path, local, status, remote, publish):
+    """Test pub.dev release gating publishes only first releases and single semver steps."""
+    pubspec = tmp_path / "pubspec.yaml"
+    pubspec.write_text(f"name: pkg\nversion: {local}\n")
+    response = MagicMock(status_code=status, **{"json.return_value": {"latest": {"version": remote}}})
+    with patch("requests.get", return_value=response):
+        assert check_pubdev_version(pubspec) == (local, remote, publish)
 
 
 def test_action_init():
@@ -114,8 +129,21 @@ def test_load_event_data():
         assert data == {"test": "data"}
 
 
-def test_ultralytics_actions_info():
-    """Test ultralytics_actions_info function."""
-    with patch("actions.utils.github_utils.Action.print_info") as mock_print_info:
-        ultralytics_actions_info()
-        mock_print_info.assert_called_once()
+def test_ultralytics_actions_info(tmp_path, monkeypatch, capsys):
+    """Test the ultralytics-actions-info CLI prints the event, repository, and PR details."""
+    event = {
+        "action": "created",
+        "repository": {"full_name": "org/repo", "private": True},
+        "pull_request": {"number": 5, "head": {"ref": "fix", "repo": {"full_name": "fork/repo"}}, "base": {"sha": "b"}},
+        "discussion": {"node_id": "D1", "number": 2},
+    }
+    (tmp_path / "event.json").write_text(json.dumps(event))
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(tmp_path / "event.json"))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "discussion")
+
+    ultralytics_actions_info()
+
+    out = capsys.readouterr().out
+    assert f"Ultralytics Actions {__version__} Information" in out
+    for value in ("org/repo", "fork/repo", "github.event.discussion.node_id", "D1"):
+        assert value in out

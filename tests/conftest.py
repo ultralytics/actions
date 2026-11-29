@@ -1,0 +1,35 @@
+# Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
+
+from unittest.mock import MagicMock
+
+import pytest
+
+
+@pytest.fixture
+def github_api(monkeypatch):
+    """Serve `(method, path)` routes from a fake GitHub API, recording every request; unlisted routes return 404.
+
+    A route maps to `(status, data)`, where str data is the response text, or to a callable taking the JSON payload.
+    """
+    routes, calls = {}, []
+
+    def handler(method):
+        """Build a requests.Session method that answers from routes."""
+
+        def request(url, headers=None, json=None, **kwargs):
+            """Record the request and return its canned response."""
+            path = url.replace("https://api.github.com/", "")
+            calls.append((method, path, json))
+            route = routes.get((method, path), (404, {"message": "Not Found"}))
+            status, data = route(json) if callable(route) else route
+            return MagicMock(
+                status_code=status,
+                text=data if isinstance(data, str) else "",
+                **{"json.return_value": data, "elapsed.total_seconds.return_value": 0.1},
+            )
+
+        return request
+
+    for method in ("get", "post", "patch", "put", "delete"):
+        monkeypatch.setattr(f"requests.Session.{method}", MagicMock(side_effect=handler(method)))
+    return routes, calls

@@ -51,11 +51,7 @@ jobs:
           uv pip install -e ".[dev]"
 
       - name: Run Python tests
-        uses: ultralytics/actions/retry@main
-        with:
-          retries: 1 # Retry once after initial attempt
-          run: |
-            python -m pytest tests -v --cov=actions --cov-report=xml:coverage.xml
+        run: python -m pytest tests -v --cov=actions --cov-report=xml:coverage.xml
 
       - name: Run CLI tests
         run: |

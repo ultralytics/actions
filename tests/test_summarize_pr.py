@@ -2,7 +2,7 @@
 
 from unittest.mock import MagicMock, patch
 
-from actions.summarize_pr import generate_merge_message, generate_pr_summary, label_fixed_issues
+from actions.summarize_pr import generate_merge_message, generate_pr_summary, label_fixed_issues, main
 
 
 @patch("actions.summarize_pr.get_response")
@@ -49,3 +49,64 @@ def test_label_fixed_issues_posts_repository_neutral_comment():
     assert "documented workflow" in comment
     assert "Fixed launch handling." in comment
     assert all(term not in comment for term in ("pip", "PyPI", "@main"))
+
+
+def test_main_merged_pr_updates_summary_labels_issues_and_thanks_author(github_api, monkeypatch):
+    """Test a merged PR gets a fresh summary, fixed-issue labels and comments, TODO removal, and a thank-you."""
+    routes, calls = github_api
+    pr = {
+        "number": 5,
+        "title": "Fix crash",
+        "body": "Fixes #9",
+        "merged": True,
+        "html_url": "https://github.com/o/r/pull/5",
+    }
+    pr.update(labels=[{"name": "todo"}], base={"sha": "base"}, head={"sha": "head"})
+    contributors = {
+        "url": pr["html_url"],
+        "title": pr["title"],
+        "author": {"login": "author", "__typename": "User"},
+        "reviews": {"nodes": [{"author": {"login": "reviewer", "__typename": "User"}}]},
+        "comments": {"nodes": [{"author": {"login": "ci[bot]", "__typename": "Bot"}}]},
+        "commits": {"totalCount": 0, "nodes": []},
+        "closingIssuesReferences": {"nodes": [{"number": 9}]},
+    }
+
+    def graphql(payload):
+        """Answer the viewer, PR edit history, and PR contributor queries."""
+        if "viewer" in payload["query"]:
+            return 200, {"data": {"viewer": {"login": "bot"}}}
+        if "userContentEdits" in payload["query"]:
+            return 200, {"data": {"repository": {"pullRequest": {"userContentEdits": {"nodes": []}}}}}
+        return 200, {"data": {"repository": {"pullRequest": contributors}}}
+
+    routes.update(
+        {
+            ("post", "graphql"): graphql,
+            ("get", "repos/o/r/pulls/5"): (200, pr),
+            ("get", "repos/o/r/compare/base...head"): (200, "diff --git a/a.py b/a.py\n+fix\n"),
+            ("patch", "repos/o/r/pulls/5"): (200, {}),
+            ("post", "repos/o/r/issues/9/labels"): (200, {}),
+            ("post", "repos/o/r/issues/9/comments"): (201, {}),
+            ("delete", "repos/o/r/issues/5/labels/TODO"): (200, {}),
+            ("post", "repos/o/r/issues/5/comments"): (201, {}),
+        }
+    )
+    monkeypatch.setattr("actions.utils.openai_utils.OPENAI_API_KEY", "key")
+    with patch("actions.summarize_pr.get_response", side_effect=["Summary text", "Thanks!"]) as llm:
+        main(
+            token="t",
+            event_name="pull_request",
+            event_data={"action": "closed", "repository": {"full_name": "o/r"}, "pull_request": pr},
+        )
+
+    writes = [(method, path) for method, path, _ in calls if method != "get" and path != "graphql"]
+    assert writes == [
+        ("patch", "repos/o/r/pulls/5"),
+        ("post", "repos/o/r/issues/9/labels"),
+        ("post", "repos/o/r/issues/9/comments"),
+        ("delete", "repos/o/r/issues/5/labels/TODO"),
+        ("post", "repos/o/r/issues/5/comments"),
+    ]
+    assert calls[-1][2] == {"body": "Thanks!"}
+    assert "@author with contributions from @reviewer" in llm.call_args.args[0][1]["content"]
