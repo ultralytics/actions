@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
+from pathlib import Path
 
 # Mirrors the formatting steps in action.yml (source of truth if these drift); tested in tests/test_format_code.py
 RUFF_CHECK = [
@@ -12,10 +14,10 @@ RUFF_CHECK = [
     "--fix",
     "--unsafe-fixes",
     "--extend-select=F,I,D,UP,RUF,FA",
-    "--target-version=py38",
     "--ignore=BLE001,D100,D104,D203,D205,D212,D213,D401,D406,D407,D413,RUF001,RUF002,RUF012,S110",
     ".",
 ]
+RUFF_TARGET = "--target-version=py38"  # when the repository declares no Python version of its own
 RUFF_FORMAT = ["ruff", "format", "--line-length=120", "."]
 DOCSTRINGS = ["ultralytics-actions-format-python-docstrings", "."]
 PRETTIER = """
@@ -58,6 +60,16 @@ def _enabled(name: str) -> bool:
     return os.getenv(name, "true").lower() == "true"
 
 
+def _ruff_check() -> list[str]:
+    """Return the ruff check command, targeting Python 3.8 unless the repository declares its own version."""
+    declared = re.compile(r"^\s*(requires-python|target-version)\s*=", re.MULTILINE)
+    for name in ("pyproject.toml", "ruff.toml", ".ruff.toml"):
+        path = Path(name)
+        if path.is_file() and declared.search(path.read_text(encoding="utf-8")):
+            return RUFF_CHECK
+    return [*RUFF_CHECK[:-1], RUFF_TARGET, "."]
+
+
 def _run(cmd, shell: bool = False) -> None:
     """Run one formatter, continuing on failure like the composite action steps."""
     try:
@@ -69,7 +81,7 @@ def _run(cmd, shell: bool = False) -> None:
 def main():
     """Format the current directory with the Ultralytics Actions formatters (Python, Prettier, Codespell)."""
     if _enabled("INPUTS_PYTHON"):
-        _run(RUFF_CHECK)
+        _run(_ruff_check())
         _run(RUFF_FORMAT)
         if _enabled("INPUTS_PYTHON_DOCSTRINGS"):
             _run(DOCSTRINGS)

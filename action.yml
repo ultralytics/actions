@@ -180,17 +180,19 @@ runs:
     # D406: Section name should end with a newline
     # D407: Missing dashed underline after section
     # D413: Missing blank line after last section
-    # --target-version is Python 3.8 for --extend-select UP (pyupgrade)
+    # --target-version is Python 3.8 for --extend-select UP (pyupgrade), unless the repository declares its own version
     - name: Run Python
       if: steps.format.outputs.run == 'true' && inputs.python == 'true'
       run: |
         echo "::group::Run Python"
         trap 'echo "::endgroup::"' EXIT
+        target="--target-version py38"
+        grep -Eqs '^[[:space:]]*(requires-python|target-version)[[:space:]]*=' pyproject.toml ruff.toml .ruff.toml && target=""
         ruff check \
         --fix \
         --unsafe-fixes \
         --extend-select F,I,D,UP,RUF,FA \
-        --target-version py38 \
+        $target \
         --ignore BLE001,D100,D104,D203,D205,D212,D213,D401,D406,D407,D413,RUF001,RUF002,RUF012,S110 \
         . || true
         ruff format \

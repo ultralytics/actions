@@ -11,7 +11,8 @@ ACTION_YML = Path(__file__).parents[1] / "action.yml"
 def test_format_commands_match_action_yml():
     """Test packaged formatter commands stay aligned with the composite action steps."""
     text = ACTION_YML.read_text(encoding="utf-8")
-    for arg in [*format_code.RUFF_CHECK[1:], *format_code.RUFF_FORMAT[1:], format_code.DOCSTRINGS[0]]:
+    ruff_args = [*format_code.RUFF_CHECK[1:], format_code.RUFF_TARGET, *format_code.RUFF_FORMAT[1:]]
+    for arg in [*ruff_args, format_code.DOCSTRINGS[0]]:
         assert arg == "." or arg.replace("=", " ") in text, f"ruff arg not in action.yml: {arg}"
     for line in format_code.PRETTIER.strip().splitlines():
         assert line.strip() in text, f"prettier line not in action.yml: {line.strip()}"
@@ -36,6 +37,17 @@ def test_markdown_prettier_skips_symlinks():
     """Test Markdown formatting only targets regular files because Prettier rejects explicit symlink paths."""
     assert 'find . -name "*.md" -type f' in format_code.PRETTIER
     assert 'find ./docs -name "*.md" -type f' in format_code.PRETTIER
+
+
+def test_ruff_targets_the_python_version_a_repository_declares(tmp_path, monkeypatch):
+    """Test ruff checks as Python 3.8 only when the repository declares no version of its own."""
+    monkeypatch.chdir(tmp_path)
+    assert format_code._ruff_check() == [*format_code.RUFF_CHECK[:-1], "--target-version=py38", "."]
+    (tmp_path / "pyproject.toml").write_text('[project]\nrequires-python = ">=3.11"\n', encoding="utf-8")
+    assert format_code._ruff_check() == format_code.RUFF_CHECK
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\n', encoding="utf-8")
+    (tmp_path / "ruff.toml").write_text('target-version = "py310"\n', encoding="utf-8")
+    assert format_code._ruff_check() == format_code.RUFF_CHECK
 
 
 @patch("actions.format_code.subprocess.run")
