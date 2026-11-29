@@ -2,10 +2,17 @@
 
 from unittest.mock import MagicMock, patch
 
+import requests
+
+from actions.utils import common_utils
 from actions.utils.common_utils import (
     allow_redirect,
     brave_search,
+    check_links_in_string,
     clean_url,
+    format_skipped_files_dropdown,
+    format_skipped_files_note,
+    is_url,
     remove_html_comments,
 )
 
@@ -85,3 +92,99 @@ def test_brave_search(mock_get):
     results = brave_search("test query", "test-api-key", count=2)
     assert results == ["https://example.com", "https://example.org"]
     mock_get.assert_called_once()
+
+
+def test_brave_search_skips_without_key_and_survives_outages(capsys):
+    """Test Brave search needs a key, truncates long queries, and returns no results when the API is unreachable."""
+    assert brave_search("query", None) is None
+    with patch("requests.get", side_effect=requests.ConnectionError("down")) as get:
+        assert brave_search("x" * 500, "key") == []
+    assert get.call_args.args[0].count("x") == 400
+    out = capsys.readouterr().out
+    assert "exceed limit of 400 characters" in out and "Brave search failed: down" in out
+
+
+def test_skipped_files_notes_cap_long_lists():
+    """Test skipped-file notes list a capped number of files and count the rest."""
+    files = ["a.lock", "b.lock", "c.lock"]
+    assert format_skipped_files_dropdown(files, max_files=2).endswith(
+        "- `a.lock`\n- `b.lock`\n- ... and 1 more\n</details>\n"
+    )
+    assert format_skipped_files_note(files, max_files=2).endswith("`a.lock`, `b.lock` and 1 more")
+
+
+class _Response:
+    """Minimal requests.Response stand-in for a finished request."""
+
+    def __init__(self, status_code, url, history=()):
+        self.status_code, self.url, self.history = status_code, url, list(history)
+
+    def close(self):
+        """Release the connection."""
+
+
+def test_is_url_classifies_ignored_malformed_private_and_flaky_urls(monkeypatch):
+    """Test is_url's verdicts for ignored, malformed, private GitHub, timed-out, and transiently failing URLs."""
+    monkeypatch.setattr("actions.utils.common_utils.URL_IGNORE_LIST", {"localhost"})
+    monkeypatch.setattr("actions.utils.common_utils.time.sleep", lambda s: None)
+    monkeypatch.setattr("socket.getaddrinfo", lambda host, port: [])
+    statuses = {
+        "https://github.com/org/private": 404,
+        "https://github.com/org/public": 200,
+        "https://github.com/org/down": requests.ConnectionError(),
+    }
+
+    class Session:
+        """Serve HEAD and GET from fixed status codes, raising for configured errors."""
+
+        def __init__(self, status=200, error=None):
+            self.status, self.error, self.calls = status, error, 0
+
+        def head(self, url, **kwargs):
+            self.calls += 1
+            if self.error:
+                raise self.error
+            if isinstance(statuses.get(url), Exception):
+                raise statuses[url]
+            if url in statuses:
+                return _Response(statuses[url], url)
+            return _Response(self.status, url)
+
+        get = head
+
+    assert is_url("http://localhost:8000/docs") is True
+    assert is_url("https://nodot/page") is False
+    assert is_url(None) is False  # unexpected input is treated as a bad URL
+    assert is_url("https://site.test/x", session=Session(error=requests.exceptions.InvalidURL())) is False
+    assert is_url("https://site.test/x", session=Session(error=requests.ConnectTimeout()), max_attempts=1) is None
+
+    private = "https://github.com/org/private/blob/main/a.py"
+    assert is_url(private, session=Session(404)) is True  # a private repository's pages look missing
+    assert "https://github.com/org/private" in common_utils.URL_IGNORE_LIST
+    assert is_url("https://github.com/org/public/blob/main/gone.py", session=Session(404)) is False
+    assert is_url("https://github.com/org/down/blob/main/a.py", session=Session(404)) is None
+
+    flaky = Session(503)
+    assert is_url("https://site.test/x", session=flaky, max_attempts=2) is None
+    assert flaky.calls == 4  # HEAD and GET on each attempt
+    with patch("requests.head", side_effect=requests.ConnectTimeout()) as head:
+        assert is_url("https://site.test/x", max_attempts=1) is None
+    assert "User-Agent" in head.call_args.kwargs["headers"]
+
+
+def test_check_links_in_string_replaces_redirects_and_reports_dead_links(monkeypatch, capsys):
+    """Test live redirected links are rewritten to their target and dead links without a search key are reported."""
+    monkeypatch.setattr("actions.utils.common_utils.LIVE_URLS", {})
+    monkeypatch.delenv("BRAVE_API_KEY", raising=False)
+    routes = {
+        "https://old.test/page": _Response(200, "https://new.test/page", history=["https://old.test/page"]),
+        "https://dead.test/page": _Response(404, "https://dead.test/page"),
+    }
+    monkeypatch.setattr("requests.Session.head", lambda self, url, **kwargs: routes[url])
+    monkeypatch.setattr("requests.Session.get", lambda self, url, **kwargs: routes[url])
+
+    text = check_links_in_string("[Old](https://old.test/page) and [Dead](https://dead.test/page).", replace=True)
+
+    assert text == "[Old](https://new.test/page) and Dead."
+    out = capsys.readouterr().out
+    assert "replaced 1 links" in out and "errors found in URLs ['https://dead.test/page']" in out

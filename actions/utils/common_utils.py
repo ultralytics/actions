@@ -498,12 +498,3 @@ def check_links_in_string(text, verbose=True, return_bad=False, replace=False):
     if replace:
         return (passing, bad_urls, text) if return_bad else text
     return (passing, bad_urls) if return_bad else passing
-
-
-if __name__ == "__main__":
-    url = "https://ultralytics.com/images/bus.jpg"
-    string = f"This is a string with a [Markdown link]({url}) inside it."
-
-    print(f"is_url(): {is_url(url)}")
-    print(f"check_links_in_string(): {check_links_in_string(string)}")
-    print(f"check_links_in_string() with replace: {check_links_in_string(string, replace=True)}")

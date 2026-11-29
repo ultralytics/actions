@@ -668,7 +668,6 @@ def generate_pr_review(
             max_cost=REVIEW_COST_SOFT_LIMIT,
             parallel_tools=True,  # review tools are read-only GitHub/diff reads, safe to batch concurrently
             retries=1,  # one transient failure on any of the sequential turns would otherwise abort the whole review
-            # Do not pass background=True; queued background reviews can consume the full 900s poll timeout.
         )
 
         # Sanitize leaked tool-citation tokens from model output
@@ -819,9 +818,7 @@ def clear_previous_review(event: Action) -> tuple[dict, list[str]]:
 
 def post_review_summary(event: Action, review_data: dict, review_number: int = 1) -> None:
     """Post overall review summary and inline comments as a single PR review."""
-    if not (pr_number := event.pr.get("number")):
-        return
-
+    pr_number = event.pr["number"]
     commit_sha = review_data["head_sha"]
     if head_moved := event.get_pr_head_sha() != commit_sha:
         print(f"PR head moved during review; anchoring findings to reviewed commit {commit_sha[:7]}")
@@ -868,9 +865,7 @@ def post_review_summary(event: Action, review_data: dict, review_number: int = 1
     # Build inline comments for the review
     review_comments = []
     for comment in comments:
-        if not (file_path := comment.get("file")) or not (line := comment.get("line", 0)):
-            continue
-
+        file_path, line = comment["file"], comment["line"]
         severity = comment.get("severity") or "SUGGESTION"
         side = comment.get("side", "RIGHT")
         comment_body = f"{EMOJI_MAP.get(severity, '💭')} **{severity}**: {(comment.get('message') or '')[:3000]}"

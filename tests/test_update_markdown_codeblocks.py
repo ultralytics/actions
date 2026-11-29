@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import mock_open, patch
 
 from actions.update_markdown_code_blocks import (
+    _width,
     add_indentation,
     extract_code_blocks,
     format_bash_with_shfmt,
@@ -11,6 +12,7 @@ from actions.update_markdown_code_blocks import (
     generate_temp_filename,
     main,
     process_markdown_file,
+    process_markdown_string,
     remove_indentation,
 )
 
@@ -148,7 +150,7 @@ def test_main_skips_symlinked_markdown(tmp_path):
     assert mock_process.call_args.args[0] == target
 
 
-def test_main_formats_code_blocks(tmp_path, monkeypatch):
+def test_main_formats_code_blocks(tmp_path, monkeypatch, capsys):
     """Test the CLI formats Python blocks with ruff and the docstring formatter, then removes its temp files."""
     monkeypatch.chdir(tmp_path)  # temp_code_blocks is created in the working directory
     doc = tmp_path / "docs" / "guide.md"
@@ -156,7 +158,8 @@ def test_main_formats_code_blocks(tmp_path, monkeypatch):
     doc.write_text(
         "# Guide\n\n"
         "```python\nimport os,sys\ndef f( x ):\n    '''do it'''\n    return x\n```\n\n"
-        "```bash\necho  hi\n```\n",
+        "```bash\necho  hi\n```\n\n"
+        "```python\ndef broken(:\n```\n",
         encoding="utf-8",
     )
 
@@ -165,4 +168,60 @@ def test_main_formats_code_blocks(tmp_path, monkeypatch):
     text = doc.read_text(encoding="utf-8")
     assert '```python\nimport os\nimport sys\n\n\ndef f(x):\n    """Do it."""\n    return x\n```' in text
     assert "```bash\necho" in text
+    assert "```python\ndef broken(:\n```" in text  # ruff cannot parse it: reported, other blocks still formatted
+    assert "ERROR running ruff format" in capsys.readouterr().out
+    assert not (tmp_path / "temp_code_blocks").exists()
+
+
+def test_tables_align_emoji_by_display_width():
+    """Test emoji sequences count as two columns, short tables stay as-is, and containers close on dedent."""
+    emoji = [
+        "\U0001f44d\U0001f3fd",
+        "\U0001f1fa\U0001f1f8",
+        "1\ufe0f\u20e3",
+        "\U0001f468\u200d\U0001f469\u200d\U0001f467",
+    ]
+    emoji += ["e\u0301", "\u2764\ufe0f"]  # skin tone, flag, keycap, ZWJ family, combining accent, VS16 heart
+    assert [_width(e) for e in emoji] == [2, 2, 2, 2, 1, 2]
+    rows = "".join(f"    | {e} | x |\n" for e in emoji)
+    aligned = "".join(f"    | {e}{' ' * (5 - _width(e))} | x    |\n" for e in emoji)
+    table = "    | Emoji | Name |\n    |---|---|\n"
+    short = "    | A |\n    |---|\n"  # header and divider only: not aligned
+    text = "!!! note\n    text\nplain\n!!! tip\n" + table + rows + "\n!!! warning\n" + short
+    assert format_markdown_tables(text) == (
+        "!!! note\n    text\nplain\n!!! tip\n    | Emoji | Name |\n    | ----- | ---- |\n"
+        + aligned
+        + "\n!!! warning\n"
+        + short
+    )
+
+
+def test_process_markdown_string_formats_only_requested_languages(capsys):
+    """Test string formatting extracts only the requested languages and returns the rebuilt Markdown."""
+    markdown = "```python\nimport os,sys\n```\n\n    ```bash\n    echo hi\n    ```\n"
+    assert process_markdown_string(markdown, process_python=False, verbose=True) == markdown
+    out = capsys.readouterr().out
+    assert "Extracting bash code block 0" in out and "Extracting python" not in out
+
+
+def test_main_aligns_tables_but_skips_reference_docs_and_undecodable_files(tmp_path, monkeypatch, capsys):
+    """Test the CLI aligns container tables, leaves docs/reference and non-UTF-8 Markdown untouched."""
+    monkeypatch.chdir(tmp_path)
+    table = "!!! note\n    | Name | Result |\n    |---|---|\n    | a | b |\n"
+    (tmp_path / "README.md").write_text(table, encoding="utf-8")
+    reference = tmp_path / "docs" / "reference" / "api.md"
+    reference.parent.mkdir(parents=True)
+    reference.write_text(table, encoding="utf-8")
+    (tmp_path / "latin1.md").write_bytes(b"caf\xe9\n")
+
+    main(root_dir=tmp_path, verbose=True)
+
+    assert (tmp_path / "README.md").read_text(encoding="utf-8") == (
+        "!!! note\n    | Name | Result |\n    | ---- | ------ |\n    | a    | b      |\n"
+    )
+    assert reference.read_text(encoding="utf-8") == table
+    assert (tmp_path / "latin1.md").read_bytes() == b"caf\xe9\n"
+    out = capsys.readouterr().out
+    assert f"Processing {tmp_path / 'README.md'}" in out
+    assert "Error processing file" in out and "latin1.md" in out
     assert not (tmp_path / "temp_code_blocks").exists()

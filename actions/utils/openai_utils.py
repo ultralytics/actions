@@ -365,8 +365,6 @@ def _post_response(
                 continue
             raise
 
-    raise RuntimeError(f"POST {url} failed without returning an HTTP response")
-
 
 def _finalize_response_content(response_json: dict, text_format: dict | None) -> str | dict:
     """Extract assistant text, strip code fences, and decode structured JSON output when requested."""
@@ -584,12 +582,10 @@ def get_response(
     text_format: dict | None = None,
     model: str | None = None,
     retries: int = 2,
-    background: bool = False,
 ) -> str | dict:
     """Generates a completion using OpenAI or Anthropic API with retry logic."""
     model = model or _get_default_model()
     is_anthropic = _is_anthropic_model(model)
-    background = background and not is_anthropic
 
     if messages and messages[0].get("role") == "system":  # append guidance without mutating the caller's messages
         messages = [
@@ -607,11 +603,9 @@ def get_response(
         if is_anthropic:
             headers, data = _anthropic_request(messages, model, reasoning_effort, text_format)
         else:
-            data = {"model": model, "input": messages, "store": background}
+            data = {"model": model, "input": messages, "store": False}
             if model.startswith(("gpt-5.6-luna", "gpt-6-luna")):
                 data["prompt_cache_options"] = {"mode": "explicit"}  # disable costly implicit writes for one-shot calls
-            if background:
-                data["background"] = True
             if any(x in model for x in ("gpt-5", "gpt-6")):
                 data["reasoning"] = {"effort": reasoning_effort or "medium"}
             if text_format:
@@ -640,7 +634,7 @@ def get_response(
 
             # Parse response
             response_json = r.json()
-            if background or response_json.get("status"):  # only OpenAI Responses carry a status
+            if response_json.get("status"):  # only OpenAI Responses carry a status
                 response_json = _poll_openai_response(response_json, headers)
                 elapsed = time.time() - started
             _print_openai_usage(response_json, model, elapsed)
@@ -749,12 +743,3 @@ Generate 2 outputs in a single JSON response for the PR titled '{title}' with th
         )
     result["skipped_files"] = skipped_files
     return result
-
-
-if __name__ == "__main__":
-    messages = [
-        {"role": "system", "content": "You are a helpful AI assistant."},
-        {"role": "user", "content": "Explain how to export a YOLO26 model to CoreML."},
-    ]
-    response = get_response(messages)
-    print(response)
