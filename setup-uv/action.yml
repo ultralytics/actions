@@ -8,9 +8,13 @@ inputs:
     required: false
     default: ""
   activate-environment:
-    description: "Create and activate a venv in the runner temp directory"
+    description: "Create and activate a virtual environment"
     required: false
     default: "true"
+  venv-path:
+    description: "Directory for the activated environment (default: runner temp/.venv)"
+    required: false
+    default: ""
   enable-cache:
     description: "Cache uv downloads between workflow runs"
     required: false
@@ -43,7 +47,7 @@ runs:
         version: latest
         python-version: ${{ inputs.python-version }}
         activate-environment: ${{ inputs.activate-environment }}
-        venv-path: ${{ inputs.activate-environment == 'true' && format('{0}/.venv', runner.temp) || '' }}
+        venv-path: ${{ inputs.activate-environment == 'true' && (inputs.venv-path || format('{0}/.venv', runner.temp)) || '' }}
         enable-cache: ${{ inputs.enable-cache }}
         ignore-empty-workdir: ${{ inputs.ignore-empty-workdir }}
         ignore-nothing-to-cache: true
@@ -55,7 +59,7 @@ runs:
         version: latest-known
         python-version: ${{ inputs.python-version }}
         activate-environment: ${{ inputs.activate-environment }}
-        venv-path: ${{ inputs.activate-environment == 'true' && format('{0}/.venv', runner.temp) || '' }}
+        venv-path: ${{ inputs.activate-environment == 'true' && (inputs.venv-path || format('{0}/.venv', runner.temp)) || '' }}
         enable-cache: ${{ inputs.enable-cache }}
         ignore-empty-workdir: ${{ inputs.ignore-empty-workdir }}
         ignore-nothing-to-cache: true

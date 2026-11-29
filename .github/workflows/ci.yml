@@ -43,9 +43,11 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
+          venv-path: ${{ runner.temp }}/actions-test-venv
 
       - name: Install dependencies
         run: |
+          python -c "import os, pathlib, sys; assert pathlib.Path(sys.prefix).samefile(pathlib.Path(os.environ['RUNNER_TEMP']) / 'actions-test-venv')"
           uv pip install -e ".[dev]"
 
       - name: Run Python tests
