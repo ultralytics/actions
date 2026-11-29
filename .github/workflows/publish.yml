@@ -26,8 +26,7 @@ jobs:
       - name: Redeploy Cloud Run actions service
         env:
           GH_TOKEN: ${{ secrets._GITHUB_TOKEN }}
-          DEPLOY_REPOSITORY: ${{ vars.ACTIONS_DEPLOY_REPOSITORY || 'ultralytics/assistant' }}
-        run: gh workflow run deploy_cloud_run.yml --repo "$DEPLOY_REPOSITORY" --ref main -f actions=true
+        run: gh workflow run deploy_cloud_run.yml --repo ultralytics/automations --ref main -f actions=true
 
   check:
     if: github.repository == 'ultralytics/actions' && github.actor == 'glenn-jocher' && github.ref == 'refs/heads/main'
