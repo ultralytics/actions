@@ -37,24 +37,33 @@ def ledger_response(rows, sha="old-sha"):
 
 def pr_response(user, commits):
     """Create a pull request response."""
-    return response(data={"user": user, "base": {"sha": "base"}, "head": {"sha": "head"}, "commits": commits})
+    return response(
+        data={
+            "user": user,
+            "base": {"sha": "base"},
+            "head": {"sha": "head"},
+            "commits": commits,
+            "commits_url": "https://api.github.com/repos/ultralytics/example/pulls/7/commits",
+        }
+    )
 
 
-def commits_response(authors):
-    """Create a compare response containing commit authors."""
+def commits_response(authors, *, compare=False):
+    """Create a pull request or comparison response containing commit authors."""
     commits = []
     for author in authors:
         user = author.get("user")
         commits.append(
             {
+                "sha": "head",
                 "author": {"id": user["databaseId"], "login": user["login"]} if user else None,
                 "commit": {"author": {key: value for key, value in author.items() if key != "user"}},
             }
         )
-    return response(data={"commits": commits})
+    return response(data={"commits": commits} if compare else commits)
 
 
-def test_contributors_paginates_and_requires_verified_github_identity():
+def test_contributors_uses_pr_commits_and_requires_verified_github_identity():
     """Collect linked authors while retaining unverified email identities as unknown."""
     source = action()
     authors = [
@@ -84,6 +93,7 @@ def test_contributors_paginates_and_requires_verified_github_identity():
         {"id": 4, "name": "other[bot]"},
         {"id": 5, "name": "bot-attacker"},
     ]
+    assert source.get.call_args.args == ("https://api.github.com/repos/ultralytics/example/pulls/7/commits",)
 
 
 def test_ledger_preserves_existing_schema_and_never_creates_missing_file():
@@ -99,15 +109,22 @@ def test_ledger_preserves_existing_schema_and_never_creates_missing_file():
     )
 
 
-def test_contributors_fails_when_github_truncates_commits():
-    """Fail instead of silently skipping commit authors beyond an API limit."""
+@pytest.mark.parametrize(
+    ("total", "sha", "more", "message"),
+    [
+        (2, "head", False, "returned 1 of 2"),
+        (1, "moved", False, "different PR head"),
+        (100, "head", True, "different PR head"),
+    ],
+)
+def test_contributors_rejects_an_incomplete_or_changed_commit_list(total, sha, more, message):
+    """Require one complete snapshot at the expected head before checking the ledger."""
     source = action()
-    source.get.side_effect = [
-        pr_response({"id": 1, "login": "person"}, 2),
-        commits_response([{"name": "Unknown", "user": None}]),
-    ]
+    page = response(data=[{"sha": sha}] * (100 if more else 1))
+    page.links = {"next": {"url": "next-page"}} if more else {}
+    source.get.side_effect = [pr_response({"id": 1, "login": "person"}, total), page]
 
-    with pytest.raises(RuntimeError, match="returned 1 of 2"):
+    with pytest.raises(RuntimeError, match=message):
         cla._contributors(source, 7)
 
 
@@ -117,12 +134,13 @@ def test_contributors_paginates_compare_commits_beyond_pull_request_limit():
     authors = [{"user": {"databaseId": i, "login": f"user-{i}"}} for i in range(2, 258)]
     source.get.side_effect = [
         pr_response({"id": 1, "login": "opener"}, len(authors)),
-        commits_response(authors[:100]),
-        commits_response(authors[100:200]),
-        commits_response(authors[200:]),
+        commits_response(authors[:100], compare=True),
+        commits_response(authors[100:200], compare=True),
+        commits_response(authors[200:], compare=True),
     ]
 
     assert len(cla._contributors(source, 7)) == 257
+    assert source.get.call_args.args == ("https://api.github.com/repos/ultralytics/example/compare/base...head",)
     assert source.get.call_args_list[-1].kwargs["params"] == {"per_page": 100, "page": 3}
 
 

@@ -71,8 +71,15 @@ def _contributors(action: Action, number: int) -> list[dict]:
     if not _allowed(opener["login"]):
         contributors[opener["id"]] = {"id": opener["id"], "name": opener["login"]}
 
-    url = f"{GITHUB_API_URL}/repos/{action.repository}/compare/{pr['base']['sha']}...{pr['head']['sha']}"
-    commits = _paginate(action, url, "commits")
+    head = pr["head"]["sha"]
+    if pr["commits"] <= 100:  # One snapshot, readable with the workflow's pull-requests permission.
+        page = _read(action, "get", pr["commits_url"], params={"per_page": 100})
+        commits = page.json()
+        if "next" in page.links or (commits and commits[-1]["sha"] != head):
+            raise RuntimeError("GitHub returned commits for a different PR head")
+    else:  # Paginate immutable SHAs: a push cannot mix pages, and the PR endpoint stops at 250 commits.
+        url = f"{GITHUB_API_URL}/repos/{action.repository}/compare/{pr['base']['sha']}...{head}"
+        commits = _paginate(action, url, "commits")
     if len(commits) != pr["commits"]:
         raise RuntimeError(f"GitHub returned {len(commits)} of {pr['commits']} PR commits")
     for commit in commits:

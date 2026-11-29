@@ -12,6 +12,7 @@ on:
     types: [reopened, opened, synchronize]
 
 permissions:
+  contents: read # Compare immutable SHAs when a private PR spans multiple commit pages
   actions: write
   pull-requests: write
 
