@@ -276,7 +276,7 @@ def test_docstring_formatter_cli_skips_and_reports_files_it_cannot_format(tmp_pa
     """Test the CLI on a tree with undecodable, unparsable, and non-Google-style sources, in parallel and serially."""
     mod, latin1, plain = tmp_path / "mod.py", tmp_path / "latin1.py", tmp_path / "plain.py"
     mod.write_text(EDGE_SOURCE, encoding="utf-8")
-    latin1.write_bytes(b'def f():\n    """caf\xe9"""\n')
+    latin1.write_bytes(b'def f():\n    """calf\xe9"""\n')
     plain.write_text("x = 1\n")
     expected = EDGE_SOURCE
     for before, after in EDGE_CHANGES:
