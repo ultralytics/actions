@@ -1,10 +1,15 @@
 # Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 
+import subprocess
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from actions.summarize_release import (
     create_github_release,
     generate_release_summary,
+    get_actual_previous_tag,
+    get_new_contributors,
     get_prs_between_tags,
     get_release_diff,
     main,
@@ -185,3 +190,115 @@ def test_main_publishes_release_with_prs_and_new_contributors(mock_sleep, github
     assert release["tag_name"] == "v1.1.0" and release["name"].startswith("v1.1.0 - ")
     assert "* Add feature by @dev in https://github.com/o/r/pull/3" in release["body"]
     assert "* @dev made their first contribution in https://github.com/o/r/pull/3" in release["body"]
+
+
+def test_get_prs_between_tags_finds_prs_promoted_through_a_squash(github_api):
+    """Test a PR referenced only by a promotion squash is listed, while one already shipped by an older tag is not."""
+    routes, _ = github_api
+    pr = {"title": "T", "body": "<!-- hidden -->Body", "html_url": "u", "base": {"sha": "b"}, "head": {"sha": "h"}}
+    promotion = dict(pr, number=10, user={"login": "lead"}, merged_at="2026-01-03", merge_commit_sha="m10")
+    feature = dict(pr, number=7, user={"login": "dev"}, merged_at="2026-01-01", merge_commit_sha="d7")
+    shipped = dict(pr, number=6, user={"login": "dev"}, merged_at="2025-12-01", merge_commit_sha="d6")
+    m = "Promote dev to main (#10)\n\n* Feature (#7)\n* Old fix (#6)"
+    routes.update(
+        {
+            ("get", "repos/o/r/compare/v1...v2"): (200, {"commits": [{"sha": "m10", "commit": {"message": m}}]}),
+            ("get", "repos/o/r/commits/m10/pulls"): (200, [promotion]),
+            ("get", "repos/o/r/pulls/7"): (200, feature),
+            ("get", "repos/o/r/pulls/6"): (200, shipped),
+            ("get", "repos/o/r/compare/v1...d7"): (200, {"status": "ahead"}),
+            ("get", "repos/o/r/compare/v1...d6"): (200, {"status": "behind"}),
+            ("get", "repos/o/r/compare/b...h"): (200, {"commits": [{"sha": "d7"}, {"sha": "d6"}]}),
+        }
+    )
+    event = Action(token="t", event_data={"repository": {"full_name": "o/r"}}, verbose=False)
+
+    prs = get_prs_between_tags(event, "v1", "v2")
+
+    assert [(p["number"], p["author"], p["body"]) for p in prs] == [(7, "dev", "Body"), (10, "lead", "Body")]
+
+
+@patch("actions.summarize_release.time.sleep")
+def test_get_new_contributors_checks_each_author_once_and_stops_at_rate_limit(mock_sleep, github_api):
+    """Test repeat authors are searched once, failed searches are skipped, and a rate limit ends the check."""
+    routes, calls = github_api
+    search = "search/issues?q=repo:o/r+author:{}+is:pr+is:merged&sort=created&order=asc"
+    routes.update(
+        {
+            ("get", search.format("new")): (200, {"total_count": 1, "items": [{"number": 1}]}),
+            ("get", search.format("old")): (200, {"total_count": 1, "items": [{"number": 99}]}),
+            ("get", search.format("flaky")): (500, {}),
+            ("get", search.format("limited")): (403, {}),
+        }
+    )
+    authors = ["new", "new", "old", "flaky", "limited", "never"]
+    prs = [{"number": i + 1, "author": a} for i, a in enumerate(authors)]
+    event = Action(token="t", event_data={"repository": {"full_name": "o/r"}}, verbose=False)
+
+    assert get_new_contributors(event, prs) == {"new"}
+    assert [path.split("author:")[1].split("+")[0] for _, path, _ in calls] == ["new", "old", "flaky", "limited"]
+
+
+def _git(*args, cwd):
+    """Run a git command in cwd with a fixed identity."""
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True, capture_output=True
+    )
+
+
+def test_get_actual_previous_tag_falls_back_to_first_commit_then_head(tmp_path, monkeypatch):
+    """Test the previous tag comes from git, then the first commit for a first release, then HEAD~1 outside a repo."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))  # never find an enclosing repository
+    assert get_actual_previous_tag("v2") == "HEAD~1"  # not a git repository
+
+    _git("init", "-q", cwd=tmp_path)
+    _git("commit", "-q", "--allow-empty", "-m", "first", cwd=tmp_path)
+    first = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    assert get_actual_previous_tag("v2") == first
+
+    _git("tag", "v1", cwd=tmp_path)
+    _git("commit", "-q", "--allow-empty", "-m", "second", cwd=tmp_path)
+    _git("tag", "v2", cwd=tmp_path)
+    assert get_actual_previous_tag("v2") == "v1"
+
+
+def test_main_requires_current_tag(monkeypatch):
+    """Test the release CLI refuses to run without a tag to publish."""
+    monkeypatch.setattr("actions.summarize_release.CURRENT_TAG", None)
+    with pytest.raises(ValueError, match="required environment variables"):
+        main(token="t", event_name="push", event_data={"repository": {"full_name": "o/r"}})
+
+
+def test_main_publishes_fallback_release_when_tag_compare_prs_and_summary_fail(github_api, monkeypatch, tmp_path):
+    """Test an unusable PREVIOUS_TAG falls back to git, and PR or summary failures still publish the release."""
+    routes, calls = github_api
+    monkeypatch.chdir(tmp_path)
+    _git("init", "-q", cwd=tmp_path)
+    _git("commit", "-q", "--allow-empty", "-m", "v1 release", cwd=tmp_path)
+    _git("tag", "v1", cwd=tmp_path)
+    _git("commit", "-q", "--allow-empty", "-m", "Ship v2", cwd=tmp_path)
+    routes.update(
+        {
+            ("get", "repos/o/r/compare/v1...v2"): (200, {"commits": [{"sha": "c1", "commit": {"message": "x"}}]}),
+            ("get", "repos/o/r/commits/c1/pulls"): (200, [{"number": 1, "merged_at": "2026-01-01"}]),  # malformed
+            ("post", "repos/o/r/releases"): (201, {}),
+        }
+    )
+    monkeypatch.setattr("actions.summarize_release.CURRENT_TAG", "v2")
+    monkeypatch.setattr("actions.summarize_release.PREVIOUS_TAG", "deleted-tag")
+    with patch("actions.summarize_release.get_response", side_effect=RuntimeError("model outage")):
+        main(token="t", event_name="push", event_data={"repository": {"full_name": "o/r"}})
+
+    assert ("get", "repos/o/r/compare/deleted-tag...v2", None) in calls
+    assert calls[-1] == (
+        "post",
+        "repos/o/r/releases",
+        {
+            "tag_name": "v2",
+            "name": "v2 - Ship v2",
+            "body": "Failed to generate summary.",
+            "draft": False,
+            "prerelease": False,
+        },
+    )

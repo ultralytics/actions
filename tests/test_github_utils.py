@@ -5,6 +5,7 @@ import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from actions import __version__
 from actions.utils import Action, check_pubdev_version, check_pypi_version, ultralytics_actions_info
@@ -147,3 +148,120 @@ def test_ultralytics_actions_info(tmp_path, monkeypatch, capsys):
     assert f"Ultralytics Actions {__version__} Information" in out
     for value in ("org/repo", "fork/repo", "github.event.discussion.node_id", "D1"):
         assert value in out
+
+
+def _action(**event):
+    """Return an Action for repository o/r with extra event data."""
+    return Action(
+        token="t",
+        event_name=event.pop("event_name", "issues"),
+        event_data={"repository": {"full_name": "o/r"}, **event},
+    )
+
+
+def test_request_errors_hard_failures_and_pagination_cap(github_api, capsys):
+    """Test failed requests print GitHub's error details, hard requests raise, and pagination stops at 10,000 items."""
+    routes, calls = github_api
+    routes[("post", "repos/o/r/issues/1/labels")] = (422, {"message": "Validation Failed", "errors": ["bad label"]})
+    routes[("get", "repos/o/r/issues")] = (200, [{}] * 100)
+    action = _action()
+
+    action.apply_labels(1, "", ["bad"], "issue")
+    with pytest.raises(requests.HTTPError):
+        action.get("https://api.github.com/repos/o/r/missing", hard=True)
+    with pytest.raises(RuntimeError, match="exceeded 10,000 items"):
+        action.paginate("https://api.github.com/repos/o/r/issues")
+
+    out = capsys.readouterr().out
+    assert "Error: Validation Failed" in out and "Details: ['bad label']" in out
+    assert len(calls) == 103  # 1 label POST, 1 hard GET, 101 pages
+
+
+def test_discussion_labels_and_comments_use_graphql(github_api, capsys):
+    """Test discussion labels resolve to repository label IDs, unknown labels apply nothing, and comments use GraphQL."""
+    routes, calls = github_api
+    labels = {"data": {"repository": {"labels": {"nodes": [{"name": "Bug", "id": "L1"}]}}}}
+    routes[("post", "graphql")] = lambda payload: (200, labels if "labels(" in payload["query"] else {"data": {}})
+    action = _action()
+
+    action.apply_labels(2, "D2", ["bug", "missing"], "discussion")
+    action.apply_labels(2, "D2", ["missing"], "discussion")
+    action.add_comment(2, "D2", "Hi", "discussion")
+    routes[("post", "graphql")] = (500, {})
+    assert action.get_label_ids(["bug"]) == []
+
+    variables = [payload["variables"] for _, _, payload in calls]
+    assert variables[1] == {"labelableId": "D2", "labelIds": ["L1"]}
+    assert variables[3] == {"discussionId": "D2", "body": "Hi"}
+    out = capsys.readouterr().out
+    assert "No valid labels to apply." in out and "HTTP 500" in out
+
+
+@pytest.mark.parametrize(
+    ("event_name", "event", "target"),
+    [
+        ("pull_request", {"pull_request": {"number": 3}}, "3"),
+        ("issue_comment", {"comment": {"id": 9}}, "comments/9"),
+        ("issues", {"issue": {"number": 4}}, "4"),
+    ],
+)
+def test_toggle_eyes_reaction_adds_then_removes_its_reaction(github_api, event_name, event, target):
+    """Test the eyes reaction lands on the PR, comment, or issue that triggered the run and is removed afterwards."""
+    routes, calls = github_api
+    routes[("post", f"repos/o/r/issues/{target}/reactions")] = (201, {"id": 77})
+    routes[("delete", f"repos/o/r/issues/{target}/reactions/77")] = (204, {})
+    action = _action(event_name=event_name, **event)
+
+    action.toggle_eyes_reaction(True)
+    action.toggle_eyes_reaction(False)
+    action.toggle_eyes_reaction(False)  # already removed
+    _action().toggle_eyes_reaction(True)  # nothing to react to
+
+    assert [(m, p) for m, p, _ in calls] == [
+        ("post", f"repos/o/r/issues/{target}/reactions"),
+        ("delete", f"repos/o/r/issues/{target}/reactions/77"),
+    ]
+
+
+def test_pr_helpers_skip_bots_and_self_and_preserve_descriptions(github_api, monkeypatch):
+    """Test PR author skips, live head lookup, summary replacement after an empty-body retry, and bad GraphQL data."""
+    routes, calls = github_api
+    monkeypatch.setattr("actions.utils.github_utils.time.sleep", lambda s: None)
+    routes[("post", "graphql")] = (200, {"data": {"viewer": {"login": "bot"}}})
+    assert not _action().should_skip_pr_author()
+    assert _action(pull_request={"user": {"login": "bot"}}).should_skip_pr_author()
+    assert _action(pull_request={"user": {"login": "renovate[bot]"}}).should_skip_pr_author()
+    assert _action(pull_request={"user": {"login": "app", "type": "Bot"}}).should_skip_pr_author()
+    assert not _action(pull_request={"user": {"login": "dev", "type": "User"}}).should_skip_pr_author()
+    assert _action().get_pr_head_sha() is None
+
+    bodies = iter([{"body": None}, {"body": "Intro\n\n## 🛠️ PR Summary\n\nOld"}])
+    routes[("get", "repos/o/r/pulls/5")] = lambda _: (200, next(bodies))
+    routes[("patch", "repos/o/r/pulls/5")] = (200, {})
+    action = _action(pull_request={"number": 5})
+    action.update_pr_description(5, "## 🛠️ PR Summary\n\nNew")
+    assert calls[-1] == ("patch", "repos/o/r/pulls/5", {"body": "Intro\n\n## 🛠️ PR Summary\n\nNew"})
+
+    routes[("get", "repos/o/r/labels")] = (200, [{"name": "bug"}])
+    assert action.get_repo_data("labels") == [{"name": "bug"}]
+    routes[("post", "graphql")] = (200, {"data": {"repository": {"pullRequest": {"author": None}}}})
+    assert action.get_pr_contributors() == (None, {})
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="tomllib requires Python 3.11+")
+def test_check_versions_reject_bad_local_and_empty_remote_versions(tmp_path):
+    """Test invalid local versions are never published and an empty registry version fails loudly."""
+    pyproject, pubspec = tmp_path / "pyproject.toml", tmp_path / "pubspec.yaml"
+    pyproject.write_text('[project]\nname = "pkg"\nversion = "1.2"\n')
+    with patch("requests.get") as get:
+        assert check_pypi_version(pyproject) == ("1.2", None, False)
+    get.assert_not_called()
+
+    pyproject.write_text('[project]\nname = "pkg"\nversion = "1.2.3"\n')
+    pubspec.write_text("name: pkg\nversion: 1.2.3\n")
+    empty = {"info": {"version": ""}, "latest": {"version": ""}}
+    with patch("requests.get", return_value=MagicMock(status_code=200, **{"json.return_value": empty})):
+        with pytest.raises(ValueError, match="PyPI returned an empty version"):
+            check_pypi_version(pyproject)
+        with pytest.raises(ValueError, match="pub.dev returned an empty version"):
+            check_pubdev_version(pubspec)

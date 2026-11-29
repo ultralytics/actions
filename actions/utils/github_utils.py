@@ -252,13 +252,6 @@ class Action:
                 return True
         return False
 
-    def is_fork_pr(self) -> bool:
-        """Checks if PR is from a fork (different repo than base)."""
-        if not self.pr:
-            return False
-        head_repo = self.pr.get("head", {}).get("repo", {}).get("full_name")
-        return bool(head_repo) and head_repo != self.repository
-
     def should_skip_llm(self) -> bool:
         """Check if LLM operations should be skipped (no API key found)."""
         from actions.utils.openai_utils import ANTHROPIC_API_KEY, OPENAI_API_KEY

@@ -9,6 +9,7 @@ import requests
 from actions.utils.openai_utils import (
     ANTHROPIC_MODEL_DEFAULT,
     ANTHROPIC_REVIEW_MODEL_DEFAULT,
+    MAX_PROMPT_CHARS,
     MODEL_COSTS,
     OPENAI_MODEL_DEFAULT,
     OPENAI_REVIEW_MODEL_DEFAULT,
@@ -16,6 +17,7 @@ from actions.utils.openai_utils import (
     _openai_usage_cost,
     _response_tool_calls,
     get_agent_response,
+    get_pr_open_response,
     get_response,
     get_review_model,
     remove_outer_codeblocks,
@@ -500,7 +502,7 @@ def test_get_response_anthropic(mock_post):
     with patch.dict("os.environ", {"ANTHROPIC_API_KEY": "test-key"}, clear=False), patch(
         "actions.utils.openai_utils.ANTHROPIC_API_KEY", "test-key"
     ), patch("builtins.print") as mock_print:
-        result = get_response(messages, check_links=False, model="claude-sonnet-4-6", background=True)
+        result = get_response(messages, check_links=False, model="claude-sonnet-4-6")
 
     assert result == "Test response from Claude"
     printed = "\n".join(str(c.args[0]) for c in mock_print.call_args_list if c.args)
@@ -735,3 +737,76 @@ def test_sanitize_ai_text_keeps_cite_words():
     assert sanitize_ai_text(plain) == plain
     linked = "[a](https://x.org/p?utm_source=openai) [b](https://x.org/q?id=1&utm_source=openai&v=2)"
     assert sanitize_ai_text(linked) == "[a](https://x.org/p) [b](https://x.org/q?id=1&v=2)"
+
+
+@pytest.mark.parametrize("current, excluded", [("bug", "Question"), ("question", "Bug")])
+def test_get_pr_open_response_filters_labels_and_flags_large_diffs(current, excluded):
+    """Test PR-open labels exclude the current label's opposite and a very large diff gets a coverage warning."""
+    reply = '```json\n{"summary": "Adds a feature.", "labels": ["Bug", "Question", "enhancement", "Unknown"]}\n```'
+    response = MagicMock(status_code=200)
+    response.elapsed.total_seconds.return_value = 1.0
+    response.json.return_value = {
+        "id": "resp_1",
+        "status": "completed",
+        "output": [{"type": "message", "content": [{"type": "output_text", "text": reply}]}],
+    }
+    labels = {"Bug": "Broken", "Question": "Ask", "Enhancement": "New", "duplicate": "Dupe"}
+    diff = "+x = 1\n" * (MAX_PROMPT_CHARS // 7 + 1)
+    with patch("requests.post", return_value=response) as post, patch(
+        "actions.utils.openai_utils.OPENAI_API_KEY", "key"
+    ):
+        result = get_pr_open_response("org/repo", (diff, ["a.png"]), "Add", "dev", labels, current_labels=[current])
+
+    payload = post.call_args.kwargs["json"]
+    prompt = payload["input"][1]["content"]
+    assert payload["text"]["format"]["name"] == "pr_open_response"
+    assert "- Enhancement: New" in prompt and f"- {excluded}:" not in prompt and "duplicate" not in prompt
+    assert result["labels"] == ["Enhancement"]  # the current label, its opposite, and unknown labels are dropped
+    assert result["summary"].startswith("**WARNING ⚠️** this PR is very large")
+    assert result["skipped_files"] == ["a.png"]
+
+
+@patch("requests.post")
+def test_get_response_retries_broken_links_with_feedback(mock_post):
+    """Test broken links are fed back to the model, then salvaged on the final attempt."""
+    replies = ["See https://bad.example/a", "Now https://bad.example/b"]
+    responses = []
+    for text in replies:
+        r = MagicMock(status_code=200)
+        r.elapsed.total_seconds.return_value = 1.0
+        r.json.return_value = {"output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}]}
+        responses.append(r)
+    mock_post.side_effect = responses
+
+    def check_links(text, return_bad=False, replace=False):
+        """Report every bad.example link as broken and replace them when asked."""
+        return text.replace("https://bad.example/b", "https://good.example") if replace else (False, text.split()[1:])
+
+    with patch("actions.utils.openai_utils.OPENAI_API_KEY", "key"), patch(
+        "actions.utils.openai_utils.check_links_in_string", side_effect=check_links
+    ):
+        result = get_response([{"role": "user", "content": "Hi"}], retries=1)
+
+    assert result == "Now https://good.example"
+    feedback = mock_post.call_args_list[1].kwargs["json"]["input"][-1]["content"]
+    assert feedback.startswith("Broken links in your reply: https://bad.example/a.")
+
+
+def test_get_response_surfaces_api_errors_and_truncated_structured_output():
+    """Test API error bodies reach the raised error and a truncated Claude structured reply fails clearly."""
+    error = requests.Response()
+    error.status_code, error.reason, error.url, error._content = 400, "Bad Request", "openai", b'{"error": "bad model"}'
+    error.elapsed = MagicMock(**{"total_seconds.return_value": 0.1})
+    with patch("requests.post", return_value=error), patch(
+        "actions.utils.openai_utils.OPENAI_API_KEY", "key"
+    ), pytest.raises(requests.exceptions.HTTPError, match="bad model"):
+        get_response([{"role": "user", "content": "Hi"}], check_links=False, retries=0)
+
+    truncated = MagicMock(status_code=200)
+    truncated.elapsed.total_seconds.return_value = 1.0
+    truncated.json.return_value = {"content": [{"type": "text", "text": '{"summ'}], "stop_reason": "max_tokens"}
+    text_format = {"format": {"type": "json_schema", "name": "x", "strict": True, "schema": {"type": "object"}}}
+    with patch("requests.post", return_value=truncated), patch(
+        "actions.utils.openai_utils.ANTHROPIC_API_KEY", "key"
+    ), pytest.raises(RuntimeError, match="stopped with max_tokens"):
+        get_response([{"role": "user", "content": "Hi"}], text_format=text_format, model=ANTHROPIC_MODEL_DEFAULT)

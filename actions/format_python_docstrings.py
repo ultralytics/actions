@@ -45,7 +45,7 @@ TREE_CHARS = ("└", "├", "│", "─")
 RST_FIELD_RX = re.compile(r"^\s*:(param|type|return|rtype|raises)\b", re.MULTILINE)
 EPYDOC_RX = re.compile(r"^\s*@(?:param|type|return|rtype|raise)\b", re.MULTILINE)
 NUMPY_UNDERLINE_SECTION_RX = re.compile(
-    r"^\s*(Parameters|Returns|Yields|Raises|Notes|Examples)\n[-]{3,}\s*$", re.MULTILINE
+    r"^\s*(Parameters|Returns|Yields|Raises|Notes|Examples)\n[ \t]*-{3,}\s*$", re.MULTILINE
 )
 TYPED_PARAM_RX = re.compile(  # "name (type):" starts a param at any indent; type tokens joined only by | or ,
     r"""\*{0,2}[A-Za-z_]\w*\s*\(\s*[\w.\[\]'"*-]+(?:\s*[|,]\s*[\w.\[\]'"*-]+)*\s*\)\s*:"""
@@ -91,14 +91,6 @@ def wrap_words(words: list[str], width: int, indent: int, min_words_per_line: in
                         continue
             i += 1
     return [pad + " ".join(line) for line in lines]
-
-
-def wrap_para(text: str, width: int, indent: int, min_words_per_line: int = 1) -> list[str]:
-    """Wrap a paragraph string; orphan control via min_words_per_line."""
-    if text := text.strip():
-        return wrap_words(text.split(), width, indent, min_words_per_line)
-    else:
-        return []
 
 
 def wrap_hanging(head: str, desc: str, width: int, cont_indent: int) -> list[str]:
@@ -184,7 +176,7 @@ def emit_paragraphs(
         """Flush buffered paragraph with wrapping."""
         nonlocal buf
         if buf:
-            out.extend(wrap_para(" ".join(x.strip() for x in buf), width, indent, min_words_per_line=orphan_min))
+            out.extend(wrap_words(" ".join(buf).split(), width, indent, min_words_per_line=orphan_min))
             buf = []
 
     for raw in src:
@@ -244,11 +236,7 @@ def looks_like_param(s: str) -> bool:
 def iter_items(lines: list[str]) -> list[list[str]]:
     """Group lines into logical items separated by next param-like line."""
     items, i, n = [], 0, len(lines)
-    while i < n:
-        while i < n and not lines[i].strip():
-            i += 1
-        if i >= n:
-            break
+    while i < n:  # every item starts on a non-blank line: sections never start blank and items end before one
         item = [lines[i]]
         indent = len(lines[i]) - len(lines[i].lstrip()) if ":" in lines[i] else float("inf")  # head unfinished
         i += 1
@@ -376,10 +364,6 @@ def format_docstring(
     """Single-line if short/sectionless/no-lists; else Google-style; preserve quotes/prefix."""
     if not content or not content.strip():
         return f"{prefix}{quotes}{quotes}"
-    style = likely_docstring_style(content)
-    if style in NON_GOOGLE:
-        body = "\n".join(line.rstrip() for line in content.rstrip("\n").splitlines())
-        return f"{prefix}{quotes}{body}{quotes}"
     text = content.strip()
     has_section = any(f"{s}:" in text for s in SECTIONS)
     has_list = any(is_list_item(line) for line in text.splitlines())
@@ -424,30 +408,23 @@ class Visitor(ast.NodeVisitor):
 
     def _handle(self, node):
         """If first stmt is a string expr, schedule replacement."""
-        try:
-            doc = ast.get_docstring(node, clean=False)
-            if not doc or not node.body or not isinstance(node.body[0], ast.Expr):
-                return
-            s = node.body[0].value
-            if not (isinstance(s, ast.Constant) and isinstance(s.value, str)):
-                return
-            if likely_docstring_style(doc) in NON_GOOGLE:
-                return
-            sl, el = node.body[0].lineno - 1, node.body[0].end_lineno - 1
-            sc, ec = node.body[0].col_offset, node.body[0].end_col_offset
-            if sl < 0 or el >= len(self.src):
-                return
-            original = (
-                self.src[sl][sc:ec]
-                if sl == el
-                else "\n".join([self.src[sl][sc:], *self.src[sl + 1 : el], self.src[el][:ec]])
-            )
-            prefix, quotes, _ = detect_opener(original)
-            formatted = format_docstring(doc, sc, self.width, quotes, prefix, self.start_newline)
-            if formatted.strip() != original.strip():
-                self.repl.append((sl, el, sc, ec, formatted))
-        except Exception:
+        doc = ast.get_docstring(node, clean=False)  # None unless the first statement is a string literal
+        if not doc or likely_docstring_style(doc) in NON_GOOGLE:
             return
+        expr = node.body[0]
+        sl, el = expr.lineno - 1, expr.end_lineno - 1
+        # AST columns are UTF-8 byte offsets; convert them to str indices
+        sc = len(self.src[sl].encode()[: expr.col_offset].decode())
+        ec = len(self.src[el].encode()[: expr.end_col_offset].decode())
+        original = (
+            self.src[sl][sc:ec]
+            if sl == el
+            else "\n".join([self.src[sl][sc:], *self.src[sl + 1 : el], self.src[el][:ec]])
+        )
+        prefix, quotes, _ = detect_opener(original)
+        formatted = format_docstring(doc, sc, self.width, quotes, prefix, self.start_newline)
+        if formatted.strip() != original.strip():
+            self.repl.append((sl, el, sc, ec, formatted))
 
 
 def format_python_file(text: str, width: int = 120, start_newline: bool = False) -> str:
@@ -461,34 +438,20 @@ def format_python_file(text: str, width: int = 120, start_newline: bool = False)
         tree = ast.parse(s)
     except SyntaxError:
         return s
-    src = s.splitlines()
+    src = re.split(r"\r\n?|\n", s)  # the tokenizer's line breaks; splitlines() also splits on \f and U+2028
     v = Visitor(src, width, start_newline=start_newline)
-    try:
-        v.visit(tree)
-    except Exception:
-        return s
+    v.visit(tree)
     if not v.repl:
-        return s
+        return s  # unchanged files keep their exact bytes, including CRLF or CR line endings
     for sl, el, sc, ec, rep in reversed(v.repl):
-        try:
-            if sl == el:
-                src[sl] = src[sl][:sc] + rep + src[sl][ec:]
-            else:
-                nl = rep.splitlines()
-                nl[0] = src[sl][:sc] + nl[0]
-                nl[-1] += src[el][ec:]
-                src[sl : el + 1] = nl
-        except Exception as e:
-            print(f"Failed to apply docstring replacement: {e}")
-            continue
+        if sl == el:
+            src[sl] = src[sl][:sc] + rep + src[sl][ec:]
+        else:
+            nl = rep.split("\n")
+            nl[0] = src[sl][:sc] + nl[0]
+            nl[-1] += src[el][ec:]
+            src[sl : el + 1] = nl
     return "\n".join(src)
-
-
-def preserve_trailing_newlines(original: str, formatted: str) -> str:
-    """Preserve the original trailing newline count."""
-    o = len(original) - len(original.rstrip("\n"))
-    f = len(formatted) - len(formatted.rstrip("\n"))
-    return formatted if o == f else formatted.rstrip("\n") + ("\n" * o)
 
 
 def iter_py_files(paths: list[Path]) -> list[Path]:
@@ -521,7 +484,7 @@ def _process_file_worker(path: Path, width: int, check: bool, start_newline: boo
     """Worker: returns (path, status, msg). status: 0 unchanged, 1 changed, 2 error."""
     try:
         orig = path.read_text(encoding="utf-8")
-        fmt = preserve_trailing_newlines(orig, format_python_file(orig, width, start_newline=start_newline))
+        fmt = format_python_file(orig, width, start_newline=start_newline)
         if check:
             return (str(path), 1 if orig != fmt else 0, "")
         if orig != fmt:

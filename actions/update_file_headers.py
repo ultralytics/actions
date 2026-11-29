@@ -107,13 +107,8 @@ def update_file(file_path, prefix, block_start, block_end, base_header):
     if not lines:
         return False
 
-    # Format the header based on comment style
-    if prefix:
-        formatted_header = f"{prefix}{base_header}\n"
-    elif block_start and block_end:
-        formatted_header = f"{block_start}{base_header}{block_end}\n"
-    else:
-        formatted_header = f"# {base_header}\n"
+    # Format the header based on comment style; every COMMENT_MAP entry has a line prefix or a block comment
+    formatted_header = f"{prefix}{base_header}\n" if prefix else f"{block_start}{base_header}{block_end}\n"
 
     # Save original content for comparison
     original_content = "".join(lines)
@@ -137,7 +132,7 @@ def update_file(file_path, prefix, block_start, block_end, base_header):
 
     candidate_index = next((i for i in range(start_idx, end_idx) if lines[i].strip()), -1)
     candidate = lines[candidate_index].strip() if candidate_index >= 0 else ""
-    comment_start = (prefix or block_start or "# ").strip()
+    comment_start = (prefix or block_start).strip()
     header = candidate[len(comment_start) :].strip() if candidate.startswith(comment_start) else ""
     known_header = header.startswith(("Ultralytics 🚀 AGPL-3.0 License", "Ultralytics Inc. 🚀 Copyright")) or (
         header.startswith("© 2014-") and " Ultralytics Inc." in header

@@ -2,6 +2,8 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from actions.summarize_pr import generate_merge_message, generate_pr_summary, label_fixed_issues, main
 
 
@@ -110,3 +112,86 @@ def test_main_merged_pr_updates_summary_labels_issues_and_thanks_author(github_a
     ]
     assert calls[-1][2] == {"body": "Thanks!"}
     assert "@author with contributions from @reviewer" in llm.call_args.args[0][1]["content"]
+
+
+def _pr_event(pr):
+    """Return Action kwargs for a closed pull_request event on o/r."""
+    return {
+        "token": "t",
+        "event_name": "pull_request",
+        "event_data": {"action": "closed", "repository": {"full_name": "o/r"}, "pull_request": pr},
+    }
+
+
+def test_main_keeps_user_edited_summary_and_skips_credit_without_contributors(github_api, monkeypatch):
+    """Test a summary a user edited after the bot wrote it is kept, and a failed contributor query posts nothing."""
+    routes, calls = github_api
+    pr = {"number": 5, "body": "Fix\n## 🛠️ PR Summary\nUser wording", "merged": True, "labels": []}
+    edits = [
+        {"editor": {"login": "bot"}, "diff": "Fix\n## 🛠️ PR Summary\nBot wording"},
+        {"editor": {"login": "someone"}, "diff": "Fix\n## 🛠️ PR Summary\nUser wording"},
+    ]
+
+    def graphql(payload):
+        """Answer the viewer and PR edit history queries; fail the contributor query."""
+        if "viewer" in payload["query"]:
+            return 200, {"data": {"viewer": {"login": "bot"}}}
+        if "userContentEdits" in payload["query"]:
+            return 200, {"data": {"repository": {"pullRequest": {"userContentEdits": {"nodes": edits}}}}}
+        return 502, {}
+
+    routes[("post", "graphql")] = graphql
+    monkeypatch.setattr("actions.utils.openai_utils.OPENAI_API_KEY", "key")
+    with patch("actions.summarize_pr.get_response") as llm:
+        main(**_pr_event(pr))
+
+    llm.assert_not_called()
+    assert [method for method, *_ in calls] == ["post", "post", "post"]  # viewer, edits, contributors: no writes
+
+
+def test_main_skips_opened_prs_and_runs_without_llm_keys(github_api, monkeypatch, capsys):
+    """Test PR opens are left to first_interaction and a run without model keys makes no requests."""
+    _, calls = github_api
+    event = _pr_event({"number": 5})
+    main(**dict(event, event_data=dict(event["event_data"], action="opened")))
+    monkeypatch.setattr("actions.utils.openai_utils.OPENAI_API_KEY", None)
+    monkeypatch.setattr("actions.utils.openai_utils.ANTHROPIC_API_KEY", None)
+    main(**event)
+
+    assert calls == []
+    out = capsys.readouterr().out
+    assert "handled by first_interaction.py" in out and "Skipping LLM operations" in out
+
+
+@pytest.mark.parametrize(
+    ("status", "diff", "updated"),
+    [
+        (404, "", False),  # never summarize without a diff
+        (406, "", False),  # over GitHub's diff size limit
+        (200, "diff --git a/a.py b/a.py\n" + "+x\n" * 300000, True),  # truncated, so the summary warns
+    ],
+    ids=["missing", "too-large-for-github", "truncated"],  # keep the 900 KB diff out of test IDs and CI logs
+)
+def test_main_summarizes_only_retrievable_diffs(github_api, monkeypatch, status, diff, updated):
+    """Test the summary is written only for a retrievable diff, compared at this run's auto-format push."""
+    routes, calls = github_api
+    pr = {"number": 5, "title": "Big", "body": "", "merged": False, "base": {"sha": "base"}, "head": {"sha": "head"}}
+    routes.update(
+        {
+            ("get", "repos/o/r/pulls/5"): (200, dict(pr, body="Description")),
+            ("get", "repos/o/r/compare/base...pushed"): (status, diff),
+            ("patch", "repos/o/r/pulls/5"): (200, {}),
+        }
+    )
+    monkeypatch.setenv("AUTO_FORMAT_SHA", "pushed")
+    monkeypatch.setattr("actions.utils.openai_utils.OPENAI_API_KEY", "key")
+    with patch("actions.utils.github_utils.time.sleep"), patch(
+        "actions.summarize_pr.get_response", return_value="Summary text"
+    ):
+        main(**_pr_event(pr))
+
+    patches = [payload for method, path, payload in calls if method == "patch"]
+    assert bool(patches) is updated
+    if updated:
+        assert patches[0]["body"].startswith("Description\n\n## 🛠️ PR Summary")
+        assert "**WARNING ⚠️** this PR is very large" in patches[0]["body"]

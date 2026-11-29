@@ -3,6 +3,7 @@
 from unittest.mock import MagicMock
 
 import pytest
+import requests
 
 
 @pytest.fixture
@@ -25,7 +26,11 @@ def github_api(monkeypatch):
             return MagicMock(
                 status_code=status,
                 text=data if isinstance(data, str) else "",
-                **{"json.return_value": data, "elapsed.total_seconds.return_value": 0.1},
+                **{
+                    "json.return_value": data,
+                    "elapsed.total_seconds.return_value": 0.1,
+                    "raise_for_status.side_effect": requests.HTTPError(status) if status >= 400 else None,
+                },
             )
 
         return request
