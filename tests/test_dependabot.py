@@ -77,4 +77,3 @@ def test_run_opens_one_pr_per_action_update(github_api, monkeypatch, tmp_path):
     assert blobs[3] == WORKFLOW.replace(f"{OLD_SHA} # v3.0.0", f"{NEW_SHA} # v4.2.0")
     assert not any("/old/" in path or "/secret/" in path for _, path, _ in calls)
     assert "**Repos scanned:** 2 | **PRs created:** 3 | **Skipped:** 1" in summary.read_text()
-
