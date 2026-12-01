@@ -826,7 +826,10 @@ def post_review_summary(event: Action, review_data: dict, review_number: int = 1
     comments = review_data.get("comments", [])
     summary = review_data.get("summary") or ""
 
-    # Don't approve if error occurred, head moved, inline comments exist, or medium-or-higher severity issues
+    # Don't approve a fork PR, or if error occurred, head moved, inline comments exist, or medium-or-higher severity
+    # issues: whether a contribution's premise merits merging (a failure users reach, a broadly useful feature) is a
+    # maintainer's call that the diff alone cannot settle
+    is_fork = ((event.pr.get("head") or {}).get("repo") or {}).get("full_name") != event.repository
     has_error = not summary or ERROR_MARKER in summary
     has_evidence = bool(review_data.get("diff_files"))
     has_inline_comments = review_data.get("comments_before_filtering", 0) > 0
@@ -834,7 +837,8 @@ def post_review_summary(event: Action, review_data: dict, review_number: int = 1
     event_type = (
         "COMMENT"
         if (
-            has_error
+            is_fork
+            or has_error
             or head_moved
             or not has_evidence
             or has_inline_comments

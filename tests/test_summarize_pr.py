@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from actions.summarize_pr import generate_merge_message, generate_pr_summary, label_fixed_issues, main
+from actions.utils import ACTIONS_CREDIT
 
 
 @patch("actions.summarize_pr.get_response")
@@ -126,9 +127,9 @@ def _pr_event(pr):
 def test_main_keeps_user_edited_summary_and_skips_credit_without_contributors(github_api, monkeypatch):
     """Test a summary a user edited after the bot wrote it is kept, and a failed contributor query posts nothing."""
     routes, calls = github_api
-    pr = {"number": 5, "body": "Fix\n## 🛠️ PR Summary\nUser wording", "merged": True, "labels": []}
+    pr = {"number": 5, "body": "Fix\n## 🛠️ PR Summary\nUser wording", "merged": True, "labels": []}  # credit dropped
     edits = [
-        {"editor": {"login": "bot"}, "diff": "Fix\n## 🛠️ PR Summary\nBot wording"},
+        {"editor": {"login": "bot"}, "diff": f"Fix\n## 🛠️ PR Summary\n{ACTIONS_CREDIT}\nBot wording"},
         {"editor": {"login": "someone"}, "diff": "Fix\n## 🛠️ PR Summary\nUser wording"},
     ]
 
@@ -147,6 +148,35 @@ def test_main_keeps_user_edited_summary_and_skips_credit_without_contributors(gi
 
     llm.assert_not_called()
     assert [method for method, *_ in calls] == ["post", "post", "post"]  # viewer, edits, contributors: no writes
+
+
+def test_main_readds_a_summary_its_author_removed(github_api, monkeypatch):
+    """Test a body with no summary heading at all gets a fresh summary at close, though the bot wrote one before."""
+    routes, calls = github_api
+    pr = {"number": 5, "title": "Fix", "body": "Fix", "merged": False, "base": {"sha": "base"}, "head": {"sha": "head"}}
+    edits = [{"editor": {"login": "bot"}, "diff": f"Fix\n## 🛠️ PR Summary\n{ACTIONS_CREDIT}\nBot wording"}]
+
+    def graphql(payload):
+        """Answer the viewer and PR edit history queries."""
+        if "viewer" in payload["query"]:
+            return 200, {"data": {"viewer": {"login": "bot"}}}
+        return 200, {"data": {"repository": {"pullRequest": {"userContentEdits": {"nodes": edits}}}}}
+
+    routes.update(
+        {
+            ("post", "graphql"): graphql,
+            ("get", "repos/o/r/pulls/5"): (200, pr),
+            ("get", "repos/o/r/compare/base...head"): (200, "diff --git a/a.py b/a.py\n+x\n"),
+            ("patch", "repos/o/r/pulls/5"): (200, {}),
+        }
+    )
+    monkeypatch.delenv("AUTO_FORMAT_SHA", raising=False)
+    monkeypatch.setattr("actions.utils.openai_utils.OPENAI_API_KEY", "key")
+    with patch("actions.summarize_pr.get_response", return_value="Summary text"):
+        main(**_pr_event(pr))
+
+    patches = [payload for method, path, payload in calls if method == "patch"]
+    assert patches and patches[0]["body"].startswith("Fix\n\n## 🛠️ PR Summary")
 
 
 def test_main_skips_opened_prs_and_runs_without_llm_keys(github_api, monkeypatch, capsys):

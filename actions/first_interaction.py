@@ -5,10 +5,10 @@ from __future__ import annotations
 import os
 
 from . import review_pr
-from .summarize_pr import SUMMARY_MARKER
 from .utils import (
     ACTIONS_CREDIT,
     GITHUB_API_URL,
+    SUMMARY_MARKER,
     Action,
     filter_labels,
     format_skipped_files_dropdown,

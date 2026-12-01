@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime, timezone
 
 from .utils import ACTIONS_CREDIT, GITHUB_API_URL, Action
@@ -102,7 +103,10 @@ def trigger_and_get_workflow_info(
             else:
                 run = response.json()
                 result["url"] = run["html_url"]
-                response = event.get(run["run_url"])
+                for delay in (0, 2, 4, 8):  # a just-dispatched run reaches the API asynchronously
+                    time.sleep(delay)
+                    if (response := event.get(run["run_url"])).status_code == 200:
+                        break
                 if response.status_code == 200:
                     run = response.json()
                     result["name"] = run.get("name", result["name"])

@@ -377,7 +377,7 @@ def test_incomplete_review_evidence_cannot_approve():
     """Test unavailable or truncated diffs produce comments rather than approvals."""
     event = MagicMock()
     event.repository = "org/repo"
-    event.pr = {"number": 7}
+    event.pr = {"number": 7, "head": {"repo": {"full_name": "org/repo"}}}  # same-repository: only the guards comment
     event.get_pr_head_sha.return_value = "abc"
 
     error = review_pr.generate_pr_review("org/repo", ("ERROR: UNABLE TO RETRIEVE DIFF.", []), "PR", "", event, "abc")
@@ -406,6 +406,14 @@ def test_incomplete_review_evidence_cannot_approve():
     )
     assert event.post.call_args.kwargs["json"]["event"] == "COMMENT"
     assert event.post.call_args.kwargs["json"]["commit_id"] == "abc"
+
+    # A clean review approves a same-repository PR but only comments on a fork PR, whose premise a maintainer judges
+    event.get_pr_head_sha.return_value = "abc"
+    clean = {"head_sha": "abc", "summary": "LGTM", "comments": [], "diff_files": {"a": {}}}
+    for head_repo, expected in (("org/repo", "APPROVE"), ("fork/repo", "COMMENT")):
+        event.pr = {"number": 7, "head": {"repo": {"full_name": head_repo}}}
+        review_pr.post_review_summary(event, clean)
+        assert event.post.call_args.kwargs["json"]["event"] == expected
 
 
 def test_review_agent_tools_read_pr_head_via_api(tmp_path, monkeypatch):

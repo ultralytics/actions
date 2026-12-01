@@ -112,7 +112,7 @@ def test_trigger_and_get_workflow_info():
         "return_run_details": True,
         "inputs": {"tests": "true"},
     }
-    mock_sleep.assert_not_called()
+    mock_sleep.assert_called_once_with(0)
     mock_event.get.assert_called_once_with("https://api.github.com/repos/test/repo/actions/runs/123")
     assert results == [
         {
@@ -161,7 +161,11 @@ def test_trigger_and_get_workflow_info_with_temp_branch():
     }
     mock_event.get.return_value.status_code = 404
 
-    results = trigger_and_get_workflow_info(mock_event, "temp-ci-123-456", ["ci.yml"], temp_branch="temp-ci-123-456")
+    with patch("time.sleep") as mock_sleep:  # a run that never becomes readable keeps its link, without a number
+        results = trigger_and_get_workflow_info(
+            mock_event, "temp-ci-123-456", ["ci.yml"], temp_branch="temp-ci-123-456"
+        )
+    assert [c.args[0] for c in mock_sleep.call_args_list] == [0, 2, 4, 8]
     assert results[0]["url"] == "https://github.com/test/repo/actions/runs/123"
     assert results[0]["run_number"] is None
 

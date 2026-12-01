@@ -35,7 +35,7 @@ def _function_call(call_id: str, name: str, **arguments) -> dict:
 def _review_routes(routes, reviews):
     """Register the GitHub routes a review of PR #7 touches."""
     pr = {"number": 7, "state": "open", "title": "Fix y", "body": "Fixes y.", "user": {"login": "contrib"}}
-    pr.update(base={"sha": "base"}, head={"sha": HEAD, "repo": {"full_name": "fork/repo"}})
+    pr.update(base={"sha": "base"}, head={"sha": HEAD, "repo": {"full_name": "org/repo"}})
     routes.update(
         {
             ("post", "graphql"): (200, {"data": {"viewer": {"login": "bot"}}}),

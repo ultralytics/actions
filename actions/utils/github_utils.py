@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from actions import __version__
-from actions.utils.common_utils import filter_diff_text
+from actions.utils.common_utils import filter_diff_text, split_pr_summary
 
 GITHUB_API_URL = "https://api.github.com"
 GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
@@ -45,6 +46,7 @@ query($owner: String!, $repo: String!, $pr_number: Int!) {
                 totalCount
                 nodes {
                     commit {
+                        message
                         author { user { login } }
                         committer { user { login } }
                     }
@@ -133,10 +135,11 @@ class Action:
         self.headers_diff = {"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github.v3.diff"}
         self.session = requests.Session()
         # Retry transient GitHub failures: connection errors for every method, 5xx only for idempotent methods so a
-        # retried POST can never double-post; the final response still flows through the status checks below
+        # retried POST can never double-post; the final response still flows through the status checks below. Waits of
+        # 0, 4, 8, 16 and 32 s outlast the brief GitHub 5xx bursts that crashed run-once fork-PR tasks after 3 retries
         retry = Retry(
-            total=3,
-            backoff_factor=1,
+            total=5,
+            backoff_factor=2,
             status_forcelist=[500, 502, 503, 504],
             allowed_methods=["GET", "PUT", "DELETE"],
             raise_on_status=False,
@@ -338,15 +341,8 @@ class Action:
                 break
         description = description or fallback_description
 
-        start = "## 🛠️ PR Summary"
-        if start in description:
-            print("Existing PR Summary found, replacing.")
-            updated_description = description.split(start)[0].rstrip() + "\n\n" + new_summary
-        else:
-            print("PR Summary not found, appending.")
-            updated_description = (description.rstrip() + "\n\n" + new_summary) if description.strip() else new_summary
-
-        self.patch(url, json={"body": updated_description})
+        description = split_pr_summary(description)[0].rstrip()  # replaces only the App's own trailing summary
+        self.patch(url, json={"body": f"{description}\n\n{new_summary}" if description else new_summary})
 
     def get_label_ids(self, labels: list[str]) -> list[str]:
         """Retrieves GitHub label IDs for a list of label names using the GraphQL API."""
@@ -458,6 +454,11 @@ Thank you 🙏
             commits = data["commits"]
             if commits["totalCount"] <= len(commits["nodes"]):  # past one page (a repository sync) it is a partial list
                 for commit in commits["nodes"]:
+                    ref = re.search(r"\(#(\d+)\)$", commit["commit"]["message"].split("\n")[0])
+                    # Another PR's squash commit replayed from the base, judged by its headline alone: a co-author
+                    # commit whose headline ends citing another number is skipped too
+                    if ref and int(ref[1]) != self.pr["number"]:
+                        continue
                     for user_type in ["author", "committer"]:
                         # A commit's user is always typed User, so a bot shows only as its "[bot]" login
                         if (user := commit["commit"][user_type].get("user")) and not user["login"].endswith("[bot]"):
