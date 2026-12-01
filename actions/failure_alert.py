@@ -146,7 +146,33 @@ def analyze_run(event: Action, run: dict, rerun: bool | str = False) -> str:
     rules = PROMPT.format(repo_url=repo_url, sha=sha) + ("" if rerun else f"\n{NO_RERUN}")  # no rerun opt-in
     prompt = "\n\n".join([rules, "\n".join(details), *logs])
     # A user message, not a system one: get_response appends Ultralytics-specific guidance to system prompts
-    return get_response([{"role": "user", "content": prompt}], check_links=False).strip()
+    analysis = get_response([{"role": "user", "content": prompt}], check_links=False).strip()
+    return resolve_file_links(event, repo, sha, repo_url, analysis)
+
+
+def resolve_file_links(event: Action, repo: str, sha: str, repo_url: str, markdown: str) -> str:
+    """Point each repository file link at a path in the run's commit, read from one tree request: a path that is the
+    unique suffix of a file (a Docker build-context or job working-directory path) links that file, and a path that
+    matches no file keeps its text without a link.
+    """
+    link = re.compile(rf"\[([^\]]+)\]\({re.escape(repo_url)}/blob/{sha}/([^)#\s]+)(#L\d+)?\)")
+    if not link.search(markdown):
+        return markdown
+    tree = event.get(f"{GITHUB_API_URL}/repos/{repo}/git/trees/{sha}", params={"recursive": 1})
+    if tree.status_code != 200:  # unverifiable, as before this check: keep the links
+        return markdown
+    paths = {item["path"] for item in tree.json()["tree"] if item["type"] == "blob"}
+
+    def resolve(match: re.Match) -> str:
+        text, path, line = match[1], match[2], match[3] or ""
+        if path not in paths:
+            suffixed = [p for p in paths if p.endswith(f"/{path}")]
+            if len(suffixed) != 1:
+                return text
+            path = suffixed[0]
+        return f"[{text}]({repo_url}/blob/{sha}/{path}{line})"
+
+    return link.sub(resolve, markdown)
 
 
 def to_mrkdwn(markdown: str) -> str:
