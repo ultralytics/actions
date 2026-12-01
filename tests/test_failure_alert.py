@@ -222,6 +222,7 @@ def test_cancelled_run_alerts_only_at_job_timeout(alert_env, monkeypatch, annota
         ("failure", "Process completed with exit code 1.", False),  # same jobs, steps and errors: already alerted
         ("failure", "Gong API returned 401", True),  # the failure text changed
         ("success", "Process completed with exit code 1.", True),  # the failure is new after a passing run
+        ("failure", None, True),  # an unreadable annotation never suppresses an alert
     ],
 )
 def test_persistent_failure_alerts_once(alert_env, monkeypatch, conclusion, annotation, alerts):
@@ -238,6 +239,7 @@ def test_persistent_failure_alerts_once(alert_env, monkeypatch, conclusion, anno
             response.json.return_value = {"jobs": [dict(JOBS[0], id=11)]}
         elif url.endswith("/annotations"):
             message = annotation if "/11/" in url else "Process completed with exit code 1."
+            response.status_code = 403 if message is None else 200
             response.json.return_value = [{"message": message}]
         else:
             return get(url, **kwargs)

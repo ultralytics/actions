@@ -68,14 +68,17 @@ def get_failed_jobs(event: Action, run: dict) -> list[dict]:
     return [job for job in jobs if job.get("conclusion") in FAILED_CONCLUSIONS]
 
 
-def failure_signature(event: Action, run: dict) -> set:
-    """Return a run attempt's failed jobs with their failed steps and error annotations, GitHub's record of each error."""
+def failure_signature(event: Action, run: dict) -> set | None:
+    """Return a run attempt's failed jobs with their failed steps and error annotations, GitHub's record of each error,
+    or None when an annotation is unreadable.
+    """
     repo, signature = run["repository"]["full_name"], set()
     for job in get_failed_jobs(event, run):
         notes = event.get(f"{GITHUB_API_URL}/repos/{repo}/check-runs/{job['id']}/annotations")
+        if notes.status_code != 200:
+            return None
         steps = (s["name"] for s in job.get("steps") or [] if s.get("conclusion") in {*FAILED_CONCLUSIONS, "cancelled"})
-        messages = (note["message"] for note in notes.json()) if notes.status_code == 200 else ()
-        signature.add((job["name"], tuple(sorted(steps)), tuple(sorted(messages))))
+        signature.add((job["name"], tuple(sorted(steps)), tuple(sorted(note["message"] for note in notes.json()))))
     return signature
 
 
@@ -89,7 +92,7 @@ def repeats_previous_failure(event: Action, run: dict) -> bool:
     previous = next((r for r in runs if r["run_number"] < run["run_number"]), None)
     if not previous or previous["conclusion"] not in FAILED_CONCLUSIONS:
         return False
-    return failure_signature(event, previous) == failure_signature(event, run)
+    return (signature := failure_signature(event, run)) is not None and signature == failure_signature(event, previous)
 
 
 def analyze_run(event: Action, run: dict, rerun: bool | str = False) -> str:
