@@ -68,6 +68,30 @@ def get_failed_jobs(event: Action, run: dict) -> list[dict]:
     return [job for job in jobs if job.get("conclusion") in FAILED_CONCLUSIONS]
 
 
+def failure_signature(event: Action, run: dict) -> set:
+    """Return a run attempt's failed jobs with their failed steps and error annotations, GitHub's record of each error."""
+    repo, signature = run["repository"]["full_name"], set()
+    for job in get_failed_jobs(event, run):
+        notes = event.get(f"{GITHUB_API_URL}/repos/{repo}/check-runs/{job['id']}/annotations")
+        steps = (s["name"] for s in job.get("steps") or [] if s.get("conclusion") in {*FAILED_CONCLUSIONS, "cancelled"})
+        messages = (note["message"] for note in notes.json()) if notes.status_code == 200 else ()
+        signature.add((job["name"], tuple(sorted(steps)), tuple(sorted(messages))))
+    return signature
+
+
+def repeats_previous_failure(event: Action, run: dict) -> bool:
+    """Return True when the workflow's previous completed run of this event and branch failed the same way, so it
+    already alerted.
+    """
+    url = f"{GITHUB_API_URL}/repos/{run['repository']['full_name']}/actions/workflows/{run['workflow_id']}/runs"
+    params = {"event": run["event"], "branch": run["head_branch"], "status": "completed", "per_page": 10}
+    runs = event.get(url, params=params, hard=True).json()["workflow_runs"]
+    previous = next((r for r in runs if r["run_number"] < run["run_number"]), None)
+    if not previous or previous["conclusion"] not in FAILED_CONCLUSIONS:
+        return False
+    return failure_signature(event, previous) == failure_signature(event, run)
+
+
 def analyze_run(event: Action, run: dict, rerun: bool | str = False) -> str:
     """Return a Markdown triage of the run's failed jobs, or an empty string without an API key or a failed job."""
     if event.should_skip_llm():
@@ -153,6 +177,9 @@ def run(
                 hard=True,
             ).json()
         )
+        if repeats_previous_failure(event, run_info):  # a persistent failure alerts once, until its errors change
+            print(f"Skipping alert for {run_info['html_url']}: the previous run failed the same way and alerted")
+            return
         analysis = (
             "" if source and rerun == "always" and source["run_attempt"] == 1 else analyze_run(event, run_info, rerun)
         )

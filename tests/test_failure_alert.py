@@ -23,6 +23,7 @@ RUN = {
     "repository": {"html_url": "https://github.com/org/repo", "full_name": "org/repo"},
     "name": "CI",
     "run_number": 42,
+    "workflow_id": 9,
     "event": "push",
     "head_branch": "main",
     "html_url": "https://github.com/org/repo/actions/runs/7",
@@ -51,6 +52,7 @@ def github_get(url, **kwargs):
         f"{API}/runs/7": RUN,
         f"{API}/runs/7/attempts/1/jobs": {"total_count": len(JOBS), "jobs": JOBS},
         f"{API}/runs/7/attempts/2/jobs": {"total_count": len(JOBS), "jobs": JOBS},
+        f"{API}/workflows/9/runs": {"workflow_runs": [RUN]},  # the run itself; no earlier run
     }.get(url)
     response = MagicMock(status_code=200, content=LOG.encode(), **{"elapsed.total_seconds.return_value": 0.1})
     response.json.return_value = json_data
@@ -212,3 +214,38 @@ def test_cancelled_run_alerts_only_at_job_timeout(alert_env, monkeypatch, annota
     if alerts:
         prompt = get_response.call_args.args[0][0]["content"]
         assert f"- Tests (failure, step: Pytest): {JOB_URL}" in prompt and "- Lint (timed_out, step: Ruff): " in prompt
+
+
+@pytest.mark.parametrize(
+    "conclusion, annotation, alerts",
+    [
+        ("failure", "Process completed with exit code 1.", False),  # same jobs, steps and errors: already alerted
+        ("failure", "Gong API returned 401", True),  # the failure text changed
+        ("success", "Process completed with exit code 1.", True),  # the failure is new after a passing run
+    ],
+)
+def test_persistent_failure_alerts_once(alert_env, monkeypatch, conclusion, annotation, alerts):
+    """A run failing like the workflow's previous run, which already alerted, stays silent until its errors change."""
+    previous = dict(RUN, id=6, url=f"{API}/runs/6", run_number=41, conclusion=conclusion)
+    get = requests.Session.get.side_effect
+
+    def github(url, **kwargs):
+        """Serve the earlier run and per-run annotations on top of the shared fixture."""
+        response = MagicMock(status_code=200, **{"elapsed.total_seconds.return_value": 0.1})
+        if url == f"{API}/workflows/9/runs":
+            response.json.return_value = {"workflow_runs": [RUN, previous]}
+        elif url == f"{API}/runs/6/attempts/1/jobs":
+            response.json.return_value = {"jobs": [dict(JOBS[0], id=11)]}
+        elif url.endswith("/annotations"):
+            message = annotation if "/11/" in url else "Process completed with exit code 1."
+            response.json.return_value = [{"message": message}]
+        else:
+            return get(url, **kwargs)
+        return response
+
+    monkeypatch.setattr("requests.Session.get", MagicMock(side_effect=github))
+    get_response = MagicMock(return_value="**Bug** - Gong API rejected the key")
+    monkeypatch.setattr(failure_alert, "get_response", get_response)
+    event = Action(token="token", event_name="workflow_run", event_data={"workflow_run": RUN})
+    failure_alert.run(event, "https://hooks.slack.com/services/app")
+    assert failure_alert.requests.post.called == alerts == get_response.called
