@@ -220,7 +220,6 @@ def test_cancelled_run_alerts_only_at_job_timeout(alert_env, monkeypatch, annota
     "conclusion, annotation, alerts",
     [
         ("failure", "Gong API returned 401", False),  # same jobs, steps and errors: already alerted
-        ("cancelled", "Gong API returned 401", False),  # a run cancelled at a job timeout alerted too
         ("failure", "Gong API returned 500", True),  # the failure text changed
         ("success", "Gong API returned 401", True),  # the failure is new after a passing run
         ("failure", None, True),  # an unreadable annotation never suppresses an alert

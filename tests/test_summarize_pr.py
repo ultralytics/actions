@@ -150,6 +150,35 @@ def test_main_keeps_user_edited_summary_and_skips_credit_without_contributors(gi
     assert [method for method, *_ in calls] == ["post", "post", "post"]  # viewer, edits, contributors: no writes
 
 
+def test_main_readds_a_summary_its_author_removed(github_api, monkeypatch):
+    """Test a body with no summary heading at all gets a fresh summary at close, though the bot wrote one before."""
+    routes, calls = github_api
+    pr = {"number": 5, "title": "Fix", "body": "Fix", "merged": False, "base": {"sha": "base"}, "head": {"sha": "head"}}
+    edits = [{"editor": {"login": "bot"}, "diff": f"Fix\n## 🛠️ PR Summary\n{ACTIONS_CREDIT}\nBot wording"}]
+
+    def graphql(payload):
+        """Answer the viewer and PR edit history queries."""
+        if "viewer" in payload["query"]:
+            return 200, {"data": {"viewer": {"login": "bot"}}}
+        return 200, {"data": {"repository": {"pullRequest": {"userContentEdits": {"nodes": edits}}}}}
+
+    routes.update(
+        {
+            ("post", "graphql"): graphql,
+            ("get", "repos/o/r/pulls/5"): (200, pr),
+            ("get", "repos/o/r/compare/base...head"): (200, "diff --git a/a.py b/a.py\n+x\n"),
+            ("patch", "repos/o/r/pulls/5"): (200, {}),
+        }
+    )
+    monkeypatch.delenv("AUTO_FORMAT_SHA", raising=False)
+    monkeypatch.setattr("actions.utils.openai_utils.OPENAI_API_KEY", "key")
+    with patch("actions.summarize_pr.get_response", return_value="Summary text"):
+        main(**_pr_event(pr))
+
+    patches = [payload for method, path, payload in calls if method == "patch"]
+    assert patches and patches[0]["body"].startswith("Fix\n\n## 🛠️ PR Summary")
+
+
 def test_main_skips_opened_prs_and_runs_without_llm_keys(github_api, monkeypatch, capsys):
     """Test PR opens are left to first_interaction and a run without model keys makes no requests."""
     _, calls = github_api

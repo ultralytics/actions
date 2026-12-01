@@ -99,7 +99,7 @@ def repeats_previous_failure(event: Action, run: dict) -> bool:
     params = {"event": run["event"], "branch": run["head_branch"], "status": "completed", "per_page": 10}
     runs = event.get(url, params=params, hard=True).json()["workflow_runs"]
     previous = next((r for r in runs if r["run_number"] < run["run_number"]), None)
-    if not previous or previous["conclusion"] not in {*FAILED_CONCLUSIONS, "cancelled"}:  # cancelled: a timed-out job
+    if not previous or previous["conclusion"] not in FAILED_CONCLUSIONS:
         return False
     return (signature := failure_signature(event, run)) is not None and signature == failure_signature(event, previous)
 

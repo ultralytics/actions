@@ -119,7 +119,8 @@ def main(*args, **kwargs):
         return
 
     description, summary = split_pr_summary(body := event.pr.get("body") or "")
-    summary = summary or "".join(body.rpartition(SUMMARY_MARKER)[1:])  # a user's edit may drop the App's credit line
+    if not summary and SUMMARY_MARKER in body:  # a user's edit may drop the App's credit line
+        summary = SUMMARY_MARKER + body.rpartition(SUMMARY_MARKER)[2]
     if summary_edited_by_user(event, summary):
         print("Keeping existing PR summary - edited by a user after the bot wrote it")
     elif (diff := event.get_pr_diff())[0].startswith("ERROR:"):  # never summarize without a diff
