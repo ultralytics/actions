@@ -8,7 +8,7 @@ import pytest
 import requests
 
 from actions import __version__
-from actions.utils import Action, check_pubdev_version, check_pypi_version, ultralytics_actions_info
+from actions.utils import ACTIONS_CREDIT, Action, check_pubdev_version, check_pypi_version, ultralytics_actions_info
 
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="tomllib requires Python 3.11+")
@@ -235,12 +235,17 @@ def test_pr_helpers_skip_bots_and_self_and_preserve_descriptions(github_api, mon
     assert not _action(pull_request={"user": {"login": "dev", "type": "User"}}).should_skip_pr_author()
     assert _action().get_pr_head_sha() is None
 
-    bodies = iter([{"body": None}, {"body": "Intro\n\n## 🛠️ PR Summary\n\nOld"}])
+    new = f"## 🛠️ PR Summary\n\n{ACTIONS_CREDIT}\n\nNew"
+    old = "## 🛠️ PR Summary\n\n<sub>Made with ❤️ by [Ultralytics Actions](https://github.com/ultralytics/actions)</sub>"
+    intro = "## 🛠️ PR Summary\n\nThe author's own heading and text"  # never cut: it carries no App credit
+    bodies = iter([{"body": None}, {"body": f"{intro}\n\n{old}\n\nOld"}, {"body": intro}])
     routes[("get", "repos/o/r/pulls/5")] = lambda _: (200, next(bodies))
     routes[("patch", "repos/o/r/pulls/5")] = (200, {})
     action = _action(pull_request={"number": 5})
-    action.update_pr_description(5, "## 🛠️ PR Summary\n\nNew")
-    assert calls[-1] == ("patch", "repos/o/r/pulls/5", {"body": "Intro\n\n## 🛠️ PR Summary\n\nNew"})
+    action.update_pr_description(5, new)
+    assert calls[-1] == ("patch", "repos/o/r/pulls/5", {"body": f"{intro}\n\n{new}"})
+    action.update_pr_description(5, new)
+    assert calls[-1] == ("patch", "repos/o/r/pulls/5", {"body": f"{intro}\n\n{new}"})
 
     routes[("get", "repos/o/r/labels")] = (200, [{"name": "bug"}])
     assert action.get_repo_data("labels") == [{"name": "bug"}]

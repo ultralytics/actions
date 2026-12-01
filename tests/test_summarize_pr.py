@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from actions.summarize_pr import generate_merge_message, generate_pr_summary, label_fixed_issues, main
+from actions.utils import ACTIONS_CREDIT
 
 
 @patch("actions.summarize_pr.get_response")
@@ -126,10 +127,10 @@ def _pr_event(pr):
 def test_main_keeps_user_edited_summary_and_skips_credit_without_contributors(github_api, monkeypatch):
     """Test a summary a user edited after the bot wrote it is kept, and a failed contributor query posts nothing."""
     routes, calls = github_api
-    pr = {"number": 5, "body": "Fix\n## 🛠️ PR Summary\nUser wording", "merged": True, "labels": []}
+    pr = {"number": 5, "body": f"Fix\n## 🛠️ PR Summary\n{ACTIONS_CREDIT}\nUser wording", "merged": True, "labels": []}
     edits = [
-        {"editor": {"login": "bot"}, "diff": "Fix\n## 🛠️ PR Summary\nBot wording"},
-        {"editor": {"login": "someone"}, "diff": "Fix\n## 🛠️ PR Summary\nUser wording"},
+        {"editor": {"login": "bot"}, "diff": f"Fix\n## 🛠️ PR Summary\n{ACTIONS_CREDIT}\nBot wording"},
+        {"editor": {"login": "someone"}, "diff": f"Fix\n## 🛠️ PR Summary\n{ACTIONS_CREDIT}\nUser wording"},
     ]
 
     def graphql(payload):

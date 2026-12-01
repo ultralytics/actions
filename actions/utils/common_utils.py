@@ -86,6 +86,9 @@ REQUESTS_HEADERS = {
     "Sec-Fetch-Dest": "document",
 }
 ACTIONS_CREDIT = "<sub>Made with ❤️ by [Ultralytics Actions](https://www.ultralytics.com/actions)</sub>"
+SUMMARY_MARKER = "## 🛠️ PR Summary"
+# The App's own summary block: its heading at a line start followed by the credit (whose link has changed over time)
+SUMMARY_BLOCK = re.compile(rf"^{re.escape(SUMMARY_MARKER)}\s+<sub>Made with ❤️ by \[Ultralytics Actions\]", re.MULTILINE)
 DEAD_HTTP_CODES = frozenset({404, 410})  # definitive, unlike transient bad codes
 BAD_HTTP_CODES = frozenset(
     {
@@ -206,6 +209,12 @@ URL_PATTERN = re.compile(
     r"(?:/[^\s\"')\]<>、。，；：！？（）「」『』【】〈〉《》｡､]*)?"  # Optional path, ending at CJK punctuation
     r")"
 )
+
+
+def split_pr_summary(body: str) -> tuple[str, str]:
+    """Split a PR body before the App's last summary block, so an author's own matching heading is never cut."""
+    starts = [m.start() for m in SUMMARY_BLOCK.finditer(body or "")]
+    return (body[: starts[-1]], body[starts[-1] :]) if starts else (body or "", "")
 
 
 def remove_html_comments(body: str) -> str:

@@ -12,7 +12,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from actions import __version__
-from actions.utils.common_utils import filter_diff_text
+from actions.utils.common_utils import filter_diff_text, split_pr_summary
 
 GITHUB_API_URL = "https://api.github.com"
 GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
@@ -338,15 +338,8 @@ class Action:
                 break
         description = description or fallback_description
 
-        start = "## 🛠️ PR Summary"
-        if start in description:
-            print("Existing PR Summary found, replacing.")
-            updated_description = description.split(start)[0].rstrip() + "\n\n" + new_summary
-        else:
-            print("PR Summary not found, appending.")
-            updated_description = (description.rstrip() + "\n\n" + new_summary) if description.strip() else new_summary
-
-        self.patch(url, json={"body": updated_description})
+        description = split_pr_summary(description)[0].rstrip()  # replaces only the App's own trailing summary
+        self.patch(url, json={"body": f"{description}\n\n{new_summary}" if description else new_summary})
 
     def get_label_ids(self, labels: list[str]) -> list[str]:
         """Retrieves GitHub label IDs for a list of label names using the GraphQL API."""
