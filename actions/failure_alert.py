@@ -32,6 +32,7 @@ Rules:
 - Ground every claim in the run details or logs. The cause is the earliest error the failure follows from; errors the run recovered from, such as retried downloads, are noise, and later test failures, teardown errors and lines like "Process completed with exit code 1" are its symptoms.
 - Quote errors, test names and identifiers in inline code.
 - Link each failed job you name to its job URL. Link only the URLs in the run details, or a repository file named in the logs as {repo_url}/blob/{sha}/<path>#L<line> with <path> relative to the repository root (drop runner checkout prefixes like /home/runner/work/<name>/<name>/). Never invent URLs, issue or PR numbers, versions or commands."""
+NO_RERUN = """- Never suggest re-running this run: a re-run repeats its older commit and can undo newer work, such as rolling back a later deploy. To run it again, suggest dispatching the workflow on the branch's current head."""
 
 
 def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
@@ -67,7 +68,7 @@ def get_failed_jobs(event: Action, run: dict) -> list[dict]:
     return [job for job in jobs if job.get("conclusion") in FAILED_CONCLUSIONS]
 
 
-def analyze_run(event: Action, run: dict) -> str:
+def analyze_run(event: Action, run: dict, rerun: bool | str = False) -> str:
     """Return a Markdown triage of the run's failed jobs, or an empty string without an API key or a failed job."""
     if event.should_skip_llm():
         return ""
@@ -95,7 +96,8 @@ def analyze_run(event: Action, run: dict) -> str:
     chars = min(MAX_JOB_LOG_CHARS, LOG_CHARS // len(read))
     logs = [f"### Log tail: {job['name']}\n{get_log_tail(event, repo, job['id'], chars)}" for job in read]
 
-    prompt = "\n\n".join([PROMPT.format(repo_url=repo_url, sha=sha), "\n".join(details), *logs])
+    rules = PROMPT.format(repo_url=repo_url, sha=sha) + ("" if rerun else f"\n{NO_RERUN}")  # no rerun opt-in
+    prompt = "\n\n".join([rules, "\n".join(details), *logs])
     # A user message, not a system one: get_response appends Ultralytics-specific guidance to system prompts
     return get_response([{"role": "user", "content": prompt}], check_links=False).strip()
 
@@ -151,7 +153,9 @@ def run(
                 hard=True,
             ).json()
         )
-        analysis = "" if source and rerun == "always" and source["run_attempt"] == 1 else analyze_run(event, run_info)
+        analysis = (
+            "" if source and rerun == "always" and source["run_attempt"] == 1 else analyze_run(event, run_info, rerun)
+        )
     except Exception as e:  # the alert matters more than its analysis
         print(f"::warning::Failure analysis skipped: {e}")
         analysis = ""
