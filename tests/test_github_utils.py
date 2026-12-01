@@ -86,7 +86,7 @@ def test_action_paginate_walks_every_page():
 
 
 def test_get_pr_contributors_excludes_bots():
-    """Test PR contributor credit excludes bot commit users, which GitHub types as User."""
+    """Test PR contributor credit excludes bot commit users, which GitHub types as User, and replayed base commits."""
     action = Action(
         token="test-token",
         event_data={"repository": {"full_name": "test/repo"}, "pull_request": {"number": 123}},
@@ -96,12 +96,20 @@ def test_get_pr_contributors_excludes_bots():
         "reviews": {"nodes": []},
         "comments": {"nodes": []},
         "commits": {
-            "totalCount": 1,
+            "totalCount": 2,
             "nodes": [
                 {
                     "commit": {
+                        "message": "Fix it (#123)\n\nDetails",
                         "author": {"user": {"login": "github-actions[bot]"}},
                         "committer": {"user": {"login": "teammate"}},
+                    }
+                },
+                {  # another PR's squash commit replayed from the base branch credits no one
+                    "commit": {
+                        "message": "Unrelated main change (#99)",
+                        "author": {"user": {"login": "uninvolved"}},
+                        "committer": {"user": {"login": "maintainer"}},
                     }
                 },
             ],

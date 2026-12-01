@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -45,6 +46,7 @@ query($owner: String!, $repo: String!, $pr_number: Int!) {
                 totalCount
                 nodes {
                     commit {
+                        message
                         author { user { login } }
                         committer { user { login } }
                     }
@@ -451,6 +453,9 @@ Thank you 🙏
             commits = data["commits"]
             if commits["totalCount"] <= len(commits["nodes"]):  # past one page (a repository sync) it is a partial list
                 for commit in commits["nodes"]:
+                    ref = re.search(r"\(#(\d+)\)$", commit["commit"]["message"].split("\n")[0])
+                    if ref and int(ref[1]) != self.pr["number"]:  # another PR's squash commit replayed from the base
+                        continue
                     for user_type in ["author", "committer"]:
                         # A commit's user is always typed User, so a bot shows only as its "[bot]" login
                         if (user := commit["commit"][user_type].get("user")) and not user["login"].endswith("[bot]"):
