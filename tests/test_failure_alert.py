@@ -219,10 +219,12 @@ def test_cancelled_run_alerts_only_at_job_timeout(alert_env, monkeypatch, annota
 @pytest.mark.parametrize(
     "conclusion, annotation, alerts",
     [
-        ("failure", "Process completed with exit code 1.", False),  # same jobs, steps and errors: already alerted
-        ("failure", "Gong API returned 401", True),  # the failure text changed
-        ("success", "Process completed with exit code 1.", True),  # the failure is new after a passing run
+        ("failure", "Gong API returned 401", False),  # same jobs, steps and errors: already alerted
+        ("cancelled", "Gong API returned 401", False),  # a run cancelled at a job timeout alerted too
+        ("failure", "Gong API returned 500", True),  # the failure text changed
+        ("success", "Gong API returned 401", True),  # the failure is new after a passing run
         ("failure", None, True),  # an unreadable annotation never suppresses an alert
+        ("failure", "Process completed with exit code 1.", True),  # the generic exit line tells no causes apart
     ],
 )
 def test_persistent_failure_alerts_once(alert_env, monkeypatch, conclusion, annotation, alerts):
@@ -238,9 +240,15 @@ def test_persistent_failure_alerts_once(alert_env, monkeypatch, conclusion, anno
         elif url == f"{API}/runs/6/attempts/1/jobs":
             response.json.return_value = {"jobs": [dict(JOBS[0], id=11)]}
         elif url.endswith("/annotations"):
-            message = annotation if "/11/" in url else "Process completed with exit code 1."
+            message = annotation if "/11/" in url else "Gong API returned 401"
+            if annotation == "Process completed with exit code 1.":
+                message = annotation  # both runs carry only the generic line
             response.status_code = 403 if message is None else 200
-            response.json.return_value = [{"message": message}]
+            response.json.return_value = [
+                {"message": "Process completed with exit code 1.", "annotation_level": "failure"},
+                {"message": "Node 20 is deprecated", "annotation_level": "warning"},
+                *([{"message": message, "annotation_level": "failure"}] if message else []),
+            ]
         else:
             return get(url, **kwargs)
         return response

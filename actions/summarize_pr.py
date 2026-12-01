@@ -118,7 +118,8 @@ def main(*args, **kwargs):
     if event.should_skip_llm():
         return
 
-    description, summary = split_pr_summary(event.pr.get("body"))
+    description, summary = split_pr_summary(body := event.pr.get("body") or "")
+    summary = summary or "".join(body.rpartition(SUMMARY_MARKER)[1:])  # a user's edit may drop the App's credit line
     if summary_edited_by_user(event, summary):
         print("Keeping existing PR summary - edited by a user after the bot wrote it")
     elif (diff := event.get_pr_diff())[0].startswith("ERROR:"):  # never summarize without a diff
