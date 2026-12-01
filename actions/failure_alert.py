@@ -71,7 +71,8 @@ def get_failed_jobs(event: Action, run: dict) -> list[dict]:
 
 def failure_signature(event: Action, run: dict) -> set | None:
     """Return a run attempt's failed jobs with their failed steps and error annotations, GitHub's record of each error,
-    or None when a failed job's errors are unreadable or only GitHub's generic exit-code line, which tells no causes apart.
+    or None when a failed job's errors are unreadable or only GitHub's generic exit-code line, which tells no
+    causes apart.
     """
     repo, signature = run["repository"]["full_name"], set()
     for job in get_failed_jobs(event, run):
