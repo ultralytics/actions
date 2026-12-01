@@ -377,7 +377,7 @@ def test_incomplete_review_evidence_cannot_approve():
     """Test unavailable or truncated diffs produce comments rather than approvals."""
     event = MagicMock()
     event.repository = "org/repo"
-    event.pr = {"number": 7}
+    event.pr = {"number": 7, "head": {"repo": {"full_name": "org/repo"}}}  # same-repository: only the guards comment
     event.get_pr_head_sha.return_value = "abc"
 
     error = review_pr.generate_pr_review("org/repo", ("ERROR: UNABLE TO RETRIEVE DIFF.", []), "PR", "", event, "abc")

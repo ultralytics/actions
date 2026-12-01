@@ -455,7 +455,9 @@ Thank you 🙏
             if commits["totalCount"] <= len(commits["nodes"]):  # past one page (a repository sync) it is a partial list
                 for commit in commits["nodes"]:
                     ref = re.search(r"\(#(\d+)\)$", commit["commit"]["message"].split("\n")[0])
-                    if ref and int(ref[1]) != self.pr["number"]:  # another PR's squash commit replayed from the base
+                    # Another PR's squash commit replayed from the base, judged by its headline alone: a co-author
+                    # commit whose headline ends citing another number is skipped too
+                    if ref and int(ref[1]) != self.pr["number"]:
                         continue
                     for user_type in ["author", "committer"]:
                         # A commit's user is always typed User, so a bot shows only as its "[bot]" login

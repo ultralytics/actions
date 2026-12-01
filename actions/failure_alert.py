@@ -14,7 +14,11 @@ from actions.utils import GITHUB_API_URL, Action, get_response
 
 FAILED_CONCLUSIONS = {"failure", "timed_out"}
 TIMEOUT = "The job has exceeded the maximum execution time"  # annotation of a job cancelled at its timeout-minutes
-EXIT_CODE = "Process completed with exit code"  # GitHub's generic annotation of every failed script step
+GENERIC_ERRORS = (  # annotations that name no cause: GitHub's for every failed script step, then ./retry's two
+    "Process completed with exit code",
+    "Step failed after initial attempt and",
+    "Attempt timed out after",
+)
 MAX_LOG_JOBS = 10  # jobs whose logs are read; every failed job is still listed with its URL
 LOG_CHARS = 60000  # log tail budget shared by the jobs read, so a single failure gets a deeper tail
 MAX_JOB_LOG_CHARS = 20000
@@ -71,8 +75,7 @@ def get_failed_jobs(event: Action, run: dict) -> list[dict]:
 
 def failure_signature(event: Action, run: dict) -> set | None:
     """Return a run attempt's failed jobs with their failed steps and error annotations, GitHub's record of each error,
-    or None when a failed job's errors are unreadable or only GitHub's generic exit-code line, which tells no
-    causes apart.
+    or None when a failed job's errors are unreadable or only generic lines, which tell no causes apart.
     """
     repo, signature = run["repository"]["full_name"], set()
     for job in get_failed_jobs(event, run):
@@ -81,7 +84,7 @@ def failure_signature(event: Action, run: dict) -> set | None:
             sorted(
                 note["message"]
                 for note in (notes.json() if notes.status_code == 200 else [])
-                if note.get("annotation_level") == "failure" and not note["message"].startswith(EXIT_CODE)
+                if note.get("annotation_level") == "failure" and not note["message"].startswith(GENERIC_ERRORS)
             )
         )
         if not errors:
@@ -92,14 +95,23 @@ def failure_signature(event: Action, run: dict) -> set | None:
 
 
 def repeats_previous_failure(event: Action, run: dict) -> bool:
-    """Return True when the workflow's previous completed run of this event and branch failed the same way, so it
-    already alerted.
+    """Return True when the workflow's previous completed run of this event and branch failed the same way in an
+    attempt that alerted. A run cancelled at a job timeout never counts, so a job that times out every run alerts
+    every run.
     """
     url = f"{GITHUB_API_URL}/repos/{run['repository']['full_name']}/actions/workflows/{run['workflow_id']}/runs"
     params = {"event": run["event"], "branch": run["head_branch"], "status": "completed", "per_page": 10}
     runs = event.get(url, params=params, hard=True).json()["workflow_runs"]
     previous = next((r for r in runs if r["run_number"] < run["run_number"]), None)
-    if not previous or previous["conclusion"] not in FAILED_CONCLUSIONS:
+    if (
+        not previous
+        or previous["conclusion"] not in FAILED_CONCLUSIONS
+        # as run() gates: a manual rerun's attempt never alerts, only the first or the App's own rerun
+        or not (
+            previous["run_attempt"] == 1
+            or (previous["run_attempt"] == 2 and previous["triggering_actor"]["type"] == "Bot")
+        )
+    ):
         return False
     return (signature := failure_signature(event, run)) is not None and signature == failure_signature(event, previous)
 

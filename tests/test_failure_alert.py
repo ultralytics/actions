@@ -224,11 +224,15 @@ def test_cancelled_run_alerts_only_at_job_timeout(alert_env, monkeypatch, annota
         ("success", "Gong API returned 401", True),  # the failure is new after a passing run
         ("failure", None, True),  # an unreadable annotation never suppresses an alert
         ("failure", "Process completed with exit code 1.", True),  # the generic exit line tells no causes apart
+        ("failure", "Step failed after initial attempt and 2 retries", True),  # ./retry's lines name no cause either
+        ("manual", "Gong API returned 401", True),  # a manual rerun's failed attempt never alerted
     ],
 )
 def test_persistent_failure_alerts_once(alert_env, monkeypatch, conclusion, annotation, alerts):
     """A run failing like the workflow's previous run, which already alerted, stays silent until its errors change."""
     previous = dict(RUN, id=6, url=f"{API}/runs/6", run_number=41, conclusion=conclusion)
+    if conclusion == "manual":  # the failure first seen on a person's rerun, which posts no alert
+        previous.update(conclusion="failure", run_attempt=2, triggering_actor={"type": "User"})
     get = requests.Session.get.side_effect
 
     def github(url, **kwargs):
@@ -236,12 +240,12 @@ def test_persistent_failure_alerts_once(alert_env, monkeypatch, conclusion, anno
         response = MagicMock(status_code=200, **{"elapsed.total_seconds.return_value": 0.1})
         if url == f"{API}/workflows/9/runs":
             response.json.return_value = {"workflow_runs": [RUN, previous]}
-        elif url == f"{API}/runs/6/attempts/1/jobs":
+        elif url.startswith(f"{API}/runs/6/attempts/"):
             response.json.return_value = {"jobs": [dict(JOBS[0], id=11)]}
         elif url.endswith("/annotations"):
             message = annotation if "/11/" in url else "Gong API returned 401"
-            if annotation == "Process completed with exit code 1.":
-                message = annotation  # both runs carry only the generic line
+            if annotation and "Gong" not in annotation:
+                message = annotation  # both runs carry only generic lines
             response.status_code = 403 if message is None else 200
             response.json.return_value = [
                 {"message": "Process completed with exit code 1.", "annotation_level": "failure"},

@@ -25,10 +25,12 @@ query($owner: String!, $repo: String!, $number: Int!) {
 
 def summary_edited_by_user(event, summary):
     """Return True when the PR summary differs from the one the bot last wrote to the PR body."""
-    if not summary or not (username := event.get_username()):
+    if not summary:
         return False
     variables = {"owner": event.owner, "repo": event.repo_name, "number": event.pr["number"]}
-    data = event.graphql_request(GRAPHQL_PR_EDITS, variables).get("data") or {}
+    data = event.graphql_request(GRAPHQL_PR_EDITS, variables).get("data") if (username := event.get_username()) else {}
+    if not data:  # an unreadable edit history keeps the summary rather than risk appending a second one
+        return True
     edits = (((data.get("repository") or {}).get("pullRequest") or {}).get("userContentEdits") or {}).get("nodes")
     for edit in reversed(edits or []):  # newest first; each edit's diff is the full body after that edit
         if ((edit or {}).get("editor") or {}).get("login") == username:
