@@ -135,10 +135,11 @@ class Action:
         self.headers_diff = {"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github.v3.diff"}
         self.session = requests.Session()
         # Retry transient GitHub failures: connection errors for every method, 5xx only for idempotent methods so a
-        # retried POST can never double-post; the final response still flows through the status checks below
+        # retried POST can never double-post; the final response still flows through the status checks below. Waits of
+        # 0, 4, 8, 16 and 32 s outlast the brief GitHub 5xx bursts that crashed run-once fork-PR tasks after 3 retries
         retry = Retry(
-            total=3,
-            backoff_factor=1,
+            total=5,
+            backoff_factor=2,
             status_forcelist=[500, 502, 503, 504],
             allowed_methods=["GET", "PUT", "DELETE"],
             raise_on_status=False,
