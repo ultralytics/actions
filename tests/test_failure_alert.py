@@ -53,6 +53,7 @@ def github_get(url, **kwargs):
         f"{API}/runs/7/attempts/1/jobs": {"total_count": len(JOBS), "jobs": JOBS},
         f"{API}/runs/7/attempts/2/jobs": {"total_count": len(JOBS), "jobs": JOBS},
         f"{API}/workflows/9/runs": {"workflow_runs": [RUN]},  # the run itself; no earlier run
+        "https://api.github.com/repos/org/repo/git/trees/abc123": {"tree": [{"path": "loader.py", "type": "blob"}]},
     }.get(url)
     response = MagicMock(status_code=200, content=LOG.encode(), **{"elapsed.total_seconds.return_value": 0.1})
     response.json.return_value = json_data
@@ -262,3 +263,37 @@ def test_persistent_failure_alerts_once(alert_env, monkeypatch, conclusion, anno
     event = Action(token="token", event_name="workflow_run", event_data={"workflow_run": RUN})
     failure_alert.run(event, "https://hooks.slack.com/services/app")
     assert failure_alert.requests.post.called == alerts == get_response.called
+
+
+def test_file_links_resolve_against_the_run_commit():
+    """A link to a Docker build-context path (Deploy Workers 44670951590) points at the repository file, a path that
+    matches no file keeps its text, and a correct link is unchanged, all from one tree read.
+    """
+    repo, sha = "ultralytics/portal", "408b470ebe0db7a3bd7ede7866efd6d47c5c7a20"
+    blob = f"https://github.com/{repo}/blob/{sha}"
+    tree = MagicMock(status_code=200)
+    tree.json.return_value = {
+        "tree": [
+            {"path": "apps/alpha/workers/platform-api/generate.py", "type": "blob"},
+            {"path": "apps/alpha/workers", "type": "tree"},
+            {"path": "README.md", "type": "blob"},
+        ]
+    }
+    event = MagicMock(**{"get.return_value": tree})
+    analysis = (
+        f"- Failed loading at [`platform-api/generate.py:52`]({blob}/platform-api/generate.py#L52-L54).\n"
+        f"- See [`README.md`]({blob}/README.md) and [`gone.py`]({blob}/gone.py#L3)."
+    )
+
+    resolved = failure_alert.resolve_file_links(event, repo, sha, f"https://github.com/{repo}", analysis)
+
+    assert resolved == (
+        f"- Failed loading at [`platform-api/generate.py:52`]({blob}/apps/alpha/workers/platform-api/generate.py#L52-L54).\n"
+        f"- See [`README.md`]({blob}/README.md) and `gone.py`."
+    )
+    event.get.assert_called_once_with(f"https://api.github.com/repos/{repo}/git/trees/{sha}", params={"recursive": 1})
+
+    for unverifiable in ({"truncated": True, "tree": []}, requests.ConnectionError("reset")):  # keep every link
+        event.get.side_effect = unverifiable if isinstance(unverifiable, Exception) else None
+        tree.json.return_value = unverifiable
+        assert failure_alert.resolve_file_links(event, repo, sha, f"https://github.com/{repo}", analysis) == analysis

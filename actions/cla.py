@@ -109,6 +109,12 @@ def _comments(action: Action, number: int) -> list[dict]:
     return _paginate(action, f"{GITHUB_API_URL}/repos/{action.repository}/issues/{number}/comments")
 
 
+def _reviews(action: Action, number: int) -> list[dict]:
+    """Return every PR review, dated like a comment, since contributors also sign in a review's body."""
+    reviews = _paginate(action, f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}/reviews")
+    return [dict(review, created_at=review.get("submitted_at")) for review in reviews]
+
+
 def _record(comment: dict, action: Action, number: int) -> dict:
     """Convert a signing comment to the established ledger schema."""
     user = comment["user"]
@@ -238,7 +244,7 @@ def run(action: Action, ledger_action: Action) -> None:
     contributor_ids = {user["id"] for user in contributors if user["id"] is not None}
     records = {
         comment["user"]["id"]: _record(comment, action, number)
-        for comment in comments
+        for comment in comments + _reviews(action, number)
         if any(line.strip(SIGN_STRIP).casefold() == SIGN_TEXT for line in (comment.get("body") or "").splitlines())
         and comment.get("user", {}).get("id") in contributor_ids - signed_ids
     }

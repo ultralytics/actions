@@ -202,20 +202,18 @@ def test_persist_surfaces_final_exhausted_error(monkeypatch, statuses, message):
         f"{cla.SIGN_COMMENT} \u2705",
     ],
 )
-def test_run_records_exact_sentence_and_updates_legacy_comment(body):
-    """Persist a signature despite trailing whitespace, casing or a checkmark."""
+@pytest.mark.parametrize("in_review", [False, True])  # ultralytics#26926 signed in a review's body
+def test_run_records_exact_sentence_and_updates_legacy_comment(body, in_review):
+    """Persist a signature despite trailing whitespace, casing or a checkmark, in a comment or a review."""
     source, store = action(), action()
-    signing = {
-        "id": 30,
-        "body": body,
-        "created_at": "date",
-        "user": {"id": 2, "login": "new", "type": "User"},
-    }
+    user = {"id": 2, "login": "new", "type": "User"}
+    signing = {"id": 30, "body": body, "submitted_at" if in_review else "created_at": "date", "user": user}
     bot = {"id": 40, "body": "Posted by the CLA Assistant Lite bot", "user": {"login": cla.BOT_LOGIN}}
     source.get.side_effect = [
         pr_response({"id": 2, "login": "new"}, 1),
         commits_response([{"user": {"databaseId": 2, "login": "new"}}]),
-        response(data=[signing, bot]),
+        response(data=[bot] if in_review else [signing, bot]),
+        response(data=[signing] if in_review else []),
     ]
     store.get.side_effect = [ledger_response([]), ledger_response([])]
     store.put.return_value = response(200)
@@ -238,6 +236,7 @@ def test_run_stays_silent_when_all_contributors_already_signed():
         pr_response({"id": 1, "login": "signed"}, 1),
         commits_response([{"user": {"databaseId": 1, "login": "signed"}}]),
         response(data=[]),
+        response(data=[]),  # reviews
     ]
     store.get.return_value = ledger_response([{"id": 1}])
 
@@ -263,6 +262,7 @@ def test_run_rejects_similar_sentence_and_keeps_hard_failure(body):
         pr_response({"id": 2, "login": "new"}, 1),
         commits_response([{"user": {"databaseId": 2, "login": "new"}}]),
         response(data=[{"id": 30, "body": body, "created_at": "date", "user": user}]),
+        response(data=[]),  # reviews
         response(data=[{"id": 40, "body": cla.COMMENT_MARKER, "user": {"login": cla.BOT_LOGIN}}]),
     ]
     store.get.return_value = ledger_response([])
@@ -282,6 +282,7 @@ def test_run_fails_unlinked_email_author():
         pr_response({"id": 2, "login": "new"}, 1),
         commits_response([{"name": "Unknown", "email": "private@example.com", "user": None}]),
         response(data=[]),
+        response(data=[]),  # reviews
         response(data=[{"id": 40, "body": cla.COMMENT_MARKER, "user": {"login": cla.BOT_LOGIN}}]),
     ]
     store.get.return_value = ledger_response([])
@@ -300,6 +301,7 @@ def test_run_requires_pr_opener_when_commit_identity_is_already_signed():
         pr_response({"id": 9, "login": "submitter"}, 1),
         commits_response([{"user": {"databaseId": 1, "login": "signed-author"}}]),
         response(data=[]),
+        response(data=[]),  # reviews
         response(data=[{"id": 40, "body": cla.COMMENT_MARKER, "user": {"login": cla.BOT_LOGIN}}]),
     ]
     store.get.return_value = ledger_response([{"id": 1}])
