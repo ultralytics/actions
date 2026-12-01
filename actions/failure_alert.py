@@ -95,9 +95,8 @@ def failure_signature(event: Action, run: dict) -> set | None:
 
 
 def repeats_previous_failure(event: Action, run: dict) -> bool:
-    """Return True when the workflow's previous completed run of this event and branch failed the same way in an
-    attempt that alerted. A run cancelled at a job timeout never counts, so a job that times out every run alerts
-    every run.
+    """Return True when the workflow's previous completed run of this event and branch failed the same way in an attempt
+    that alerted. A run cancelled at a job timeout never counts, so a job that times out every run alerts every run.
     """
     url = f"{GITHUB_API_URL}/repos/{run['repository']['full_name']}/actions/workflows/{run['workflow_id']}/runs"
     params = {"event": run["event"], "branch": run["head_branch"], "status": "completed", "per_page": 10}
