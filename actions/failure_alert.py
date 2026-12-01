@@ -155,13 +155,17 @@ def resolve_file_links(event: Action, repo: str, sha: str, repo_url: str, markdo
     unique suffix of a file (a Docker build-context or job working-directory path) links that file, and a path that
     matches no file keeps its text without a link.
     """
-    link = re.compile(rf"\[([^\]]+)\]\({re.escape(repo_url)}/blob/{sha}/([^)#\s]+)(#L\d+)?\)")
+    link = re.compile(rf"\[([^\]]+)\]\({re.escape(repo_url)}/blob/{sha}/([^)#\s]+)(#L\d+(?:-L\d+)?)?\)")
     if not link.search(markdown):
         return markdown
-    tree = event.get(f"{GITHUB_API_URL}/repos/{repo}/git/trees/{sha}", params={"recursive": 1})
-    if tree.status_code != 200:  # unverifiable, as before this check: keep the links
+    try:  # the triage is already paid for: an unreadable tree, or the analysis deadline, keeps its links as they are
+        response = event.get(f"{GITHUB_API_URL}/repos/{repo}/git/trees/{sha}", params={"recursive": 1})
+        tree = response.json() if response.status_code == 200 else {}
+    except (requests.RequestException, RuntimeError):
         return markdown
-    paths = {item["path"] for item in tree.json()["tree"] if item["type"] == "blob"}
+    if tree.get("truncated") or "tree" not in tree:  # a partial tree past 100,000 entries cannot verify a path
+        return markdown
+    paths = {item["path"] for item in tree["tree"] if item["type"] == "blob"}
 
     def resolve(match: re.Match) -> str:
         text, path, line = match[1], match[2], match[3] or ""

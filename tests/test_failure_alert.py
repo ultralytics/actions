@@ -281,14 +281,19 @@ def test_file_links_resolve_against_the_run_commit():
     }
     event = MagicMock(**{"get.return_value": tree})
     analysis = (
-        f"- Failed loading at [`platform-api/generate.py:52`]({blob}/platform-api/generate.py#L52).\n"
+        f"- Failed loading at [`platform-api/generate.py:52`]({blob}/platform-api/generate.py#L52-L54).\n"
         f"- See [`README.md`]({blob}/README.md) and [`gone.py`]({blob}/gone.py#L3)."
     )
 
     resolved = failure_alert.resolve_file_links(event, repo, sha, f"https://github.com/{repo}", analysis)
 
     assert resolved == (
-        f"- Failed loading at [`platform-api/generate.py:52`]({blob}/apps/alpha/workers/platform-api/generate.py#L52).\n"
+        f"- Failed loading at [`platform-api/generate.py:52`]({blob}/apps/alpha/workers/platform-api/generate.py#L52-L54).\n"
         f"- See [`README.md`]({blob}/README.md) and `gone.py`."
     )
     event.get.assert_called_once_with(f"https://api.github.com/repos/{repo}/git/trees/{sha}", params={"recursive": 1})
+
+    for unverifiable in ({"truncated": True, "tree": []}, requests.ConnectionError("reset")):  # keep every link
+        event.get.side_effect = unverifiable if isinstance(unverifiable, Exception) else None
+        tree.json.return_value = unverifiable
+        assert failure_alert.resolve_file_links(event, repo, sha, f"https://github.com/{repo}", analysis) == analysis
