@@ -140,136 +140,56 @@ def test_paginate_collects_until_short_page(monkeypatch):
     assert sleeps == [0.2]
 
 
-def test_collect_failed_actions_latest_run_per_workflow(monkeypatch):
-    """Only the latest default-branch run for each workflow should determine whether it is reported."""
-    now = datetime.now(timezone.utc).replace(microsecond=0)
-    recent_success = (now - timedelta(hours=3)).isoformat().replace("+00:00", "Z")
-    older_failure = (now - timedelta(days=1)).isoformat().replace("+00:00", "Z")
-    recent_failure = (now - timedelta(hours=2)).isoformat().replace("+00:00", "Z")
-    recent_failure_updated = (now - timedelta(hours=1, minutes=50)).isoformat().replace("+00:00", "Z")
+def fake_runs_api(monkeypatch, failed, newest):
+    """Serve one repository's failed runs by status and window, and each workflow's newest completed run by trigger."""
 
-    def fake_paginate(path, params=None, key=None, max_pages=100, token=None, allow_skip=False):
+    def fake_paginate(path, params=None, **kwargs):
         if path == "/orgs/ultralytics/repos":
-            return [
-                {
-                    "full_name": "ultralytics/private-repo",
-                    "html_url": "https://github.com/ultralytics/private-repo",
-                    "default_branch": "main",
-                    "visibility": "private",
-                    "archived": False,
-                },
-                {
-                    "full_name": "ultralytics/public-repo",
-                    "default_branch": "main",
-                    "visibility": "public",
-                    "archived": False,
-                },
-            ]
-        if path == "/repos/ultralytics/private-repo/actions/runs":
-            return [
-                {
-                    "workflow_id": 1,
-                    "name": "Nightly",
-                    "conclusion": "success",
-                    "run_started_at": recent_success,
-                },
-                {
-                    "workflow_id": 1,
-                    "name": "Nightly",
-                    "conclusion": "failure",
-                    "run_started_at": older_failure,
-                },
-                {
-                    "workflow_id": 2,
-                    "name": "Links",
-                    "event": "push",
-                    "conclusion": "timed_out",
-                    "run_started_at": recent_failure,
-                    "run_number": 42,
-                    "updated_at": recent_failure_updated,
-                    "head_sha": "abcdef123456",
-                    "display_title": "Links",
-                    "html_url": "https://github.com/ultralytics/private-repo/actions/runs/42",
-                },
-            ]
-        if path == "/repos/ultralytics/public-repo/actions/runs":
-            return []
-        raise AssertionError(path)
+            return [{"full_name": "ultralytics/repo", "default_branch": "main", "visibility": "public"}]
+        assert path == "/repos/ultralytics/repo/actions/runs" and params["branch"] == "main"
+        since = params.get("created", ">=")[2:]
+        return [run for run in failed if run["conclusion"] == params["status"] and run["created_at"] >= since]
+
+    def fake_get(path, params=None, **kwargs):
+        assert params["status"] == "completed" and params["per_page"] == 1 and params["branch"] == "main"
+        return {"workflow_runs": [newest[int(path.split("/")[-2]), params["event"]]]}
 
     monkeypatch.setattr(failed_scheduled_actions, "paginate", fake_paginate)
+    monkeypatch.setattr(failed_scheduled_actions, "github_get", fake_get)
 
-    failures = failed_scheduled_actions.collect_failed_actions(
-        visibility="all", repo_visibility="private", days=3, token="token"
+
+def test_collect_failed_actions_newest_run_per_workflow_and_trigger(monkeypatch):
+    """A failure is reported unless a newer run of the same workflow and trigger passed; a fork's PR run never is."""
+    run = {"created_at": f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}", "conclusion": "failure"}
+    run["head_repository"] = {"full_name": "ultralytics/repo"}
+    nightly = {**run, "workflow_id": 1, "name": "Nightly", "event": "schedule"}
+    links = {**run, "workflow_id": 2, "name": "Links", "event": "push", "conclusion": "timed_out"}
+    links["head_sha"] = "abcdef123456"
+    ci = {**run, "workflow_id": 3, "name": "CI", "event": "schedule"}
+    fork_pr = {**ci, "event": "pull_request", "head_repository": {"full_name": "fork/repo"}}
+    # Nightly passed since; CI still fails on schedule
+    fake_runs_api(
+        monkeypatch,
+        [nightly, links, ci, fork_pr],
+        {(1, "schedule"): {**nightly, "conclusion": "success"}, (2, "push"): links, (3, "schedule"): ci},
     )
 
-    assert len(failures) == 1
-    assert failures[0]["repo"] == "ultralytics/private-repo"
-    assert failures[0]["workflow"] == "Links"
-    assert failures[0]["event"] == "push"
-    assert failures[0]["sha"] == "abcdef1"
+    failures = failed_scheduled_actions.collect_failed_actions(
+        visibility="all", repo_visibility="private", token="token"
+    )
 
-
-def test_collect_failed_actions_ignores_latest_success(monkeypatch):
-    """Older failed runs should not be reported after a newer success."""
-
-    def fake_paginate(path, params=None, key=None, max_pages=100, token=None, allow_skip=False):
-        if path == "/orgs/ultralytics/repos":
-            return [
-                {
-                    "full_name": "ultralytics/repo",
-                    "default_branch": "main",
-                    "visibility": "public",
-                    "archived": False,
-                }
-            ]
-        if path == "/repos/ultralytics/repo/actions/runs":
-            return [
-                {
-                    "workflow_id": 1,
-                    "name": "Nightly",
-                    "conclusion": "success",
-                    "run_started_at": "2026-06-30T03:00:00Z",
-                },
-                {
-                    "workflow_id": 1,
-                    "name": "Nightly",
-                    "conclusion": "failure",
-                    "run_started_at": "2026-06-29T03:00:00Z",
-                },
-            ]
-        raise AssertionError(path)
-
-    monkeypatch.setattr(failed_scheduled_actions, "paginate", fake_paginate)
-
-    assert failed_scheduled_actions.collect_failed_actions(token="token") == []
+    assert [(f["workflow"], f["event"], f["sha"]) for f in failures] == [
+        ("CI", "schedule", ""),
+        ("Links", "push", "abcdef1"),
+    ]
 
 
 def test_collect_failed_actions_respects_days_window(monkeypatch):
     """Failed runs older than the requested window should be omitted."""
-    old_date = (datetime.now(timezone.utc) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    def fake_paginate(path, params=None, key=None, max_pages=100, token=None, allow_skip=False):
-        if path == "/orgs/ultralytics/repos":
-            return [
-                {
-                    "full_name": "ultralytics/repo",
-                    "default_branch": "main",
-                    "visibility": "public",
-                    "archived": False,
-                }
-            ]
-        if path == "/repos/ultralytics/repo/actions/runs":
-            return [
-                {
-                    "workflow_id": 1,
-                    "name": "Nightly",
-                    "conclusion": "failure",
-                    "run_started_at": old_date,
-                }
-            ]
-        raise AssertionError(path)
-
-    monkeypatch.setattr(failed_scheduled_actions, "paginate", fake_paginate)
+    old = {"workflow_id": 1, "name": "Nightly", "event": "schedule", "conclusion": "failure"}
+    old["head_repository"] = {"full_name": "ultralytics/repo"}
+    old["created_at"] = f"{datetime.now(timezone.utc) - timedelta(days=2):%Y-%m-%dT%H:%M:%SZ}"
+    fake_runs_api(monkeypatch, [old], {(1, "schedule"): old})
 
     assert failed_scheduled_actions.collect_failed_actions(days=1, token="token") == []
     assert failed_scheduled_actions.collect_failed_actions(days=3, token="token")

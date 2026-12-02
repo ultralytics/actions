@@ -40,7 +40,7 @@ jobs:
 | `failed_actions`           | Include failed default-branch Actions summary                 | No       | `true`        |
 | `failed_scheduled_actions` | Deprecated alias for `failed_actions`                         | No       | -             |
 | `auto_merge_actions_prs`   | Auto-merge eligible GitHub Actions update PRs                 | No       | `true`        |
-| `max_run_pages`            | Pages of workflow runs to inspect per repository              | No       | `3`           |
+| `max_run_pages`            | Pages of failed runs to read per repository and status        | No       | `3`           |
 | `days`                     | Days of workflow history to include                           | No       | `1`           |
 
 ## Output
