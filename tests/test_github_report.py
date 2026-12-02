@@ -151,7 +151,7 @@ def fake_runs_api(monkeypatch, failed, newest):
         return [run for run in failed if run["conclusion"] == params["status"] and run["created_at"] >= since]
 
     def fake_get(path, params=None, **kwargs):
-        assert params["status"] == "completed" and params["per_page"] == 1
+        assert params["status"] == "completed" and params["per_page"] == 1 and params["branch"] == "main"
         return {"workflow_runs": [newest[int(path.split("/")[-2]), params["event"]]]}
 
     monkeypatch.setattr(failed_scheduled_actions, "paginate", fake_paginate)
@@ -159,26 +159,24 @@ def fake_runs_api(monkeypatch, failed, newest):
 
 
 def test_collect_failed_actions_newest_run_per_workflow_and_trigger(monkeypatch):
-    """A failure is reported unless a newer run of the same workflow and trigger passed."""
-    now = f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
-    nightly = {"workflow_id": 1, "name": "Nightly", "event": "schedule", "conclusion": "failure", "created_at": now}
-    links = {
-        "workflow_id": 2,
-        "name": "Links",
-        "event": "push",
-        "conclusion": "timed_out",
-        "created_at": now,
-        "head_sha": "abcdef123456",
-    }
-    ci = {"workflow_id": 3, "name": "CI", "event": "schedule", "conclusion": "failure", "created_at": now}
-    # Nightly passed since; CI still fails on schedule, whatever its push runs did
+    """A failure is reported unless a newer run of the same workflow and trigger passed; a fork's PR run never is."""
+    run = {"created_at": f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}", "conclusion": "failure"}
+    run["head_repository"] = {"full_name": "ultralytics/repo"}
+    nightly = {**run, "workflow_id": 1, "name": "Nightly", "event": "schedule"}
+    links = {**run, "workflow_id": 2, "name": "Links", "event": "push", "conclusion": "timed_out"}
+    links["head_sha"] = "abcdef123456"
+    ci = {**run, "workflow_id": 3, "name": "CI", "event": "schedule"}
+    fork_pr = {**ci, "event": "pull_request", "head_repository": {"full_name": "fork/repo"}}
+    # Nightly passed since; CI still fails on schedule
     fake_runs_api(
         monkeypatch,
-        [nightly, links, ci],
+        [nightly, links, ci, fork_pr],
         {(1, "schedule"): {**nightly, "conclusion": "success"}, (2, "push"): links, (3, "schedule"): ci},
     )
 
-    failures = failed_scheduled_actions.collect_failed_actions(token="token")
+    failures = failed_scheduled_actions.collect_failed_actions(
+        visibility="all", repo_visibility="private", token="token"
+    )
 
     assert [(f["workflow"], f["event"], f["sha"]) for f in failures] == [
         ("CI", "schedule", ""),
@@ -189,6 +187,7 @@ def test_collect_failed_actions_newest_run_per_workflow_and_trigger(monkeypatch)
 def test_collect_failed_actions_respects_days_window(monkeypatch):
     """Failed runs older than the requested window should be omitted."""
     old = {"workflow_id": 1, "name": "Nightly", "event": "schedule", "conclusion": "failure"}
+    old["head_repository"] = {"full_name": "ultralytics/repo"}
     old["created_at"] = f"{datetime.now(timezone.utc) - timedelta(days=2):%Y-%m-%dT%H:%M:%SZ}"
     fake_runs_api(monkeypatch, [old], {(1, "schedule"): old})
 

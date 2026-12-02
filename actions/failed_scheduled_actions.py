@@ -118,7 +118,8 @@ def collect_failed_actions(
     for repo in repos:
         full_name = repo["full_name"]
         branch = repo.get("default_branch") or "main"
-        # GitHub filters runs by one status per request; asking only for failures covers the whole window of a busy repo
+        # GitHub filters runs by one status per request; asking only for failures covers the whole window of a busy repo.
+        # A fork's PR from its own default branch matches the branch filter too, so only the repository's own runs count
         failed = {
             (run["workflow_id"], run["event"])
             for status in sorted(FAILED_CONCLUSIONS)
@@ -130,6 +131,7 @@ def collect_failed_actions(
                 token=token,
                 allow_skip=True,
             )
+            if (run.get("head_repository") or {}).get("full_name") == full_name
         }
         for workflow_id, event in sorted(failed):  # a later pass of the same workflow and trigger clears a failure
             newest = github_get(
