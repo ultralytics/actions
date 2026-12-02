@@ -35,7 +35,7 @@ inputs:
     required: false
     default: "true"
   max_run_pages:
-    description: "Pages of workflow runs to inspect per repository"
+    description: "Pages of failed runs to read per repository and status"
     required: false
     default: "3"
   days:

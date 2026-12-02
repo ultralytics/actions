@@ -51,12 +51,6 @@ def format_repo_heading(repo_name, repo_url):
     return f"## 📦 [{repo_name.rsplit('/', 1)[-1]}]({repo_url})"
 
 
-def run_time(run):
-    """Return the run timestamp used for recency filtering and latest-run selection."""
-    value = run.get("run_started_at") or run.get("created_at") or ""
-    return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else datetime.min.replace(tzinfo=timezone.utc)
-
-
 def github_get(path, params=None, token=None, allow_skip=False):
     """Fetch JSON from the GitHub REST API."""
     token = token or os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
@@ -112,8 +106,8 @@ def paginate(path, params=None, key=None, max_pages=100, token=None, allow_skip=
 def collect_failed_actions(
     org="ultralytics", visibility="public", repo_visibility="public", max_run_pages=3, days=1, token=None
 ):
-    """Collect latest failed workflow runs on each non-archived repo's default branch."""
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days) if days else None
+    """Collect each workflow's newest completed run, per trigger, that failed on a non-archived repo's default branch."""
+    window = {"created": f">={datetime.now(timezone.utc) - timedelta(days=days):%Y-%m-%dT%H:%M:%SZ}"} if days else {}
     filter_config = get_repo_filter(parse_visibility(visibility, repo_visibility))
     repos = [
         r
@@ -124,23 +118,29 @@ def collect_failed_actions(
     for repo in repos:
         full_name = repo["full_name"]
         branch = repo.get("default_branch") or "main"
-        runs = paginate(
-            f"/repos/{full_name}/actions/runs",
-            {"branch": branch},
-            key="workflow_runs",
-            max_pages=max_run_pages,
-            token=token,
-            allow_skip=True,
-        )
-        latest = {}
-        for run in runs:
-            key = run.get("workflow_id") or run.get("name")
-            current = latest.get(key)
-            if not current or run_time(run) > run_time(current):
-                latest[key] = run
-
-        for run in latest.values():
-            if run.get("conclusion") in FAILED_CONCLUSIONS and (not cutoff or run_time(run) >= cutoff):
+        # GitHub filters runs by one status per request; asking only for failures covers the whole window of a busy repo
+        failed = {
+            (run["workflow_id"], run["event"])
+            for status in sorted(FAILED_CONCLUSIONS)
+            for run in paginate(
+                f"/repos/{full_name}/actions/runs",
+                {"branch": branch, "status": status, **window},
+                key="workflow_runs",
+                max_pages=max_run_pages,
+                token=token,
+                allow_skip=True,
+            )
+        }
+        for workflow_id, event in sorted(failed):  # a later pass of the same workflow and trigger clears a failure
+            newest = github_get(
+                f"/repos/{full_name}/actions/workflows/{workflow_id}/runs",
+                {"branch": branch, "event": event, "status": "completed", "per_page": 1},
+                token=token,
+                allow_skip=True,
+            )
+            for run in (newest or {}).get("workflow_runs", []):
+                if run.get("conclusion") not in FAILED_CONCLUSIONS:
+                    continue
                 failures.append(
                     {
                         "repo": full_name,
