@@ -17,6 +17,7 @@ from .utils import (
     MAX_PROMPT_CHARS,
     Action,
     format_skipped_files_dropdown,
+    format_skipped_files_note,
     get_agent_response,
     get_review_model,
     remove_html_comments,
@@ -190,6 +191,7 @@ def build_review_agent_tools(
     head_sha: str | None = None,
     local_checkout: bool = False,
     review_history: dict | None = None,
+    skipped_files: list[str] | None = None,
 ) -> tuple[list[dict], dict]:
     """Build read-only tools for the review commit, using local Git objects when available."""
     diff_files = diff_files or {}
@@ -265,11 +267,16 @@ def build_review_agent_tools(
                 continue
             sides = diff_files[path]
             rows.append(f"{path} (+{len(sides['RIGHT'])}/-{len(sides['LEFT'])})")
+        rows.extend(
+            f"{path} (diff omitted)" for path in skipped_files or [] if not path_glob or fnmatch(path, path_glob)
+        )
         return _clip_tool_output("\n".join(rows)) if rows else "No changed files found."
 
     def read_diff(path: str, start_line=None, end_line=None) -> str:
         """Read the line-numbered augmented diff for one changed file."""
         if path not in diff_chunks:
+            if path in (skipped_files or []):
+                return f"{path} changed, but its diff was omitted."
             return f"{path} is not in the changed-file diff."
         lines = diff_chunks[path]
         start = max(1, int(start_line or 1))
@@ -299,7 +306,7 @@ def build_review_agent_tools(
             "type": "function",
             "name": "list_changed_files",
             "description": (
-                "List every changed file in the PR with added/removed line counts. Use this when the PR has many "
+                "List changed paths, including files with omitted diffs. Use this when the PR has many "
                 "files or the initial diff is truncated so every changed file can be considered."
             ),
             "parameters": {
@@ -601,7 +608,7 @@ def generate_pr_review(
         "Return JSON: "
         '{"comments": [{"file": "exact/path", "line": N, "side": "RIGHT", "severity": "HIGH", "message": "..."}], "summary": "..."}\n\n'
         "JSON rules: exact paths (no ./), severity: CRITICAL|HIGH|MEDIUM|LOW|SUGGESTION\n"
-        f"Files changed: {len(file_list)} ({', '.join(file_list[:30])}{'...' if len(file_list) > 30 else ''}), Lines: {lines_changed}\n"
+        f"Files with reviewable diffs: {len(file_list)} ({', '.join(file_list[:30])}{'...' if len(file_list) > 30 else ''}), Lines: {lines_changed}\n"
         f"{'Large PR: the diff below is truncated. ' if diff_truncated else ''}"
         f"{'Use list_changed_files and read_diff to inspect changed files not shown in the initial prompt. ' if diff_truncated else ''}\n"
     )
@@ -616,7 +623,7 @@ def generate_pr_review(
                 f"BODY:\n{remove_html_comments(pr_description or '')[:8000]}\n\n"
                 f"{guidelines_section}"
                 f"{history_section}"
-                f"DIFF:\n{augmented_diff[:diff_budget]}\n\n"
+                f"DIFF:\n{augmented_diff[:diff_budget]}{format_skipped_files_note(skipped_files)}\n\n"
                 "Now review this diff according to the rules above. Return JSON with comments array and summary."
             ),
         },
@@ -655,7 +662,7 @@ def generate_pr_review(
         }
 
         tools, tool_handlers = build_review_agent_tools(
-            diff_files, augmented_diff, event, head_sha, local_checkout, review_history
+            diff_files, augmented_diff, event, head_sha, local_checkout, review_history, skipped_files
         )
         response = get_agent_response(
             messages,
