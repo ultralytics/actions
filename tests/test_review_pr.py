@@ -15,6 +15,7 @@ DIFF = (
     "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
     "@@ -1,2 +1,3 @@\n x = 1\n-y = 2\n+y = 3\n+z = 4\n"
     "@@ -10,2 +11,7 @@\n a = 1\n+b = 2\n+c = 3\n+d = 4\n+e = 5\n+f = 6\n+g = 7\n\\ No newline at end of file\n"
+    "diff --git a/bun.lock b/bun.lock\n--- a/bun.lock\n+++ b/bun.lock\n@@ -0,0 +1 @@\n+omitted-lock-content\n"
 )
 
 
@@ -119,6 +120,8 @@ def test_main_review_request_runs_agent_tools_and_posts_body_when_anchors_reject
                 _function_call("c6", "read_diff", path="missing.py", start_line=None, end_line=None),
                 _function_call("c7", "list_files", path_glob="docs/*"),
                 _function_call("c8", "list_changed_files", path_glob="*.md"),
+                _function_call("locks", "list_changed_files", path_glob="*.lock"),
+                _function_call("lock", "read_diff", path="bun.lock", start_line=None, end_line=None),
                 _function_call("c9", "search_repo", query="y", path_glob=None),  # dropped without a local checkout
                 {"type": "function_call", "call_id": "c10", "name": "read_file", "arguments": "[1]"},
             ],
@@ -156,7 +159,10 @@ def test_main_review_request_runs_agent_tools_and_posts_body_when_anchors_reject
     assert outputs["c5"].startswith("app.py has no diff lines in requested range 40-")
     assert outputs["c6"] == "missing.py is not in the changed-file diff."
     assert outputs["c7"] == "docs/index.md"
+    assert "`bun.lock`" in prompt and "omitted-lock-content" not in prompt
     assert outputs["c8"] == "No changed files found."
+    assert outputs["locks"] == "bun.lock (diff omitted)"
+    assert outputs["lock"] == "bun.lock changed, but its diff was omitted."
     assert outputs["c9"] == "Tool search_repo failed: KeyError: 'Unknown tool: search_repo'"
     assert outputs["c10"] == "Tool read_file failed: TypeError: function call arguments must decode to an object"
 
