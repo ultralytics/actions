@@ -106,7 +106,9 @@ def paginate(path, params=None, key=None, max_pages=100, token=None, allow_skip=
 def collect_failed_actions(
     org="ultralytics", visibility="public", repo_visibility="public", max_run_pages=3, days=1, token=None
 ):
-    """Collect each workflow's newest completed run, per trigger, that failed on a non-archived repo's default branch."""
+    """Collect each workflow's newest failed run, per trigger, on a non-archived repo's default branch unless a later run
+    of the same workflow and trigger passed.
+    """
     window = {"created": f">={datetime.now(timezone.utc) - timedelta(days=days):%Y-%m-%dT%H:%M:%SZ}"} if days else {}
     filter_config = get_repo_filter(parse_visibility(visibility, repo_visibility))
     repos = [
@@ -120,8 +122,8 @@ def collect_failed_actions(
         branch = repo.get("default_branch") or "main"
         # GitHub filters runs by one status per request; asking only for failures covers the whole window of a busy repo.
         # A fork's PR from its own default branch matches the branch filter too, so only the repository's own runs count
-        failed = {
-            (run["workflow_id"], run["event"])
+        runs = [
+            run
             for status in sorted(FAILED_CONCLUSIONS)
             for run in paginate(
                 f"/repos/{full_name}/actions/runs",
@@ -132,32 +134,39 @@ def collect_failed_actions(
                 allow_skip=True,
             )
             if (run.get("head_repository") or {}).get("full_name") == full_name
-        }
-        for workflow_id, event in sorted(failed):  # a later pass of the same workflow and trigger clears a failure
-            newest = github_get(
+        ]
+        failed = {(run["workflow_id"], run["event"]): run for run in sorted(runs, key=lambda run: run["created_at"])}
+        for (workflow_id, event), run in sorted(failed.items()):
+            # Only a later success clears a failure: a skipped run is no pass, and a run still in progress may yet fail
+            passed = github_get(
                 f"/repos/{full_name}/actions/workflows/{workflow_id}/runs",
-                {"branch": branch, "event": event, "status": "completed", "per_page": 1},
+                {
+                    "branch": branch,
+                    "event": event,
+                    "status": "success",
+                    "created": f">{run['created_at']}",
+                    "per_page": 1,
+                },
                 token=token,
                 allow_skip=True,
             )
-            for run in (newest or {}).get("workflow_runs", []):
-                if run.get("conclusion") not in FAILED_CONCLUSIONS:
-                    continue
-                failures.append(
-                    {
-                        "repo": full_name,
-                        "repo_url": repo.get("html_url") or f"https://github.com/{full_name}",
-                        "visibility": repo.get("visibility", "private" if repo.get("private") else "public"),
-                        "workflow": run.get("name") or run.get("display_title") or "Workflow",
-                        "event": run.get("event") or "unknown",
-                        "branch": branch,
-                        "run_number": run.get("run_number"),
-                        "failed_at": run.get("updated_at") or run.get("created_at") or "",
-                        "sha": (run.get("head_sha") or "")[:7],
-                        "title": run.get("display_title") or "",
-                        "url": run.get("html_url"),
-                    }
-                )
+            if (passed or {}).get("workflow_runs"):
+                continue
+            failures.append(
+                {
+                    "repo": full_name,
+                    "repo_url": repo.get("html_url") or f"https://github.com/{full_name}",
+                    "visibility": repo.get("visibility", "private" if repo.get("private") else "public"),
+                    "workflow": run.get("name") or run.get("display_title") or "Workflow",
+                    "event": run.get("event") or "unknown",
+                    "branch": branch,
+                    "run_number": run.get("run_number"),
+                    "failed_at": run.get("updated_at") or run.get("created_at") or "",
+                    "sha": (run.get("head_sha") or "")[:7],
+                    "title": run.get("display_title") or "",
+                    "url": run.get("html_url"),
+                }
+            )
     return sorted(failures, key=lambda x: (x["repo"].lower(), x["workflow"].lower()))
 
 
