@@ -106,8 +106,8 @@ def paginate(path, params=None, key=None, max_pages=100, token=None, allow_skip=
 def collect_failed_actions(
     org="ultralytics", visibility="public", repo_visibility="public", max_run_pages=3, days=1, token=None
 ):
-    """Collect each workflow's newest failed run, per trigger, on a non-archived repo's default branch unless a later run
-    of the same workflow and trigger passed.
+    """Collect each workflow's newest failed run, per trigger, on a non-archived repo's default branch unless a later
+    run of the same workflow and trigger passed.
     """
     window = {"created": f">={datetime.now(timezone.utc) - timedelta(days=days):%Y-%m-%dT%H:%M:%SZ}"} if days else {}
     filter_config = get_repo_filter(parse_visibility(visibility, repo_visibility))
