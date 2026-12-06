@@ -140,8 +140,8 @@ def test_paginate_collects_until_short_page(monkeypatch):
     assert sleeps == [0.2]
 
 
-def fake_runs_api(monkeypatch, failed, newest):
-    """Serve one repository's failed runs by status and window, and each workflow's newest completed run by trigger."""
+def fake_runs_api(monkeypatch, failed, later=()):
+    """Serve one repository's failed runs by status and window, and each workflow's runs by trigger, status and time."""
 
     def fake_paginate(path, params=None, **kwargs):
         if path == "/orgs/ultralytics/repos":
@@ -151,27 +151,41 @@ def fake_runs_api(monkeypatch, failed, newest):
         return [run for run in failed if run["conclusion"] == params["status"] and run["created_at"] >= since]
 
     def fake_get(path, params=None, **kwargs):
-        assert params["status"] == "completed" and params["per_page"] == 1 and params["branch"] == "main"
-        return {"workflow_runs": [newest[int(path.split("/")[-2]), params["event"]]]}
+        assert params["status"] == "success" and params["per_page"] == 1 and params["branch"] == "main"
+        workflow_id, since = int(path.split("/")[-2]), params["created"][1:]
+        return {
+            "workflow_runs": [
+                r
+                for r in later
+                if (r["workflow_id"], r["event"], r["conclusion"]) == (workflow_id, params["event"], "success")
+                and r["created_at"] > since
+            ][:1]
+        }
 
     monkeypatch.setattr(failed_scheduled_actions, "paginate", fake_paginate)
     monkeypatch.setattr(failed_scheduled_actions, "github_get", fake_get)
 
 
 def test_collect_failed_actions_newest_run_per_workflow_and_trigger(monkeypatch):
-    """A failure is reported unless a newer run of the same workflow and trigger passed; a fork's PR run never is."""
-    run = {"created_at": f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}", "conclusion": "failure"}
+    """A failure is reported unless a later run of the same workflow and trigger passed; a fork's PR run never is."""
+    now = datetime.now(timezone.utc)
+    run = {"created_at": f"{now - timedelta(hours=2):%Y-%m-%dT%H:%M:%SZ}", "conclusion": "failure"}
     run["head_repository"] = {"full_name": "ultralytics/repo"}
+    later = f"{now - timedelta(hours=1):%Y-%m-%dT%H:%M:%SZ}"
     nightly = {**run, "workflow_id": 1, "name": "Nightly", "event": "schedule"}
     links = {**run, "workflow_id": 2, "name": "Links", "event": "push", "conclusion": "timed_out"}
     links["head_sha"] = "abcdef123456"
     ci = {**run, "workflow_id": 3, "name": "CI", "event": "schedule"}
     fork_pr = {**ci, "event": "pull_request", "head_repository": {"full_name": "fork/repo"}}
-    # Nightly passed since; CI still fails on schedule
+    # Nightly passed since; CI passed only on push and was skipped on schedule since, so it still fails on schedule
     fake_runs_api(
         monkeypatch,
         [nightly, links, ci, fork_pr],
-        {(1, "schedule"): {**nightly, "conclusion": "success"}, (2, "push"): links, (3, "schedule"): ci},
+        [
+            {**nightly, "created_at": later, "conclusion": "success"},
+            {**ci, "created_at": later, "conclusion": "skipped"},
+            {**ci, "created_at": later, "event": "push", "conclusion": "success"},
+        ],
     )
 
     failures = failed_scheduled_actions.collect_failed_actions(
@@ -189,7 +203,7 @@ def test_collect_failed_actions_respects_days_window(monkeypatch):
     old = {"workflow_id": 1, "name": "Nightly", "event": "schedule", "conclusion": "failure"}
     old["head_repository"] = {"full_name": "ultralytics/repo"}
     old["created_at"] = f"{datetime.now(timezone.utc) - timedelta(days=2):%Y-%m-%dT%H:%M:%SZ}"
-    fake_runs_api(monkeypatch, [old], {(1, "schedule"): old})
+    fake_runs_api(monkeypatch, [old])
 
     assert failed_scheduled_actions.collect_failed_actions(days=1, token="token") == []
     assert failed_scheduled_actions.collect_failed_actions(days=3, token="token")
