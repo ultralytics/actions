@@ -1,38 +1,49 @@
 # Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 
-# Ultralytics Actions https://github.com/ultralytics/actions
-# This workflow formats code and documentation in PRs to Ultralytics standards
+# Throwaway live test of ultralytics/actions#977 (never merged): runs the PR head's action.yml pinned by SHA,
+# seeds one non-suffixed push as the bot account, and lets the Auto-format push show whether the next run skips.
 
 name: Ultralytics Actions
 
 on:
-  issues:
-    types: [opened]
   pull_request:
     branches: [main]
-    types: [opened, closed, synchronize, review_requested]
+    types: [opened, synchronize]
 
 permissions:
-  contents: write # Modify code in PRs
-  pull-requests: write # Add comments and labels to PRs
-  issues: write # Add comments and labels to issues
+  contents: write
+  pull-requests: write
 
 jobs:
   actions:
     runs-on: ubuntu-latest
     steps:
       - name: Run Ultralytics Actions
-        uses: ultralytics/actions@main
+        uses: ultralytics/actions@12cb7f8887410f04c443e642931a6d26422de4ea
         with:
-          token: ${{ secrets._GITHUB_TOKEN || secrets.GITHUB_TOKEN }} # Auto-generated token
-          labels: true # Auto-label issues/PRs using AI
-          python: true # Format Python with Ruff
-          python_docstrings: true # Format Python docstrings
-          prettier: true # Format YAML, JSON, Markdown, CSS
-          spelling: true # Check spelling with codespell
-          links: true # Check broken links with Lychee
-          summary: true # Generate AI-powered PR summaries
-          review: true # PR reviews
-          openai_api_key: ${{ secrets.OPENAI_API_KEY }}
-          # anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
-          brave_api_key: ${{ secrets.BRAVE_API_KEY }} # Used for broken link resolution
+          token: ${{ secrets._GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+          labels: false
+          python: true
+          python_docstrings: true
+          prettier: true
+          spelling: true
+          links: false
+          summary: false
+          review: false
+  seed:
+    if: github.event.action == 'opened'
+    needs: actions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          token: ${{ secrets._GITHUB_TOKEN }}
+      - name: Push one unformatted, non-suffixed commit as the bot account
+        run: |
+          git config user.name UltralyticsAssistant
+          git config user.email web@ultralytics.com
+          printf 'x=1\n' > tmp_live_977.py
+          git add tmp_live_977.py
+          git commit -m "Throwaway bot content push for #977"
+          git push
