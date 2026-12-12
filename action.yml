@@ -141,18 +141,21 @@ runs:
 
     # Formatting runs only when Commit and Push can commit its result: a same-repo PR head (the fork PR webhook formats
     # forks) on opened or synchronize. Generated PRs may be opened by github_username (for example analytics data
-    # updates) and still need one auto-format commit on the opened event. The recursion risk starts after that commit
-    # pushes a synchronize event as github_username, so keep the bot guard only for synchronize events.
+    # updates) and still need one auto-format commit on the opened event. A synchronize pushed by github_username is
+    # skipped only when its head is a workflow auto-commit ("... by https://ultralytics.com/actions": this action's
+    # Auto-format or a sibling such as Auto-update Docs), which would recurse; other bot pushes (agents) are formatted.
     - name: Check Formatting
       id: format
       if: |
         github.event_name == 'pull_request' &&
         (github.event.action == 'opened' || github.event.action == 'synchronize') &&
-        (github.event.action == 'opened' || github.actor != inputs.github_username) &&
         github.event.pull_request.head.repo.full_name == github.repository
+      env:
+        BOT_PUSH: ${{ github.event.action == 'synchronize' && github.actor == inputs.github_username }}
       run: |
         echo "::group::Check Formatting"
         trap 'echo "::endgroup::"' EXIT
+        [ "$BOT_PUSH" = "true" ] && [[ "$(git log -1 --format=%s)" == *" by https://ultralytics.com/actions" ]] && exit 0
         echo "run=true" >> "$GITHUB_OUTPUT"
       shell: bash
 
