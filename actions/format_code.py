@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
-# Mirrors the formatting steps in action.yml (source of truth if these drift); tested in tests/test_format_code.py
+# Ruff and codespell mirror action.yml. tests/test_format_code.py checks both.
 RUFF_CHECK = [
     "ruff",
     "check",
@@ -20,9 +22,13 @@ RUFF_CHECK = [
 RUFF_TARGET = "--target-version=py38"  # when the repository declares no Python version of its own
 RUFF_FORMAT = ["ruff", "format", "--line-length=120", "."]
 DOCSTRINGS = ["ultralytics-actions-format-python-docstrings", "."]
-PRETTIER = """
+PRETTIER_VERSION = "3.10.2"
+PRETTIER = (
+    f"""
 # Preinstalled pinned tools (the fork PR webhook image) are reused; its unprivileged formatter cannot install
-[ "$(prettier --version 2>/dev/null)" = "3.9.9" ] || npm install -g prettier@3.9.9
+[ "$(prettier --version 2>/dev/null)" = "{PRETTIER_VERSION}" ] || npm install -g prettier@{PRETTIER_VERSION}
+"""
+    + """
 # shfmt before the Markdown bash blocks use it; curl before && makes a failed download skip only shell formatting
 [ "$(shfmt --version 2>/dev/null)" = "v3.13.1" ] || {
   curl -fsSL "https://github.com/mvdan/sh/releases/download/v3.13.1/shfmt_v3.13.1_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')" -o "$(npm prefix -g)/bin/shfmt" && chmod +x "$(npm prefix -g)/bin/shfmt"
@@ -30,15 +36,16 @@ PRETTIER = """
 ultralytics-actions-update-markdown-code-blocks
 extensions="css,less,scss,yml,yaml,html,vue,svelte"
 [ "${INPUTS_BIOME:-false}" = "true" ] && { [ -f "biome.json" ] || [ -f "biome.jsonc" ]; } || extensions="js,jsx,ts,tsx,json,$extensions"
-npx prettier --write --list-different --print-width 120 "**/*.{$extensions}" '!**/*lock.{json,yaml,yml}' '!**/*.lock' '!**/model.json' '!**/*.min.js' '!**/*.min.css'
+prettier --write --list-different --print-width 120 "**/*.{$extensions}" '!**/*lock.{json,yaml,yml}' '!**/*.lock' '!**/model.json' '!**/*.min.js' '!**/*.min.css'
 # Handle Markdown separately
-find . -name "*.md" -type f ! -path "*/docs/*" -exec npx prettier --write --list-different --print-width 120 {} +
+find . -name "*.md" -type f ! -path "*/docs/*" -exec prettier --write --list-different --print-width 120 {} +
 if [ -d "./docs" ]; then
-    find ./docs -name "*.md" -type f ! -path "*/reference/*" -exec npx prettier --tab-width 4 --print-width 120 --write --list-different {} +
+    find ./docs -name "*.md" -type f ! -path "*/reference/*" -exec prettier --tab-width 4 --print-width 120 --write --list-different {} +
 fi
 # Bash last: a script that fails to parse would otherwise skip the formatting above
 find . -name "*.sh" -type f -not -path "*/node_modules/*" -not -path "*/.git/*" -exec shfmt -i 2 -sr -bn -ci -l -w {} +
 """
+)
 CODESPELL = [
     "codespell",
     "--builtin",
@@ -77,6 +84,13 @@ def _run(cmd, shell: bool = False) -> None:
         subprocess.run(cmd, shell=shell, check=True)
     except Exception as e:
         print(f"Formatter {'script' if shell else cmd[0]} failed but continuing: {e}")
+
+
+def prettier() -> int:
+    """Run the full Prettier step in CI, or forward explicit CLI arguments without installing globally."""
+    if sys.argv[1:] == ["--all"]:
+        return subprocess.call(["bash", "-e", "-c", PRETTIER])
+    return subprocess.call([shutil.which("npx") or "npx", "--yes", f"prettier@{PRETTIER_VERSION}", *sys.argv[1:]])
 
 
 def main():
