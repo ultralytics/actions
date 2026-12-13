@@ -39,14 +39,14 @@ The job's `if:` decides which events and branches alert. The action only posts o
 
 ## Inputs
 
-| Input               | Description                                                            | Required | Default                         |
-| ------------------- | ---------------------------------------------------------------------- | -------- | ------------------------------- |
-| `slack_webhook`     | Slack [incoming webhook](https://api.slack.com/messaging/webhooks) URL | Yes      | -                               |
-| `mention`           | Slack mention to start the alert with                                  | No       | -                               |
-| `openai_api_key`    | OpenAI API key for the failure analysis                                | No       | -                               |
-| `anthropic_api_key` | Anthropic API key for the failure analysis                             | No       | -                               |
-| `model`             | Model for the failure analysis                                         | No       | Auto-detected from the API keys |
-| `token`             | GitHub token that can read the run's job logs (`actions: read`)        | No       | `${{ github.token }}`           |
+| Input               | Description                                                                                              | Required | Default                         |
+| ------------------- | -------------------------------------------------------------------------------------------------------- | -------- | ------------------------------- |
+| `slack_webhook`     | Slack [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) URL | Yes      | -                               |
+| `mention`           | Slack mention to start the alert with                                                                    | No       | -                               |
+| `openai_api_key`    | OpenAI API key for the failure analysis                                                                  | No       | -                               |
+| `anthropic_api_key` | Anthropic API key for the failure analysis                                                               | No       | -                               |
+| `model`             | Model for the failure analysis                                                                           | No       | Auto-detected from the API keys |
+| `token`             | GitHub token that can read the run's job logs (`actions: read`)                                          | No       | `${{ github.token }}`           |
 
 ## Output
 

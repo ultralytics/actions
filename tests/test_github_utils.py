@@ -276,5 +276,5 @@ def test_check_versions_reject_bad_local_and_empty_remote_versions(tmp_path):
     with patch("requests.get", return_value=MagicMock(status_code=200, **{"json.return_value": empty})):
         with pytest.raises(ValueError, match="PyPI returned an empty version"):
             check_pypi_version(pyproject)
-        with pytest.raises(ValueError, match="pub.dev returned an empty version"):
+        with pytest.raises(ValueError, match=r"pub\.dev returned an empty version"):
             check_pubdev_version(pubspec)
