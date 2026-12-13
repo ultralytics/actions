@@ -1,7 +1,5 @@
 # AGENTS.md
 
-Repository guidance for coding agents. `CLAUDE.md` is a symlink to this file.
-
 ## Core Principles (CRITICAL)
 
 **Less is more. The simplest solution is the best solution.** The action hierarchy for every change: **Delete > Replace > Add**.
@@ -26,7 +24,7 @@ After opening a PR:
 4. Never fight other commits: Ultralytics Actions pushes auto-format and header commits, and multiple users may work on the same PR. `git pull --rebase` before pushing; never reset or revert commits you did not author.
 5. After the PR merges, clean up: remove local worktrees and branches for it, then `git checkout main && git pull`.
 
-## Commands and validation
+## Commands
 
 ```bash
 uv venv --python 3.14
@@ -37,11 +35,11 @@ pytest tests/test_first_interaction.py -v
 INPUTS_PRETTIER=false INPUTS_SPELLING=false ultralytics-actions-format # the bot's exact ruff and docstring pass
 ```
 
-Keep Python 3.8 compatibility; `.github/workflows/ci.yml` tests Python 3.8 and 3.15 on Ubuntu and macOS. The Prettier version and workflow step live in `actions/format_code.py`. Keep Ruff and codespell flags aligned with `action.yml` (`tests/test_format_code.py` checks both). Run pytest from the repository root; tests run the CLIs on temporary directories and leave the working tree untouched. Codecov measures the whole `actions` package; `pyproject.toml` has no coverage omit list.
+Keep Python 3.8 compatibility; `.github/workflows/ci.yml` tests Python 3.8 and 3.15 on Ubuntu and macOS. Run pytest from the repository root; tests run the CLIs on temporary directories and leave the working tree untouched. Codecov measures the whole `actions` package (no coverage omit list).
 
 ## Where to look
 
-- Formatting → `action.yml`, `actions/format_code.py`; headers and Markdown → `actions/update_file_headers.py`, `actions/update_markdown_code_blocks.py`.
+- Formatting → `action.yml`, `actions/format_code.py` (Ruff/codespell flags kept equal to `action.yml`'s, checked by `tests/test_format_code.py`; Prettier and shfmt pins); headers and Markdown → `actions/update_file_headers.py`, `actions/update_markdown_code_blocks.py`.
 - PR open (labels, summary, first review) → `actions/first_interaction.py`; requested reviews → `actions/review_pr.py`; merge summaries → `actions/summarize_pr.py`.
 - Models and prompts → `actions/utils/openai_utils.py`.
 - GitHub requests → `actions/utils/github_utils.py`.
@@ -51,8 +49,8 @@ Keep Python 3.8 compatibility; `.github/workflows/ci.yml` tests Python 3.8 and 3
 ## Conventions
 
 - Every merge to `main` goes live at once for all consumers (`ultralytics/actions@main`, built from the action checkout) and the fork PR webhook; this repo's `format.yml` also runs `@main`, so a PR's own `action.yml` edits run only after merge. Bump `__version__` in `actions/__init__.py` (`MAJOR.MINOR.PATCH`, no suffixes) when package behavior changes; it gates only PyPI publishing (`publish.yml`).
-- License headers (`# Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license`) are added automatically by Ultralytics Actions (`ultralytics-actions-headers`, extensions in `COMMENT_MAP`) — don't add or revert them manually.
-- Google-style docstrings, single-line summaries where possible; formatting is enforced by the repo's own action (`format.yml`), which auto-commits fixes to PRs.
+- License headers are added automatically by `ultralytics-actions-headers` (extensions in `COMMENT_MAP`) — don't add or revert them manually.
+- Google-style docstrings, single-line summaries where possible.
 - Tests use `unittest.mock`/`monkeypatch` to patch env vars and network calls; no test reaches the network.
 - Commits and PRs use plain git identity — no AI attribution, co-author lines, or generated-with footers.
 
