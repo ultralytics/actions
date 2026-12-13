@@ -14,8 +14,7 @@ def test_format_commands_match_action_yml():
     ruff_args = [*format_code.RUFF_CHECK[1:], format_code.RUFF_TARGET, *format_code.RUFF_FORMAT[1:]]
     for arg in [*ruff_args, format_code.DOCSTRINGS[0]]:
         assert arg == "." or arg.replace("=", " ") in text, f"ruff arg not in action.yml: {arg}"
-    for line in format_code.PRETTIER.strip().splitlines():
-        assert line.strip() in text, f"prettier line not in action.yml: {line.strip()}"
+    assert "ultralytics-actions-prettier --all" in text
     for arg in format_code.CODESPELL[1:]:
         assert arg == "*" or arg in text, f"codespell arg not in action.yml: {arg}"
 
