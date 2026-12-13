@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-# Mirrors the formatting steps in action.yml (source of truth if these drift); tested in tests/test_format_code.py
+# Ruff and codespell mirror action.yml. tests/test_format_code.py checks both.
 RUFF_CHECK = [
     "ruff",
     "check",
@@ -89,7 +90,7 @@ def prettier() -> int:
     """Run the full Prettier step in CI, or forward explicit CLI arguments without installing globally."""
     if sys.argv[1:] == ["--all"]:
         return subprocess.call(["bash", "-e", "-c", PRETTIER])
-    return subprocess.call(["npx", "--yes", f"prettier@{PRETTIER_VERSION}", *sys.argv[1:]])
+    return subprocess.call([shutil.which("npx") or "npx", "--yes", f"prettier@{PRETTIER_VERSION}", *sys.argv[1:]])
 
 
 def main():
