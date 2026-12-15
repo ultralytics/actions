@@ -47,8 +47,8 @@ query($owner: String!, $repo: String!, $pr_number: Int!) {
                 nodes {
                     commit {
                         message
-                        author { user { login } }
-                        committer { user { login } }
+                        author { email user { login } }
+                        committer { email user { login } }
                     }
                 }
             }
@@ -460,8 +460,14 @@ Thank you 🙏
                     if ref and int(ref[1]) != self.pr["number"]:
                         continue
                     for user_type in ["author", "committer"]:
-                        # A commit's user is always typed User, so a bot shows only as its "[bot]" login
-                        if (user := commit["commit"][user_type].get("user")) and not user["login"].endswith("[bot]"):
+                        # A commit's user is always typed User, so a bot shows only as its "[bot]" login; a tool's shared
+                        # noreply@ address (an AI agent's co-author line) resolves to whichever account claimed it
+                        git_user = commit["commit"][user_type]
+                        if (
+                            (user := git_user.get("user"))
+                            and not user["login"].endswith("[bot]")
+                            and not (git_user.get("email") or "").startswith("noreply@")
+                        ):
                             contributors.add(user["login"])
 
             contributors.discard(author)
