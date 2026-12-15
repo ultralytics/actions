@@ -460,8 +460,9 @@ Thank you 🙏
                     if ref and int(ref[1]) != self.pr["number"]:
                         continue
                     for user_type in ["author", "committer"]:
-                        # A commit's user is always typed User, so a bot shows only as its "[bot]" login; a tool's shared
-                        # noreply@ address (an AI agent's co-author line) resolves to whichever account claimed it
+                        # A commit's user is always typed User, so a bot shows only as its "[bot]" login, and a
+                        # tool's shared noreply@ address (an AI agent's commit identity) maps to whichever account
+                        # claimed it
                         git_user = commit["commit"][user_type]
                         if (
                             (user := git_user.get("user"))
