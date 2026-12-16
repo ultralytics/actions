@@ -37,7 +37,6 @@ REVIEW_PROMPT_CHARS = MAX_PROMPT_CHARS * 3  # agent turns cache the prompt and p
 MAX_HISTORY_REVIEWS = 5  # prior reviews included in the prompt (the full history stays available via the tool)
 MAX_HISTORY_ITEM_CHARS = 8000  # per prior review or response, enough for a full summary plus its findings log
 MAX_HISTORY_CHARS = 20000
-MAX_FINDING_LOG_CHARS = 500  # per finding logged in the review body, the record that outlives its inline comment
 REVIEW_COST_SOFT_LIMIT = 5.00  # quality-first budget; stop requesting tools after this soft limit
 SEVERITY_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "SUGGESTION": 4, None: 5}
 
@@ -858,28 +857,16 @@ def post_review_summary(event: Action, review_data: dict, review_number: int = 1
     title = REVIEW_MARKER if review_number < 2 else f"{REVIEW_MARKER} {review_number}"  # first review carries no number
     body = f"{title}\n\n{ACTIONS_CREDIT}\n\n{summary[:3000]}\n\n"
 
-    if comments:
-        # Log findings in the review body: inline comments are deleted when the next review supersedes this one
-        findings = "\n".join(
-            f"- {EMOJI_MAP.get(c.get('severity'), '💭')} **{c.get('severity') or 'SUGGESTION'}** "
-            f"`{c.get('file')}:{c.get('line')}` {_clip((c.get('message') or '').strip(), MAX_FINDING_LOG_CHARS)}"
-            for c in comments
-        )
-        summary_text = f"💬 Posted {len(comments)} inline comment{'s' if len(comments) != 1 else ''}"
-        body += f"<details><summary>{summary_text}</summary>\n\n{findings}\n</details>\n"
-
-    if review_data.get("diff_truncated"):
-        body += "\n⚠️ **Large PR**: Review focused on critical issues. Some details may not be covered.\n"
-
-    body += format_skipped_files_dropdown(review_data.get("skipped_files", []))
-
-    # Build inline comments for the review
-    review_comments = []
+    # Log the same findings in the body, which survives the next review deleting the inline comments.
+    findings, review_comments = [], []
     for comment in comments:
         file_path, line = comment["file"], comment["line"]
         severity = comment.get("severity") or "SUGGESTION"
         side = comment.get("side", "RIGHT")
-        comment_body = f"{EMOJI_MAP.get(severity, '💭')} **{severity}**: {(comment.get('message') or '')[:3000]}"
+        label = f"{EMOJI_MAP.get(severity, '💭')} **{severity}**"
+        message = (comment.get("message") or "")[:3000]
+        findings.append(f"- {label} `{file_path}:{line}` {message.strip()}")
+        comment_body = f"{label}: {message}"
 
         if suggestion := comment.get("suggestion"):
             suggestion = suggestion[:3000]  # Clip suggestion length
@@ -897,6 +884,16 @@ def post_review_summary(event: Action, review_data: dict, review_number: int = 1
             review_comment["start_side"] = side
 
         review_comments.append(review_comment)
+
+    if findings:
+        logged = "\n".join(findings)
+        summary_text = f"💬 Posted {len(comments)} inline comment{'s' if len(comments) != 1 else ''}"
+        body += f"<details><summary>{summary_text}</summary>\n\n{logged}\n</details>\n"
+
+    if review_data.get("diff_truncated"):
+        body += "\n⚠️ **Large PR**: Review focused on critical issues. Some details may not be covered.\n"
+
+    body += format_skipped_files_dropdown(review_data.get("skipped_files", []))
 
     # Submit review with inline comments
     url = f"{GITHUB_API_URL}/repos/{event.repository}/pulls/{pr_number}/reviews"
