@@ -19,7 +19,7 @@ RUFF_CHECK = [
     "--ignore=BLE001,D100,D104,D203,D205,D212,D213,D401,D406,D407,D413,RUF001,RUF002,RUF012,S110",
     ".",
 ]
-RUFF_TARGET = "--target-version=py38"  # when the repository declares no Python version of its own
+RUFF_TARGET = "--target-version=py311"  # when the repository declares no Python version of its own
 RUFF_FORMAT = ["ruff", "format", "--line-length=120", "."]
 DOCSTRINGS = ["ultralytics-actions-format-python-docstrings", "."]
 PRETTIER_VERSION = "3.10.2"
@@ -68,7 +68,7 @@ def _enabled(name: str) -> bool:
 
 
 def _ruff_check() -> list[str]:
-    """Return the ruff check command, targeting Python 3.8 unless the repository declares its own version."""
+    """Return the ruff check command, targeting Python 3.11 unless the repository declares its own version."""
     # A quoted value only: Black's `target-version` is a list and declares nothing about the code's own floor
     declared = re.compile(r"""^\s*(requires-python|target-version)\s*=\s*["']""", re.MULTILINE)
     for name in ("pyproject.toml", "ruff.toml", ".ruff.toml"):

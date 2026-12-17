@@ -39,16 +39,16 @@ def test_markdown_prettier_skips_symlinks():
 
 
 def test_ruff_targets_the_python_version_a_repository_declares(tmp_path, monkeypatch):
-    """Test ruff checks as Python 3.8 only when the repository declares no version of its own."""
+    """Test ruff checks as Python 3.11 only when the repository declares no version of its own."""
     monkeypatch.chdir(tmp_path)
-    py38 = [*format_code.RUFF_CHECK[:-1], "--target-version=py38", "."]
-    assert format_code._ruff_check() == py38
+    py311 = [*format_code.RUFF_CHECK[:-1], "--target-version=py311", "."]
+    assert format_code._ruff_check() == py311
     (tmp_path / "pyproject.toml").write_text('[tool.black]\ntarget-version = ["py38"]\n', encoding="utf-8")
-    assert format_code._ruff_check() == py38  # Black's list is not a declared Python version
-    (tmp_path / "pyproject.toml").write_text('[project]\nrequires-python = ">=3.11"\n', encoding="utf-8")
+    assert format_code._ruff_check() == py311  # Black's list is not a declared Python version
+    (tmp_path / "pyproject.toml").write_text('[project]\nrequires-python = ">=3.8"\n', encoding="utf-8")
     assert format_code._ruff_check() == format_code.RUFF_CHECK
     (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\n', encoding="utf-8")
-    (tmp_path / "ruff.toml").write_text('target-version = "py310"\n', encoding="utf-8")
+    (tmp_path / "ruff.toml").write_text('target-version = "py315"\n', encoding="utf-8")
     assert format_code._ruff_check() == format_code.RUFF_CHECK
 
 
