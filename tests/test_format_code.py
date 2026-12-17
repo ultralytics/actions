@@ -11,8 +11,8 @@ ACTION_YML = Path(__file__).parents[1] / "action.yml"
 def test_format_commands_match_action_yml():
     """Test packaged formatter commands stay aligned with the composite action steps."""
     text = ACTION_YML.read_text(encoding="utf-8")
-    ruff_args = [*format_code.RUFF_CHECK[1:], format_code.RUFF_TARGET, *format_code.RUFF_FORMAT[1:]]
-    for arg in [*ruff_args, format_code.DOCSTRINGS[0]]:
+    assert "--target-version" not in text
+    for arg in [*format_code.RUFF_CHECK[1:], *format_code.RUFF_FORMAT[1:], format_code.DOCSTRINGS[0]]:
         assert arg == "." or arg.replace("=", " ") in text, f"ruff arg not in action.yml: {arg}"
     assert "ultralytics-actions-prettier --all" in text
     for arg in format_code.CODESPELL[1:]:
@@ -38,26 +38,12 @@ def test_markdown_prettier_skips_symlinks():
     assert 'find ./docs -name "*.md" -type f' in format_code.PRETTIER
 
 
-def test_ruff_targets_the_python_version_a_repository_declares(tmp_path, monkeypatch):
-    """Test ruff checks as Python 3.11 only when the repository declares no version of its own."""
-    monkeypatch.chdir(tmp_path)
-    py311 = [*format_code.RUFF_CHECK[:-1], "--target-version=py311", "."]
-    assert format_code._ruff_check() == py311
-    (tmp_path / "pyproject.toml").write_text('[tool.black]\ntarget-version = ["py38"]\n', encoding="utf-8")
-    assert format_code._ruff_check() == py311  # Black's list is not a declared Python version
-    (tmp_path / "pyproject.toml").write_text('[project]\nrequires-python = ">=3.8"\n', encoding="utf-8")
-    assert format_code._ruff_check() == format_code.RUFF_CHECK
-    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\n', encoding="utf-8")
-    (tmp_path / "ruff.toml").write_text('target-version = "py315"\n', encoding="utf-8")
-    assert format_code._ruff_check() == format_code.RUFF_CHECK
-
-
 @patch("actions.format_code.subprocess.run")
 def test_format_main_runs_all_formatters(mock_run, monkeypatch, capsys):
     """Test format CLI runs every formatter by default, respects INPUTS_* opt-outs, and continues on failure."""
     format_code.main()
     assert mock_run.call_args_list == [
-        call(format_code._ruff_check(), shell=False, check=True),
+        call(format_code.RUFF_CHECK, shell=False, check=True),
         call(format_code.RUFF_FORMAT, shell=False, check=True),
         call(format_code.DOCSTRINGS, shell=False, check=True),
         call(format_code.PRETTIER, shell=True, check=True),
