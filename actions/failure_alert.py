@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import os
 import re
 import signal
@@ -23,12 +24,14 @@ MAX_LOG_JOBS = 10  # jobs whose logs are read; every failed job is still listed 
 LOG_CHARS = 60000  # log tail budget shared by the jobs read, so a single failure gets a deeper tail
 MAX_JOB_LOG_CHARS = 20000
 LOG_NOISE = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z |\x1b\[[0-9;]*[A-Za-z]", re.MULTILINE)  # timestamps, colors
+LOG_TIMESTAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)")
+STALL_SECONDS = 300  # mark multi-minute gaps before stripping timestamps so hung downloads show up in triage
 PROMPT = """Triage this failed GitHub Actions run for the maintainers' chat alert, using the run details and failed job logs below.
 
 Reply in GitHub-flavored Markdown in at most 150 words, using only the detail the failure needs, with no headings, tables, emoji (drop any from quoted text) or preamble:
 - Line 1: `**<Bug|Transient|Unclear>** - <what failed and its decisive error, in one short sentence>`
   - Bug: a re-run of the same commit would fail again until something changes, such as the code, tests, build configuration, workflow or a dependency release.
-  - Transient: every failed job is explained by the available logs and a re-run would likely pass, such as a network, registry or rate-limit error, or a runner fault like a lost runner connection. A logged timeout waiting on an external service, such as a database connection or a remote job that never leaves its starting state, explains its failure, and GitHub's notice that the runner lost communication with the server explains a job that left no log. Missing or unexplained failures require Unclear, even if other jobs look transient.
+  - Transient: every failed job is explained by the available logs and a re-run would likely pass, such as a network, registry or rate-limit error, or a runner fault like a lost runner connection. A logged timeout or multi-minute stall waiting on an external service or download, such as a database connection, file download or a remote job that never leaves its starting state, explains its failure, and GitHub's notice that the runner lost communication with the server explains a job that left no log. Missing or unexplained failures require Unclear, even if other jobs look transient.
   - Unclear: the logs do not show the cause, for example when they are cut off or missing.
   - If jobs fail for different reasons, Line 1 covers the most actionable one (Bug, then Unclear, then Transient).
 - Then up to 4 bullets as needed: decisive evidence, the likely root cause, a fix or next diagnostic check, and any other distinct failure. Distinguish confirmed facts from hypotheses and say when the logs do not establish the cause. Group matrix jobs that fail the same way.
@@ -49,8 +52,16 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
         notes = event.get(f"{GITHUB_API_URL}/repos/{repo}/check-runs/{job_id}/annotations")
         messages = [note["message"] for note in notes.json()] if notes.status_code == 200 else []
         return "\n".join([f"(log unavailable: HTTP {r.status_code})", *messages])
-    log = r.content.decode(errors="replace")  # served as text/plain without a charset, which requests reads as Latin-1
-    log = LOG_NOISE.sub("", log.split("Post job cleanup.")[0])
+    log = r.content.decode(errors="replace").split("Post job cleanup.")[0]  # text/plain lacks charset (requests->Latin-1)
+    prev, lines = None, []
+    for line in log.splitlines():
+        if m := LOG_TIMESTAMP.match(line):
+            ts = datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S")
+            if prev and (gap := int((ts - prev).total_seconds())) >= STALL_SECONDS:
+                lines.append(f"[stalled {gap // 60}m{gap % 60:02d}s]")
+            prev = ts
+        lines.append(line)
+    log = LOG_NOISE.sub("", "\n".join(lines)) + ("\n" if log.endswith("\n") else "")
     errors = [m.end() for m in re.finditer(r"##\[error\].*", log[: -chars // 2])][: max(1, chars // 4000)]
     if len(log) > chars and errors:  # a long log's tail misses failures annotated earlier, such as pytest's
         room, start, parts = chars // 2 // len(errors), 0, []
