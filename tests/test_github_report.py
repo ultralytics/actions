@@ -357,6 +357,51 @@ def test_auto_merge_actions_prs_merges_eligible_update(monkeypatch):
     assert any(command[:3] == ["gh", "pr", "merge"] for command in commands)
 
 
+def test_auto_merge_actions_prs_merges_labeled_dependabot_update(monkeypatch):
+    """Dependabot PRs labeled automerge are merged when checks pass, whatever files they change."""
+    commands = []
+
+    def fake_run(cmd, capture_output=True, text=True, check=False):
+        commands.append(cmd)
+        if cmd[:4] == ["gh", "pr", "list", "--repo"]:
+            if "app/dependabot" not in cmd:
+                return type("Result", (), {"returncode": 0, "stdout": "[]", "stderr": ""})
+            return type(
+                "Result",
+                (),
+                {
+                    "returncode": 0,
+                    "stdout": (
+                        '[{"number": 9, "title": "Bump the gradle group across 2 directories with 3 updates", '
+                        '"url": "https://github.com/ultralytics/repo/pull/9", '
+                        '"files": [{"path": "android/build.gradle"}], '
+                        '"labels": [{"name": "dependencies"}, {"name": "automerge"}], '
+                        '"mergeable": "MERGEABLE", '
+                        '"statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}]}, '
+                        '{"number": 10, "title": "Bump the pub group with 2 updates", '
+                        '"url": "https://github.com/ultralytics/repo/pull/10", '
+                        '"files": [{"path": "pubspec.yaml"}], '
+                        '"labels": [{"name": "dependencies"}], '
+                        '"mergeable": "MERGEABLE", '
+                        '"statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}]}]'
+                    ),
+                    "stderr": "",
+                },
+            )
+        if cmd[:3] == ["gh", "pr", "merge"]:
+            return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})
+        raise AssertionError(cmd)
+
+    monkeypatch.setattr(github_report.subprocess, "run", fake_run)
+
+    report = github_report.auto_merge_actions_prs("ultralytics", {"repo": "https://github.com/ultralytics/repo"})
+
+    assert "- ✅ Merged ultralytics/repo#9" in report
+    assert "#10" not in report
+    assert "**Summary:** Found 1 | Merged 1 | Skipped 0" in report
+    assert [command[3] for command in commands if command[:3] == ["gh", "pr", "merge"]] == ["9"]
+
+
 def test_auto_merge_actions_prs_skips_without_passing_checks(monkeypatch):
     """Empty, pending, skipped, or neutral status checks should not be auto-merged."""
     commands = []

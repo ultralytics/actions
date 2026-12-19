@@ -135,7 +135,7 @@ def format_pr_report(prs, repos, visibility, org="ultralytics"):
 
 
 def auto_merge_actions_prs(org, repos):
-    """Auto-merge eligible GitHub Actions update pull requests."""
+    """Auto-merge eligible GitHub Actions update pull requests and Dependabot pull requests labeled `automerge`."""
     print("\n🤖 Checking for GitHub Actions update PRs to auto-merge...")
     lines = ["# 🤖 Auto-Merge GitHub Actions Update PRs", ""]
     total_found = total_merged = total_skipped = 0
@@ -156,27 +156,32 @@ def auto_merge_actions_prs(org, repos):
                     "--state",
                     "open",
                     "--json",
-                    "number,title,url,files,mergeable,statusCheckRollup",
+                    "number,title,url,files,labels,mergeable,statusCheckRollup",
                 ],
                 capture_output=True,
                 text=True,
                 check=False,
             )
             if result.returncode == 0:
-                prs.extend(json.loads(result.stdout or "[]"))
+                prs.extend({**pr, "author": author} for pr in json.loads(result.stdout or "[]"))
 
         merged = 0
         for pr in prs:
             title = pr.get("title", "").lower()
-            if "bump" not in title or "/.github/workflows" not in title:
+            # Repos opt Dependabot package updates in through the `automerge` label in their .github/dependabot.yml
+            labeled = pr["author"] == "app/dependabot" and any(x["name"] == "automerge" for x in pr.get("labels") or [])
+            if not labeled and ("bump" not in title or "/.github/workflows" not in title):
                 continue
 
             total_found += 1
             pr_ref = f"{org}/{repo_name}#{pr['number']}"
             paths = [file["path"] for file in (pr.get("files") or [])]
-            if not paths or any(
-                not (path.startswith(".github/workflows/") or path.endswith(("action.yml", "action.yaml")))
-                for path in paths
+            if not labeled and (
+                not paths
+                or any(
+                    not (path.startswith(".github/workflows/") or path.endswith(("action.yml", "action.yaml")))
+                    for path in paths
+                )
             ):
                 print("    ⏭️  Skipped (mixed or non-action files)")
                 lines.append(f"- ❌ {pr_ref}: mixed or non-action files")

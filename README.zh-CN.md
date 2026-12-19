@@ -153,7 +153,7 @@ jobs:
     token: ${{ secrets.GITHUB_TOKEN }}
     org: ultralytics # Optional: defaults to ultralytics
     visibility: all # Optional: public, private, internal, all, or comma-separated
-    auto_merge_actions_prs: true # Optional: auto-merge eligible GitHub Actions update PRs
+    auto_merge_actions_prs: true # Optional: auto-merge eligible GitHub Actions update PRs and Dependabot PRs labeled automerge
 ```
 
 [**📖 完整文档 →**](github-report/README.md)

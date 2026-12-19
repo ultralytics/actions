@@ -153,7 +153,7 @@ Summarize open PRs and failed default-branch GitHub Actions across organization 
     token: ${{ secrets.GITHUB_TOKEN }}
     org: ultralytics # Optional: defaults to ultralytics
     visibility: all # Optional: public, private, internal, all, or comma-separated
-    auto_merge_actions_prs: true # Optional: auto-merge eligible GitHub Actions update PRs
+    auto_merge_actions_prs: true # Optional: auto-merge eligible GitHub Actions update PRs and Dependabot PRs labeled automerge
 ```
 
 [**📖 Full Documentation →**](github-report/README.md)
