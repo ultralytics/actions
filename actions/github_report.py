@@ -167,8 +167,13 @@ def dependabot_pr_state(org, repo, number, head):
 def ci_passed(org, repo, head):
     """Return whether the repository's `CI` workflow ran on head and every run of it completed successfully."""
     runs = gh_json(["api", f"repos/{org}/{repo}/actions/runs?head_sha={head}&per_page=100"], check=False) or {}
-    ci = [r for r in runs.get("workflow_runs", []) if r["name"] == "CI"]
-    return bool(ci) and all(r["status"] == "completed" and r["conclusion"] == "success" for r in ci)
+    workflow_runs = runs.get("workflow_runs", [])
+    ci = [r for r in workflow_runs if r["name"] == "CI"]
+    return (
+        runs.get("total_count") == len(workflow_runs)  # every run on head fits on the page read
+        and bool(ci)
+        and all(r["status"] == "completed" and r["conclusion"] == "success" for r in ci)
+    )
 
 
 def auto_merge_actions_prs(org, repos):
@@ -225,8 +230,8 @@ def auto_merge_actions_prs(org, repos):
             total_found += 1
             pr_ref = f"{org}/{repo_name}#{pr['number']}"
             if not owned:
-                print("    ❌ Skipped (commits not all from Dependabot)")
-                lines.append(f"- ❌ {pr_ref}: commits not all from Dependabot")
+                print("    ❌ Skipped (not verifiably Dependabot's own: commits, base branch or history)")
+                lines.append(f"- ❌ {pr_ref}: not verifiably Dependabot's own (commits, base branch or history)")
                 total_skipped += 1
                 continue
             paths = [file["path"] for file in (pr.get("files") or [])]

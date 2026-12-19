@@ -392,7 +392,7 @@ def test_auto_merge_actions_prs_merges_labeled_dependabot_update(monkeypatch):
             )
         if cmd[:2] == ["gh", "api"]:
             if "/actions/runs" in cmd[2]:
-                stdout = json.dumps({"workflow_runs": runs})
+                stdout = json.dumps({"total_count": len(runs), "workflow_runs": runs})
             else:
                 stdout = json.dumps(events if "/events" in cmd[2] else commits)
             return type("Result", (), {"returncode": 0, "stdout": stdout, "stderr": ""})
