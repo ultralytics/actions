@@ -338,7 +338,7 @@ def test_auto_merge_actions_prs_merges_eligible_update(monkeypatch):
                         '[{"number": 9, "title": "Bump actions/cache in /.github/workflows/ci.yml", '
                         '"url": "https://github.com/ultralytics/repo/pull/9", '
                         '"files": [{"path": ".github/workflows/ci.yml"}], '
-                        '"mergeable": "MERGEABLE", '
+                        '"headRefOid": "abc123", "mergeable": "MERGEABLE", '
                         '"statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}]}]'
                     ),
                     "stderr": "",
@@ -354,7 +354,92 @@ def test_auto_merge_actions_prs_merges_eligible_update(monkeypatch):
 
     assert "- ✅ Merged ultralytics/repo#9" in report
     assert "**Summary:** Found 1 | Merged 1 | Skipped 0" in report
-    assert any(command[:3] == ["gh", "pr", "merge"] for command in commands)
+    merge = next(command for command in commands if command[:3] == ["gh", "pr", "merge"])
+    assert merge[-2:] == ["--match-head-commit", "abc123"]
+
+
+def test_auto_merge_actions_prs_merges_labeled_dependabot_update(monkeypatch):
+    """Dependabot PRs merge when checks pass and Dependabot itself applied the automerge label and wrote every commit."""
+    commands = []
+
+    def fake_run(cmd, **kwargs):
+        commands.append(cmd)
+        if cmd[:4] == ["gh", "pr", "list", "--repo"]:
+            if "app/dependabot" not in cmd:
+                return type("Result", (), {"returncode": 0, "stdout": "[]", "stderr": ""})
+            return type(
+                "Result",
+                (),
+                {
+                    "returncode": 0,
+                    "stdout": (
+                        '[{"number": 9, "title": "Bump the gradle group across 2 directories with 3 updates", '
+                        '"url": "https://github.com/ultralytics/repo/pull/9", '
+                        '"files": [{"path": "android/build.gradle"}], '
+                        '"labels": [{"name": "dependencies"}, {"name": "automerge"}], '
+                        '"headRefOid": "abc123", "mergeable": "MERGEABLE", '
+                        '"statusCheckRollup": [{"name": "tests", "workflowName": "CI", "conclusion": "SUCCESS"}]}, '
+                        '{"number": 10, "title": "Bump the pub group with 2 updates", '
+                        '"url": "https://github.com/ultralytics/repo/pull/10", '
+                        '"files": [{"path": "pubspec.yaml"}], '
+                        '"labels": [{"name": "dependencies"}], '
+                        '"mergeable": "MERGEABLE", '
+                        '"statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}]}]'
+                    ),
+                    "stderr": "",
+                },
+            )
+        if cmd[:2] == ["gh", "api"]:
+            stdout = json.dumps(events if "/events" in cmd[2] else commits)
+            return type("Result", (), {"returncode": 0, "stdout": stdout, "stderr": ""})
+        if cmd[:3] == ["gh", "pr", "merge"]:
+            return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})
+        raise AssertionError(cmd)
+
+    monkeypatch.setattr(github_report.subprocess, "run", fake_run)
+
+    bot = {"login": "dependabot[bot]"}
+    commits = [
+        {
+            "sha": "abc123",
+            "author": bot,
+            "committer": {"login": "web-flow"},
+            "commit": {"verification": {"verified": True}},
+        }
+    ]
+    for actor in ("triager", "dependabot[bot]"):  # a label a person added does not opt a PR in
+        events = [{"event": "labeled", "label": {"name": "automerge"}, "actor": {"login": actor}}]
+        report = github_report.auto_merge_actions_prs("ultralytics", {"repo": "https://github.com/ultralytics/repo"})
+        assert any(command[:3] == ["gh", "pr", "merge"] for command in commands) == (actor == "dependabot[bot]")
+    assert "- ✅ Merged ultralytics/repo#9" in report
+    assert "#10" not in report
+    assert "**Summary:** Found 1 | Merged 1 | Skipped 0" in report
+    assert [command[3] for command in commands if command[:3] == ["gh", "pr", "merge"]] == ["9"]
+    removed = {"event": "unlabeled", "label": {"name": "automerge"}, "actor": {"login": "maintainer"}}
+    events += [removed, {**events[0], "actor": {"login": "triager"}}]
+    assert not github_report.dependabot_opted_in(
+        "ultralytics", "repo", 9, "abc123"
+    )  # nor does re-adding a removed label
+    events = events[:1]
+    assert github_report.dependabot_opted_in("ultralytics", "repo", 9, "abc123")
+    assert not github_report.dependabot_opted_in("ultralytics", "repo", 9, "def456")  # a head pushed after the check
+    commits[0]["committer"] = {"login": "attacker"}  # a commit signed by someone else under Dependabot's name
+    assert not github_report.dependabot_opted_in("ultralytics", "repo", 9, "abc123")
+    commits[0]["committer"] = {"login": "web-flow"}
+    commits[0]["sha"] = "000aaa"  # a maintainer's commit on top, now the head being merged
+    commits.append(
+        {
+            "sha": "abc123",
+            "author": {"login": "maintainer"},
+            "committer": {"login": "web-flow"},
+            "commit": {"verification": {"verified": True}},
+        }
+    )
+    assert not github_report.dependabot_opted_in(
+        "ultralytics", "repo", 9, "abc123"
+    )  # nor does a commit someone else pushed
+    commits = []  # what gh_json returns when the API call fails
+    assert not github_report.dependabot_opted_in("ultralytics", "repo", 9, "abc123")  # an API error opts nothing in
 
 
 def test_auto_merge_actions_prs_skips_without_passing_checks(monkeypatch):
@@ -467,7 +552,9 @@ def test_github_report_helpers_and_open_prs(monkeypatch):
     assert [github_report.get_phase_emoji(days)[0] for days in (0, 7, 30, 31)] == ["🆕", "🟢", "🟡", "🔴"]
     assert github_report.get_age_days(datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")) == 0
     stdout = '[{"repository": {"name": "repo"}}, {"repository": {"name": "other"}}]'
-    monkeypatch.setattr(github_report.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=stdout))
+    monkeypatch.setattr(
+        github_report.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=stdout, returncode=0)
+    )
     assert github_report.collect_open_prs("ultralytics", {"repo": "url"}) == [{"repository": {"name": "repo"}}]
 
 
@@ -505,6 +592,7 @@ def test_auto_merge_actions_prs_conflicts_failures_and_repo_limit(monkeypatch):
             "number": number,
             "title": title,
             "files": [{"path": "action.yml"}],
+            "headRefOid": f"sha{number}",
             "mergeable": mergeable,
             "statusCheckRollup": rollup,
         }

@@ -55,7 +55,7 @@ def get_unpassed_status_checks(rollup):
 def gh_json(args, check=True):
     """Run a GitHub CLI command and return parsed JSON output."""
     result = subprocess.run(["gh", *args], stdout=subprocess.PIPE, text=True, check=check)  # stderr explains failures
-    return json.loads(result.stdout or "[]")
+    return json.loads(result.stdout or "[]") if result.returncode == 0 else []
 
 
 def collect_repos(org, visibility="public", repo_visibility="public"):
@@ -134,8 +134,29 @@ def format_pr_report(prs, repos, visibility, org="ultralytics"):
     return "\n".join(lines) + "\n"
 
 
+def dependabot_opted_in(org, repo, number, head):
+    """Return whether Dependabot itself last labeled a PR automerge and wrote every commit up to head, so no person can."""
+    events = gh_json(["api", f"repos/{org}/{repo}/issues/{number}/events?per_page=100"], check=False)
+    commits = gh_json(["api", f"repos/{org}/{repo}/pulls/{number}/commits?per_page=100"], check=False)
+    labels = [e for e in events if e.get("event") in {"labeled", "unlabeled"} and e["label"]["name"] == "automerge"]
+    return (
+        len(events) < 100  # the full history fits on the page read
+        and bool(labels)
+        and labels[-1]["event"] == "labeled"
+        and (labels[-1].get("actor") or {}).get("login") == "dependabot[bot]"
+        and bool(commits)
+        and commits[-1]["sha"] == head  # the commits checked are the ones being merged, none cut off
+        and all(
+            (c.get("author") or {}).get("login") == "dependabot[bot]"
+            and (c.get("committer") or {}).get("login") == "web-flow"  # GitHub signed it, so the author is not forged
+            and c["commit"]["verification"]["verified"]
+            for c in commits
+        )
+    )
+
+
 def auto_merge_actions_prs(org, repos):
-    """Auto-merge eligible GitHub Actions update pull requests."""
+    """Auto-merge eligible GitHub Actions update pull requests and Dependabot pull requests labeled `automerge`."""
     print("\n🤖 Checking for GitHub Actions update PRs to auto-merge...")
     lines = ["# 🤖 Auto-Merge GitHub Actions Update PRs", ""]
     total_found = total_merged = total_skipped = 0
@@ -155,28 +176,42 @@ def auto_merge_actions_prs(org, repos):
                     author,
                     "--state",
                     "open",
+                    "--limit",
+                    "100",
                     "--json",
-                    "number,title,url,files,mergeable,statusCheckRollup",
+                    "number,title,url,files,labels,headRefOid,isDraft,reviewDecision,mergeable,statusCheckRollup",
                 ],
                 capture_output=True,
                 text=True,
                 check=False,
             )
             if result.returncode == 0:
-                prs.extend(json.loads(result.stdout or "[]"))
+                prs.extend({**pr, "author": author} for pr in json.loads(result.stdout or "[]"))
 
         merged = 0
         for pr in prs:
             title = pr.get("title", "").lower()
-            if "bump" not in title or "/.github/workflows" not in title:
+            if pr.get("isDraft") or pr.get("reviewDecision") == "CHANGES_REQUESTED":
+                continue
+            # Repos opt Dependabot package updates in through the `automerge` label in their .github/dependabot.yml
+            labeled = (
+                pr["author"] == "app/dependabot"
+                and any(x["name"] == "automerge" for x in pr.get("labels") or [])
+                and dependabot_opted_in(org, repo_name, pr["number"], pr["headRefOid"])
+            )
+            if not labeled and ("bump" not in title or "/.github/workflows" not in title):
                 continue
 
             total_found += 1
             pr_ref = f"{org}/{repo_name}#{pr['number']}"
             paths = [file["path"] for file in (pr.get("files") or [])]
-            if not paths or any(
-                not (path.startswith(".github/workflows/") or path.endswith(("action.yml", "action.yaml")))
-                for path in paths
+            if not labeled and (
+                not paths
+                or len(paths) >= 100  # gh lists at most 100 files, so more may hide other changes
+                or any(
+                    not (path.startswith(".github/workflows/") or path.endswith(("action.yml", "action.yaml")))
+                    for path in paths
+                )
             ):
                 print("    ⏭️  Skipped (mixed or non-action files)")
                 lines.append(f"- ❌ {pr_ref}: mixed or non-action files")
@@ -196,6 +231,18 @@ def auto_merge_actions_prs(org, repos):
             else:
                 print("    ❌ Skipped (no status checks found)")
                 lines.append(f"- ❌ {pr_ref}: no status checks found")
+                total_skipped += 1
+                continue
+
+            if len(checks) >= 100:  # gh reads at most 100 checks, so a failing one may be unread
+                print("    ❌ Skipped (too many status checks to read)")
+                lines.append(f"- ❌ {pr_ref}: too many status checks to read")
+                total_skipped += 1
+                continue
+
+            if labeled and not any(check.get("workflowName") == "CI" for check in checks):
+                print("    ❌ Skipped (no checks from the repository's CI workflow)")
+                lines.append(f"- ❌ {pr_ref}: no checks from the repository's CI workflow")
                 total_skipped += 1
                 continue
 
@@ -230,6 +277,8 @@ def auto_merge_actions_prs(org, repos):
                     "--squash",
                     "--admin",
                     "--delete-branch",
+                    "--match-head-commit",  # merge only the commit whose checks passed above
+                    pr["headRefOid"],
                 ],
                 capture_output=True,
                 text=True,

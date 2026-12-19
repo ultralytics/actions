@@ -31,7 +31,7 @@ inputs:
     required: false
     default: ""
   auto_merge_actions_prs:
-    description: "Auto-merge eligible GitHub Actions update PRs in the PR section"
+    description: "Auto-merge eligible GitHub Actions update PRs, and Dependabot PRs labeled automerge, in the PR section"
     required: false
     default: "true"
   max_run_pages:
