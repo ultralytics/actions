@@ -338,7 +338,7 @@ def test_auto_merge_actions_prs_merges_eligible_update(monkeypatch):
                         '[{"number": 9, "title": "Bump actions/cache in /.github/workflows/ci.yml", '
                         '"url": "https://github.com/ultralytics/repo/pull/9", '
                         '"files": [{"path": ".github/workflows/ci.yml"}], '
-                        '"headRefOid": "abc123", "mergeable": "MERGEABLE", '
+                        '"headRefName": "dependabot/x", "headRefOid": "abc123", "mergeable": "MERGEABLE", '
                         '"statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}]}]'
                     ),
                     "stderr": "",
@@ -349,6 +349,7 @@ def test_auto_merge_actions_prs_merges_eligible_update(monkeypatch):
         raise AssertionError(cmd)
 
     monkeypatch.setattr(github_report.subprocess, "run", fake_run)
+    monkeypatch.setattr(github_report, "dependabot_pr_state", lambda *args: (True, False))
 
     report = github_report.auto_merge_actions_prs("ultralytics", {"repo": "https://github.com/ultralytics/repo"})
 
@@ -377,7 +378,7 @@ def test_auto_merge_actions_prs_merges_labeled_dependabot_update(monkeypatch):
                         '"url": "https://github.com/ultralytics/repo/pull/9", '
                         '"files": [{"path": "android/build.gradle"}], '
                         '"labels": [{"name": "dependencies"}, {"name": "automerge"}], '
-                        '"headRefOid": "abc123", "mergeable": "MERGEABLE", '
+                        '"headRefName": "dependabot/x", "headRefOid": "abc123", "mergeable": "MERGEABLE", '
                         '"statusCheckRollup": [{"name": "tests", "workflowName": "CI", "conclusion": "SUCCESS"}]}, '
                         '{"number": 10, "title": "Bump the pub group with 2 updates", '
                         '"url": "https://github.com/ultralytics/repo/pull/10", '
@@ -390,7 +391,10 @@ def test_auto_merge_actions_prs_merges_labeled_dependabot_update(monkeypatch):
                 },
             )
         if cmd[:2] == ["gh", "api"]:
-            stdout = json.dumps(events if "/events" in cmd[2] else commits)
+            if "/actions/runs" in cmd[2]:
+                stdout = json.dumps({"total_count": len(runs), "workflow_runs": runs})
+            else:
+                stdout = json.dumps(events if "/events" in cmd[2] else pushes)
             return type("Result", (), {"returncode": 0, "stdout": stdout, "stderr": ""})
         if cmd[:3] == ["gh", "pr", "merge"]:
             return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})
@@ -398,15 +402,8 @@ def test_auto_merge_actions_prs_merges_labeled_dependabot_update(monkeypatch):
 
     monkeypatch.setattr(github_report.subprocess, "run", fake_run)
 
-    bot = {"login": "dependabot[bot]"}
-    commits = [
-        {
-            "sha": "abc123",
-            "author": bot,
-            "committer": {"login": "web-flow"},
-            "commit": {"verification": {"verified": True}},
-        }
-    ]
+    runs = [{"name": "CI", "status": "completed", "conclusion": "success"}]
+    pushes = [{"activity_type": "branch_creation", "after": "abc123", "actor": {"login": "dependabot[bot]"}}]
     for actor in ("triager", "dependabot[bot]"):  # a label a person added does not opt a PR in
         events = [{"event": "labeled", "label": {"name": "automerge"}, "actor": {"login": actor}}]
         report = github_report.auto_merge_actions_prs("ultralytics", {"repo": "https://github.com/ultralytics/repo"})
@@ -415,31 +412,29 @@ def test_auto_merge_actions_prs_merges_labeled_dependabot_update(monkeypatch):
     assert "#10" not in report
     assert "**Summary:** Found 1 | Merged 1 | Skipped 0" in report
     assert [command[3] for command in commands if command[:3] == ["gh", "pr", "merge"]] == ["9"]
+
+    def state(head="abc123"):
+        return github_report.dependabot_pr_state("ultralytics", "repo", 9, "dependabot/x", head)
+
+    assert state() == (True, True)
     removed = {"event": "unlabeled", "label": {"name": "automerge"}, "actor": {"login": "maintainer"}}
     events += [removed, {**events[0], "actor": {"login": "triager"}}]
-    assert not github_report.dependabot_opted_in(
-        "ultralytics", "repo", 9, "abc123"
-    )  # nor does re-adding a removed label
+    assert state() == (True, False)  # re-adding a removed label does not opt a PR in
+    events = [events[0], {"event": "base_ref_changed", "actor": {"login": "maintainer"}}]
+    assert state() == (False, True)  # nor does pointing it at another branch make it mergeable
     events = events[:1]
-    assert github_report.dependabot_opted_in("ultralytics", "repo", 9, "abc123")
-    assert not github_report.dependabot_opted_in("ultralytics", "repo", 9, "def456")  # a head pushed after the check
-    commits[0]["committer"] = {"login": "attacker"}  # a commit signed by someone else under Dependabot's name
-    assert not github_report.dependabot_opted_in("ultralytics", "repo", 9, "abc123")
-    commits[0]["committer"] = {"login": "web-flow"}
-    commits[0]["sha"] = "000aaa"  # a maintainer's commit on top, now the head being merged
-    commits.append(
-        {
-            "sha": "abc123",
-            "author": {"login": "maintainer"},
-            "committer": {"login": "web-flow"},
-            "commit": {"verification": {"verified": True}},
-        }
-    )
-    assert not github_report.dependabot_opted_in(
-        "ultralytics", "repo", 9, "abc123"
-    )  # nor does a commit someone else pushed
-    commits = []  # what gh_json returns when the API call fails
-    assert not github_report.dependabot_opted_in("ultralytics", "repo", 9, "abc123")  # an API error opts nothing in
+    assert not state("def456")[0]  # a head pushed after the check
+    pushes = [{"activity_type": "force_push", "after": "abc123", "actor": {"login": "maintainer"}}]
+    assert not state()[0]  # a head someone other than Dependabot pushed, whoever authored its commits
+    pushes = None  # what gh_json returns when the API call fails
+    assert not state()[0]
+    pushes = [{"activity_type": "branch_creation", "after": "abc123", "actor": {"login": "dependabot[bot]"}}]
+    events = None  # a failed events call must not read as a history with no base change
+    assert state() == (False, False)
+    runs = [{"name": "CI", "status": "in_progress", "conclusion": None}]  # jobs still to come may not have checks yet
+    assert not github_report.ci_passed("ultralytics", "repo", "abc123")
+    runs = [{"name": "CI", "status": "completed", "conclusion": c} for c in ("success", "cancelled")]  # newest first
+    assert github_report.ci_passed("ultralytics", "repo", "abc123")
 
 
 def test_auto_merge_actions_prs_skips_without_passing_checks(monkeypatch):
@@ -460,21 +455,21 @@ def test_auto_merge_actions_prs_skips_without_passing_checks(monkeypatch):
                         '[{"number": 9, "title": "Bump actions/cache in /.github/workflows/ci.yml", '
                         '"url": "https://github.com/ultralytics/repo/pull/9", '
                         '"files": [{"path": ".github/workflows/ci.yml"}], '
-                        '"mergeable": "MERGEABLE", "statusCheckRollup": []}, '
+                        '"headRefName": "dependabot/x", "headRefOid": "abc123", "mergeable": "MERGEABLE", "statusCheckRollup": []}, '
                         '{"number": 10, "title": "Bump actions/cache in /.github/workflows/ci.yml", '
                         '"url": "https://github.com/ultralytics/repo/pull/10", '
                         '"files": [{"path": ".github/workflows/ci.yml"}], '
-                        '"mergeable": "MERGEABLE", '
+                        '"headRefName": "dependabot/x", "headRefOid": "abc123", "mergeable": "MERGEABLE", '
                         '"statusCheckRollup": [{"name": "CI", "conclusion": null, "state": "PENDING"}]}, '
                         '{"number": 11, "title": "Bump actions/cache in /.github/workflows/ci.yml", '
                         '"url": "https://github.com/ultralytics/repo/pull/11", '
                         '"files": [{"path": ".github/workflows/ci.yml"}], '
-                        '"mergeable": "MERGEABLE", '
+                        '"headRefName": "dependabot/x", "headRefOid": "abc123", "mergeable": "MERGEABLE", '
                         '"statusCheckRollup": [{"name": "CI", "conclusion": "SKIPPED"}]}, '
                         '{"number": 12, "title": "Bump actions/cache in /.github/workflows/ci.yml", '
                         '"url": "https://github.com/ultralytics/repo/pull/12", '
                         '"files": [{"path": ".github/workflows/ci.yml"}], '
-                        '"mergeable": "MERGEABLE", '
+                        '"headRefName": "dependabot/x", "headRefOid": "abc123", "mergeable": "MERGEABLE", '
                         '"statusCheckRollup": [{"name": "CI", "conclusion": "NEUTRAL"}]}]'
                     ),
                     "stderr": "",
@@ -485,6 +480,7 @@ def test_auto_merge_actions_prs_skips_without_passing_checks(monkeypatch):
         raise AssertionError(cmd)
 
     monkeypatch.setattr(github_report.subprocess, "run", fake_run)
+    monkeypatch.setattr(github_report, "dependabot_pr_state", lambda *args: (True, False))
 
     report = github_report.auto_merge_actions_prs("ultralytics", {"repo": "https://github.com/ultralytics/repo"})
 
@@ -514,7 +510,7 @@ def test_auto_merge_actions_prs_skips_mixed_files(monkeypatch):
                         '[{"number": 9, "title": "Bump actions/cache in /.github/workflows/ci.yml", '
                         '"url": "https://github.com/ultralytics/repo/pull/9", '
                         '"files": [{"path": ".github/workflows/ci.yml"}, {"path": "actions/github_report.py"}], '
-                        '"mergeable": "MERGEABLE", '
+                        '"headRefName": "dependabot/x", "headRefOid": "abc123", "mergeable": "MERGEABLE", '
                         '"statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}]}]'
                     ),
                     "stderr": "",
@@ -525,6 +521,7 @@ def test_auto_merge_actions_prs_skips_mixed_files(monkeypatch):
         raise AssertionError(cmd)
 
     monkeypatch.setattr(github_report.subprocess, "run", fake_run)
+    monkeypatch.setattr(github_report, "dependabot_pr_state", lambda *args: (True, False))
 
     report = github_report.auto_merge_actions_prs("ultralytics", {"repo": "https://github.com/ultralytics/repo"})
 
@@ -592,6 +589,7 @@ def test_auto_merge_actions_prs_conflicts_failures_and_repo_limit(monkeypatch):
             "number": number,
             "title": title,
             "files": [{"path": "action.yml"}],
+            "headRefName": f"dependabot/{number}",
             "headRefOid": f"sha{number}",
             "mergeable": mergeable,
             "statusCheckRollup": rollup,
@@ -612,6 +610,7 @@ def test_auto_merge_actions_prs_conflicts_failures_and_repo_limit(monkeypatch):
         return SimpleNamespace(returncode=int(cmd[3] == "2"), stdout="", stderr="boom")
 
     monkeypatch.setattr(github_report.subprocess, "run", fake_run)
+    monkeypatch.setattr(github_report, "dependabot_pr_state", lambda *args: (True, False))
     report = github_report.auto_merge_actions_prs("ultralytics", {"repo": "url"})
 
     assert "- ❌ ultralytics/repo#1: merge conflicts" in report
