@@ -399,7 +399,14 @@ def test_auto_merge_actions_prs_merges_labeled_dependabot_update(monkeypatch):
     monkeypatch.setattr(github_report.subprocess, "run", fake_run)
 
     bot = {"login": "dependabot[bot]"}
-    commits = [{"author": bot, "commit": {"verification": {"verified": True}}}]
+    commits = [
+        {
+            "sha": "abc123",
+            "author": bot,
+            "committer": {"login": "web-flow"},
+            "commit": {"verification": {"verified": True}},
+        }
+    ]
     for actor in ("triager", "dependabot[bot]"):  # a label a person added does not opt a PR in
         events = [{"event": "labeled", "label": {"name": "automerge"}, "actor": {"login": actor}}]
         report = github_report.auto_merge_actions_prs("ultralytics", {"repo": "https://github.com/ultralytics/repo"})
@@ -410,12 +417,29 @@ def test_auto_merge_actions_prs_merges_labeled_dependabot_update(monkeypatch):
     assert [command[3] for command in commands if command[:3] == ["gh", "pr", "merge"]] == ["9"]
     removed = {"event": "unlabeled", "label": {"name": "automerge"}, "actor": {"login": "maintainer"}}
     events += [removed, {**events[0], "actor": {"login": "triager"}}]
-    assert not github_report.dependabot_opted_in("ultralytics", "repo", 9)  # nor does re-adding a removed label
+    assert not github_report.dependabot_opted_in(
+        "ultralytics", "repo", 9, "abc123"
+    )  # nor does re-adding a removed label
     events = events[:1]
-    commits.append({"author": {"login": "maintainer"}, "commit": {"verification": {"verified": True}}})
-    assert not github_report.dependabot_opted_in("ultralytics", "repo", 9)  # nor does a commit someone else pushed
-    commits = {"message": "API rate limit exceeded"}
-    assert not github_report.dependabot_opted_in("ultralytics", "repo", 9)  # an API error opts nothing in
+    assert github_report.dependabot_opted_in("ultralytics", "repo", 9, "abc123")
+    assert not github_report.dependabot_opted_in("ultralytics", "repo", 9, "def456")  # a head pushed after the check
+    commits[0]["committer"] = {"login": "attacker"}  # a commit signed by someone else under Dependabot's name
+    assert not github_report.dependabot_opted_in("ultralytics", "repo", 9, "abc123")
+    commits[0]["committer"] = {"login": "web-flow"}
+    commits[0]["sha"] = "000aaa"  # a maintainer's commit on top, now the head being merged
+    commits.append(
+        {
+            "sha": "abc123",
+            "author": {"login": "maintainer"},
+            "committer": {"login": "web-flow"},
+            "commit": {"verification": {"verified": True}},
+        }
+    )
+    assert not github_report.dependabot_opted_in(
+        "ultralytics", "repo", 9, "abc123"
+    )  # nor does a commit someone else pushed
+    commits = []  # what gh_json returns when the API call fails
+    assert not github_report.dependabot_opted_in("ultralytics", "repo", 9, "abc123")  # an API error opts nothing in
 
 
 def test_auto_merge_actions_prs_skips_without_passing_checks(monkeypatch):
@@ -528,7 +552,9 @@ def test_github_report_helpers_and_open_prs(monkeypatch):
     assert [github_report.get_phase_emoji(days)[0] for days in (0, 7, 30, 31)] == ["🆕", "🟢", "🟡", "🔴"]
     assert github_report.get_age_days(datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")) == 0
     stdout = '[{"repository": {"name": "repo"}}, {"repository": {"name": "other"}}]'
-    monkeypatch.setattr(github_report.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=stdout))
+    monkeypatch.setattr(
+        github_report.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=stdout, returncode=0)
+    )
     assert github_report.collect_open_prs("ultralytics", {"repo": "url"}) == [{"repository": {"name": "repo"}}]
 
 

@@ -55,7 +55,7 @@ def get_unpassed_status_checks(rollup):
 def gh_json(args, check=True):
     """Run a GitHub CLI command and return parsed JSON output."""
     result = subprocess.run(["gh", *args], stdout=subprocess.PIPE, text=True, check=check)  # stderr explains failures
-    return json.loads(result.stdout or "[]")
+    return json.loads(result.stdout or "[]") if result.returncode == 0 else []
 
 
 def collect_repos(org, visibility="public", repo_visibility="public"):
@@ -134,19 +134,22 @@ def format_pr_report(prs, repos, visibility, org="ultralytics"):
     return "\n".join(lines) + "\n"
 
 
-def dependabot_opted_in(org, repo, number):
-    """Return whether Dependabot itself last labeled a PR automerge and wrote every commit, so no person can opt it in."""
+def dependabot_opted_in(org, repo, number, head):
+    """Return whether Dependabot itself last labeled a PR automerge and wrote every commit up to head, so no person can."""
     events = gh_json(["api", f"repos/{org}/{repo}/issues/{number}/events?per_page=100"], check=False)
     commits = gh_json(["api", f"repos/{org}/{repo}/pulls/{number}/commits?per_page=100"], check=False)
-    if not (isinstance(events, list) and isinstance(commits, list) and len(events) < 100 and 0 < len(commits) < 100):
-        return False  # an API error, or more history than one page shows
     labels = [e for e in events if e.get("event") in {"labeled", "unlabeled"} and e["label"]["name"] == "automerge"]
     return (
-        bool(labels)
+        len(events) < 100  # the full history fits on the page read
+        and bool(labels)
         and labels[-1]["event"] == "labeled"
-        and labels[-1]["actor"]["login"] == "dependabot[bot]"
+        and (labels[-1].get("actor") or {}).get("login") == "dependabot[bot]"
+        and bool(commits)
+        and commits[-1]["sha"] == head  # the commits checked are the ones being merged, none cut off
         and all(
-            (c.get("author") or {}).get("login") == "dependabot[bot]" and c["commit"]["verification"]["verified"]
+            (c.get("author") or {}).get("login") == "dependabot[bot]"
+            and (c.get("committer") or {}).get("login") == "web-flow"  # GitHub signed it, so the author is not forged
+            and c["commit"]["verification"]["verified"]
             for c in commits
         )
     )
@@ -194,7 +197,7 @@ def auto_merge_actions_prs(org, repos):
             labeled = (
                 pr["author"] == "app/dependabot"
                 and any(x["name"] == "automerge" for x in pr.get("labels") or [])
-                and dependabot_opted_in(org, repo_name, pr["number"])
+                and dependabot_opted_in(org, repo_name, pr["number"], pr["headRefOid"])
             )
             if not labeled and ("bump" not in title or "/.github/workflows" not in title):
                 continue
