@@ -3,10 +3,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 import os
 import re
 import signal
+from datetime import datetime
 from typing import Literal
 
 import requests
@@ -52,7 +52,9 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
         notes = event.get(f"{GITHUB_API_URL}/repos/{repo}/check-runs/{job_id}/annotations")
         messages = [note["message"] for note in notes.json()] if notes.status_code == 200 else []
         return "\n".join([f"(log unavailable: HTTP {r.status_code})", *messages])
-    log = r.content.decode(errors="replace").split("Post job cleanup.")[0]  # text/plain lacks charset (requests->Latin-1)
+    log = r.content.decode(errors="replace").split("Post job cleanup.")[
+        0
+    ]  # text/plain lacks charset (requests->Latin-1)
     prev, lines = None, []
     for line in log.splitlines():
         if m := LOG_TIMESTAMP.match(line):
