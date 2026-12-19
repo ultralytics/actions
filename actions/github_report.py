@@ -137,8 +137,8 @@ def format_pr_report(prs, repos, visibility, org="ultralytics"):
 
 def dependabot_pr_state(org, repo, number, branch, head):
     """Return (owned, opted_in) for a Dependabot PR: whether Dependabot made the last push to its branch, at head, on an
-    unchanged base, and whether Dependabot itself last labeled it automerge, so no person can opt a PR in or change what
-    merges. Dependabot never keeps others' commits: it recreates an edited PR from scratch.
+    unchanged base, and whether Dependabot itself last labeled it automerge, so no person can opt a PR in or change
+    what merges. Dependabot never keeps others' commits: it recreates an edited PR from scratch.
     """
     events = gh_json(["api", f"repos/{org}/{repo}/issues/{number}/events?per_page=100"], check=False)
     pushes = gh_json(["api", f"repos/{org}/{repo}/activity?ref=refs/heads/{quote(branch)}&per_page=1"], check=False)
