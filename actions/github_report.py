@@ -156,7 +156,7 @@ def auto_merge_actions_prs(org, repos):
                     "--state",
                     "open",
                     "--json",
-                    "number,title,url,files,labels,mergeable,statusCheckRollup",
+                    "number,title,url,files,labels,headRefOid,mergeable,statusCheckRollup",
                 ],
                 capture_output=True,
                 text=True,
@@ -166,10 +166,26 @@ def auto_merge_actions_prs(org, repos):
                 prs.extend({**pr, "author": author} for pr in json.loads(result.stdout or "[]"))
 
         merged = 0
+        opted_in = None  # read once per repo: anyone with triage access can label a PR, only writers change the config
         for pr in prs:
             title = pr.get("title", "").lower()
             # Repos opt Dependabot package updates in through the `automerge` label in their .github/dependabot.yml
             labeled = pr["author"] == "app/dependabot" and any(x["name"] == "automerge" for x in pr.get("labels") or [])
+            if labeled and opted_in is None:
+                config = subprocess.run(
+                    [
+                        "gh",
+                        "api",
+                        f"repos/{org}/{repo_name}/contents/.github/dependabot.yml",
+                        "-H",
+                        "Accept: application/vnd.github.raw",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                opted_in = config.returncode == 0 and "- automerge" in config.stdout
+            labeled = labeled and opted_in
             if not labeled and ("bump" not in title or "/.github/workflows" not in title):
                 continue
 
@@ -235,6 +251,8 @@ def auto_merge_actions_prs(org, repos):
                     "--squash",
                     "--admin",
                     "--delete-branch",
+                    "--match-head-commit",  # merge only the commit whose checks passed above
+                    pr["headRefOid"],
                 ],
                 capture_output=True,
                 text=True,

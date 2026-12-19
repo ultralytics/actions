@@ -338,7 +338,7 @@ def test_auto_merge_actions_prs_merges_eligible_update(monkeypatch):
                         '[{"number": 9, "title": "Bump actions/cache in /.github/workflows/ci.yml", '
                         '"url": "https://github.com/ultralytics/repo/pull/9", '
                         '"files": [{"path": ".github/workflows/ci.yml"}], '
-                        '"mergeable": "MERGEABLE", '
+                        '"headRefOid": "abc123", "mergeable": "MERGEABLE", '
                         '"statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}]}]'
                     ),
                     "stderr": "",
@@ -354,11 +354,12 @@ def test_auto_merge_actions_prs_merges_eligible_update(monkeypatch):
 
     assert "- ✅ Merged ultralytics/repo#9" in report
     assert "**Summary:** Found 1 | Merged 1 | Skipped 0" in report
-    assert any(command[:3] == ["gh", "pr", "merge"] for command in commands)
+    merge = next(command for command in commands if command[:3] == ["gh", "pr", "merge"])
+    assert merge[-2:] == ["--match-head-commit", "abc123"]
 
 
 def test_auto_merge_actions_prs_merges_labeled_dependabot_update(monkeypatch):
-    """Dependabot PRs labeled automerge are merged when checks pass, whatever files they change."""
+    """Dependabot PRs labeled automerge merge when checks pass and the repo's dependabot.yml opts in."""
     commands = []
 
     def fake_run(cmd, capture_output=True, text=True, check=False):
@@ -376,7 +377,7 @@ def test_auto_merge_actions_prs_merges_labeled_dependabot_update(monkeypatch):
                         '"url": "https://github.com/ultralytics/repo/pull/9", '
                         '"files": [{"path": "android/build.gradle"}], '
                         '"labels": [{"name": "dependencies"}, {"name": "automerge"}], '
-                        '"mergeable": "MERGEABLE", '
+                        '"headRefOid": "abc123", "mergeable": "MERGEABLE", '
                         '"statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}]}, '
                         '{"number": 10, "title": "Bump the pub group with 2 updates", '
                         '"url": "https://github.com/ultralytics/repo/pull/10", '
@@ -388,14 +389,21 @@ def test_auto_merge_actions_prs_merges_labeled_dependabot_update(monkeypatch):
                     "stderr": "",
                 },
             )
+        if cmd[:2] == ["gh", "api"]:  # the repo's .github/dependabot.yml
+            return type("Result", (), {"returncode": 0, "stdout": config, "stderr": ""})
         if cmd[:3] == ["gh", "pr", "merge"]:
             return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})
         raise AssertionError(cmd)
 
     monkeypatch.setattr(github_report.subprocess, "run", fake_run)
 
+    config = "    labels:\n      - dependencies\n"  # repo did not opt in: the label alone is not enough
     report = github_report.auto_merge_actions_prs("ultralytics", {"repo": "https://github.com/ultralytics/repo"})
+    assert "Merged" not in report.replace("Merged 0", "")
+    assert not any(command[:3] == ["gh", "pr", "merge"] for command in commands)
 
+    config = "    labels:\n      - dependencies\n      - automerge\n"
+    report = github_report.auto_merge_actions_prs("ultralytics", {"repo": "https://github.com/ultralytics/repo"})
     assert "- ✅ Merged ultralytics/repo#9" in report
     assert "#10" not in report
     assert "**Summary:** Found 1 | Merged 1 | Skipped 0" in report
@@ -550,6 +558,7 @@ def test_auto_merge_actions_prs_conflicts_failures_and_repo_limit(monkeypatch):
             "number": number,
             "title": title,
             "files": [{"path": "action.yml"}],
+            "headRefOid": f"sha{number}",
             "mergeable": mergeable,
             "statusCheckRollup": rollup,
         }
