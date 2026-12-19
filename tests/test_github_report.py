@@ -359,10 +359,10 @@ def test_auto_merge_actions_prs_merges_eligible_update(monkeypatch):
 
 
 def test_auto_merge_actions_prs_merges_labeled_dependabot_update(monkeypatch):
-    """Dependabot PRs labeled automerge merge when checks pass and the repo's dependabot.yml opts in."""
+    """Dependabot PRs merge when checks pass and Dependabot itself applied the automerge label and wrote every commit."""
     commands = []
 
-    def fake_run(cmd, capture_output=True, text=True, check=False):
+    def fake_run(cmd, **kwargs):
         commands.append(cmd)
         if cmd[:4] == ["gh", "pr", "list", "--repo"]:
             if "app/dependabot" not in cmd:
@@ -389,25 +389,27 @@ def test_auto_merge_actions_prs_merges_labeled_dependabot_update(monkeypatch):
                     "stderr": "",
                 },
             )
-        if cmd[:2] == ["gh", "api"]:  # the repo's .github/dependabot.yml
-            return type("Result", (), {"returncode": 0, "stdout": config, "stderr": ""})
+        if cmd[:2] == ["gh", "api"]:
+            stdout = json.dumps(events if "/events" in cmd[2] else commits)
+            return type("Result", (), {"returncode": 0, "stdout": stdout, "stderr": ""})
         if cmd[:3] == ["gh", "pr", "merge"]:
             return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})
         raise AssertionError(cmd)
 
     monkeypatch.setattr(github_report.subprocess, "run", fake_run)
 
-    config = "    labels:\n      - dependencies\n"  # repo did not opt in: the label alone is not enough
-    report = github_report.auto_merge_actions_prs("ultralytics", {"repo": "https://github.com/ultralytics/repo"})
-    assert "Merged" not in report.replace("Merged 0", "")
-    assert not any(command[:3] == ["gh", "pr", "merge"] for command in commands)
-
-    config = "    labels:\n      - dependencies\n      - automerge\n"
-    report = github_report.auto_merge_actions_prs("ultralytics", {"repo": "https://github.com/ultralytics/repo"})
+    bot = {"login": "dependabot[bot]"}
+    commits = [{"author": bot, "commit": {"verification": {"verified": True}}}]
+    for actor in ("triager", "dependabot[bot]"):  # a label a person added does not opt a PR in
+        events = [{"event": "labeled", "label": {"name": "automerge"}, "actor": {"login": actor}}]
+        report = github_report.auto_merge_actions_prs("ultralytics", {"repo": "https://github.com/ultralytics/repo"})
+        assert any(command[:3] == ["gh", "pr", "merge"] for command in commands) == (actor == "dependabot[bot]")
     assert "- ✅ Merged ultralytics/repo#9" in report
     assert "#10" not in report
     assert "**Summary:** Found 1 | Merged 1 | Skipped 0" in report
     assert [command[3] for command in commands if command[:3] == ["gh", "pr", "merge"]] == ["9"]
+    commits.append({"author": {"login": "maintainer"}, "commit": {"verification": {"verified": True}}})
+    assert not github_report.dependabot_opted_in("ultralytics", "repo", 9)  # nor does a commit someone else pushed
 
 
 def test_auto_merge_actions_prs_skips_without_passing_checks(monkeypatch):

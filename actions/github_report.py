@@ -134,6 +134,25 @@ def format_pr_report(prs, repos, visibility, org="ultralytics"):
     return "\n".join(lines) + "\n"
 
 
+def dependabot_opted_in(org, repo, number):
+    """Return whether Dependabot itself labeled a PR automerge and wrote every commit, so no person can opt it in."""
+    events = gh_json(["api", f"repos/{org}/{repo}/issues/{number}/events?per_page=100"], check=False)
+    commits = gh_json(["api", f"repos/{org}/{repo}/pulls/{number}/commits?per_page=100"], check=False)
+    return (
+        any(
+            e.get("event") == "labeled"
+            and e["label"]["name"] == "automerge"
+            and e["actor"]["login"] == "dependabot[bot]"
+            for e in events
+        )
+        and bool(commits)
+        and all(
+            (c.get("author") or {}).get("login") == "dependabot[bot]" and c["commit"]["verification"]["verified"]
+            for c in commits
+        )
+    )
+
+
 def auto_merge_actions_prs(org, repos):
     """Auto-merge eligible GitHub Actions update pull requests and Dependabot pull requests labeled `automerge`."""
     print("\n🤖 Checking for GitHub Actions update PRs to auto-merge...")
@@ -155,8 +174,10 @@ def auto_merge_actions_prs(org, repos):
                     author,
                     "--state",
                     "open",
+                    "--limit",
+                    "100",
                     "--json",
-                    "number,title,url,files,labels,headRefOid,mergeable,statusCheckRollup",
+                    "number,title,url,files,labels,headRefOid,isDraft,reviewDecision,mergeable,statusCheckRollup",
                 ],
                 capture_output=True,
                 text=True,
@@ -166,26 +187,16 @@ def auto_merge_actions_prs(org, repos):
                 prs.extend({**pr, "author": author} for pr in json.loads(result.stdout or "[]"))
 
         merged = 0
-        opted_in = None  # read once per repo: anyone with triage access can label a PR, only writers change the config
         for pr in prs:
             title = pr.get("title", "").lower()
+            if pr.get("isDraft") or pr.get("reviewDecision") == "CHANGES_REQUESTED":
+                continue
             # Repos opt Dependabot package updates in through the `automerge` label in their .github/dependabot.yml
-            labeled = pr["author"] == "app/dependabot" and any(x["name"] == "automerge" for x in pr.get("labels") or [])
-            if labeled and opted_in is None:
-                config = subprocess.run(
-                    [
-                        "gh",
-                        "api",
-                        f"repos/{org}/{repo_name}/contents/.github/dependabot.yml",
-                        "-H",
-                        "Accept: application/vnd.github.raw",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                opted_in = config.returncode == 0 and "- automerge" in config.stdout
-            labeled = labeled and opted_in
+            labeled = (
+                pr["author"] == "app/dependabot"
+                and any(x["name"] == "automerge" for x in pr.get("labels") or [])
+                and dependabot_opted_in(org, repo_name, pr["number"])
+            )
             if not labeled and ("bump" not in title or "/.github/workflows" not in title):
                 continue
 
