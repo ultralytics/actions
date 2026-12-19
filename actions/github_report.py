@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 from actions import failed_scheduled_actions
 
@@ -134,24 +135,19 @@ def format_pr_report(prs, repos, visibility, org="ultralytics"):
     return "\n".join(lines) + "\n"
 
 
-def dependabot_pr_state(org, repo, number, head):
-    """Return (owned, opted_in) for a Dependabot PR: whether Dependabot wrote every commit up to head on an unchanged
-    base, and whether Dependabot itself last labeled it automerge, so no person can opt a PR in or change
-    what merges.
+def dependabot_pr_state(org, repo, number, branch, head):
+    """Return (owned, opted_in) for a Dependabot PR: whether Dependabot made the last push to its branch, at head, on an
+    unchanged base, and whether Dependabot itself last labeled it automerge, so no person can opt a PR in or change what
+    merges. Dependabot never keeps others' commits: it recreates an edited PR from scratch.
     """
     events = gh_json(["api", f"repos/{org}/{repo}/issues/{number}/events?per_page=100"], check=False)
-    commits = gh_json(["api", f"repos/{org}/{repo}/pulls/{number}/commits?per_page=100"], check=False)
+    pushes = gh_json(["api", f"repos/{org}/{repo}/activity?ref=refs/heads/{quote(branch)}&per_page=1"], check=False)
     owned = (
-        0 < len(events) < 100  # the full history fits on the page read
+        len(events) < 100  # the full history fits on the page read
         and not any(e.get("event") == "base_ref_changed" for e in events)
-        and bool(commits)
-        and commits[-1]["sha"] == head  # the commits checked are the ones being merged, none cut off
-        and all(
-            (c.get("author") or {}).get("login") == "dependabot[bot]"
-            and (c.get("committer") or {}).get("login") == "web-flow"  # GitHub signed it, so the author is not forged
-            and c["commit"]["verification"]["verified"]
-            for c in commits
-        )
+        and bool(pushes)
+        and pushes[0]["after"] == head
+        and (pushes[0].get("actor") or {}).get("login") == "dependabot[bot]"
     )
     labels = [
         e for e in events if e.get("event") in {"labeled", "unlabeled"} and e["label"]["name"].lower() == "automerge"
@@ -165,14 +161,15 @@ def dependabot_pr_state(org, repo, number, head):
 
 
 def ci_passed(org, repo, head):
-    """Return whether the repository's `CI` workflow ran on head and every run of it completed successfully."""
+    """Return whether every run of the repository's `CI` workflow on head has finished and the newest one passed."""
     runs = gh_json(["api", f"repos/{org}/{repo}/actions/runs?head_sha={head}&per_page=100"], check=False) or {}
     workflow_runs = runs.get("workflow_runs", [])
     ci = [r for r in workflow_runs if r["name"] == "CI"]
     return (
         runs.get("total_count") == len(workflow_runs)  # every run on head fits on the page read
         and bool(ci)
-        and all(r["status"] == "completed" and r["conclusion"] == "success" for r in ci)
+        and all(r["status"] == "completed" for r in ci)
+        and ci[0]["conclusion"] == "success"  # the newest run; earlier ones may have been cancelled or retried
     )
 
 
@@ -200,7 +197,7 @@ def auto_merge_actions_prs(org, repos):
                     "--limit",
                     "100",
                     "--json",
-                    "number,title,url,files,labels,headRefOid,isDraft,reviewDecision,mergeable,statusCheckRollup",
+                    "number,title,url,files,labels,headRefName,headRefOid,isDraft,reviewDecision,mergeable,statusCheckRollup",
                 ],
                 capture_output=True,
                 text=True,
@@ -221,7 +218,9 @@ def auto_merge_actions_prs(org, repos):
             if not (labeled or actions_update):
                 continue
             owned, opted_in = (
-                dependabot_pr_state(org, repo_name, pr["number"], pr["headRefOid"]) if dependabot else (True, False)
+                dependabot_pr_state(org, repo_name, pr["number"], pr["headRefName"], pr["headRefOid"])
+                if dependabot
+                else (True, False)
             )
             labeled = labeled and opted_in
             if not (labeled or actions_update):
