@@ -135,17 +135,16 @@ def format_pr_report(prs, repos, visibility, org="ultralytics"):
 
 
 def dependabot_opted_in(org, repo, number):
-    """Return whether Dependabot itself labeled a PR automerge and wrote every commit, so no person can opt it in."""
+    """Return whether Dependabot itself last labeled a PR automerge and wrote every commit, so no person can opt it in."""
     events = gh_json(["api", f"repos/{org}/{repo}/issues/{number}/events?per_page=100"], check=False)
     commits = gh_json(["api", f"repos/{org}/{repo}/pulls/{number}/commits?per_page=100"], check=False)
+    if not (isinstance(events, list) and isinstance(commits, list) and len(events) < 100 and 0 < len(commits) < 100):
+        return False  # an API error, or more history than one page shows
+    labels = [e for e in events if e.get("event") in {"labeled", "unlabeled"} and e["label"]["name"] == "automerge"]
     return (
-        any(
-            e.get("event") == "labeled"
-            and e["label"]["name"] == "automerge"
-            and e["actor"]["login"] == "dependabot[bot]"
-            for e in events
-        )
-        and bool(commits)
+        bool(labels)
+        and labels[-1]["event"] == "labeled"
+        and labels[-1]["actor"]["login"] == "dependabot[bot]"
         and all(
             (c.get("author") or {}).get("login") == "dependabot[bot]" and c["commit"]["verification"]["verified"]
             for c in commits
@@ -228,6 +227,12 @@ def auto_merge_actions_prs(org, repos):
             else:
                 print("    ❌ Skipped (no status checks found)")
                 lines.append(f"- ❌ {pr_ref}: no status checks found")
+                total_skipped += 1
+                continue
+
+            if labeled and not any(check.get("workflowName") == "CI" for check in checks):
+                print("    ❌ Skipped (no checks from the repository's CI workflow)")
+                lines.append(f"- ❌ {pr_ref}: no checks from the repository's CI workflow")
                 total_skipped += 1
                 continue
 

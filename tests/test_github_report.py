@@ -378,7 +378,7 @@ def test_auto_merge_actions_prs_merges_labeled_dependabot_update(monkeypatch):
                         '"files": [{"path": "android/build.gradle"}], '
                         '"labels": [{"name": "dependencies"}, {"name": "automerge"}], '
                         '"headRefOid": "abc123", "mergeable": "MERGEABLE", '
-                        '"statusCheckRollup": [{"name": "CI", "conclusion": "SUCCESS"}]}, '
+                        '"statusCheckRollup": [{"name": "tests", "workflowName": "CI", "conclusion": "SUCCESS"}]}, '
                         '{"number": 10, "title": "Bump the pub group with 2 updates", '
                         '"url": "https://github.com/ultralytics/repo/pull/10", '
                         '"files": [{"path": "pubspec.yaml"}], '
@@ -408,8 +408,14 @@ def test_auto_merge_actions_prs_merges_labeled_dependabot_update(monkeypatch):
     assert "#10" not in report
     assert "**Summary:** Found 1 | Merged 1 | Skipped 0" in report
     assert [command[3] for command in commands if command[:3] == ["gh", "pr", "merge"]] == ["9"]
+    removed = {"event": "unlabeled", "label": {"name": "automerge"}, "actor": {"login": "maintainer"}}
+    events += [removed, {**events[0], "actor": {"login": "triager"}}]
+    assert not github_report.dependabot_opted_in("ultralytics", "repo", 9)  # nor does re-adding a removed label
+    events = events[:1]
     commits.append({"author": {"login": "maintainer"}, "commit": {"verification": {"verified": True}}})
     assert not github_report.dependabot_opted_in("ultralytics", "repo", 9)  # nor does a commit someone else pushed
+    commits = {"message": "API rate limit exceeded"}
+    assert not github_report.dependabot_opted_in("ultralytics", "repo", 9)  # an API error opts nothing in
 
 
 def test_auto_merge_actions_prs_skips_without_passing_checks(monkeypatch):
