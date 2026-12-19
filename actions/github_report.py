@@ -207,6 +207,7 @@ def auto_merge_actions_prs(org, repos):
             paths = [file["path"] for file in (pr.get("files") or [])]
             if not labeled and (
                 not paths
+                or len(paths) >= 100  # gh lists at most 100 files, so more may hide other changes
                 or any(
                     not (path.startswith(".github/workflows/") or path.endswith(("action.yml", "action.yaml")))
                     for path in paths
@@ -230,6 +231,12 @@ def auto_merge_actions_prs(org, repos):
             else:
                 print("    ❌ Skipped (no status checks found)")
                 lines.append(f"- ❌ {pr_ref}: no status checks found")
+                total_skipped += 1
+                continue
+
+            if len(checks) >= 100:  # gh reads at most 100 checks, so a failing one may be unread
+                print("    ❌ Skipped (too many status checks to read)")
+                lines.append(f"- ❌ {pr_ref}: too many status checks to read")
                 total_skipped += 1
                 continue
 
