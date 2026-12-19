@@ -297,3 +297,18 @@ def test_file_links_resolve_against_the_run_commit():
         event.get.side_effect = unverifiable if isinstance(unverifiable, Exception) else None
         tree.json.return_value = unverifiable
         assert failure_alert.resolve_file_links(event, repo, sha, f"https://github.com/{repo}", analysis) == analysis
+
+
+def test_get_log_tail_marks_multi_minute_stalls():
+    """Multi-minute gaps between timestamped lines are preserved as compact stall markers before timestamps strip."""
+    raw = (
+        "2026-12-19T00:51:40.0000000Z Downloading yolov5n-cls.pt...\n"
+        "2026-13-99T00:00:00.0000000Z ignored bad date\n"
+        "2026-12-19T01:21:58.0000000Z ##[error]The operation was canceled.\n"
+        "2026-12-19T01:21:59.0000000Z Post job cleanup.\n"
+    )
+    event = MagicMock(**{"get.return_value": MagicMock(status_code=200, content=raw.encode())})
+    tail = failure_alert.get_log_tail(event, "org/repo", 1, 20000)
+    assert tail == (
+        "Downloading yolov5n-cls.pt...\nignored bad date\n[stalled 30m18s]\n##[error]The operation was canceled.\n"
+    )
