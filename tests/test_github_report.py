@@ -426,8 +426,11 @@ def test_auto_merge_actions_prs_merges_labeled_dependabot_update(monkeypatch):
     assert not state("def456")[0]  # a head pushed after the check
     pushes = [{"activity_type": "force_push", "after": "abc123", "actor": {"login": "maintainer"}}]
     assert not state()[0]  # a head someone other than Dependabot pushed, whoever authored its commits
-    pushes = []  # what gh_json returns when the API call fails
+    pushes = None  # what gh_json returns when the API call fails
     assert not state()[0]
+    pushes = [{"activity_type": "branch_creation", "after": "abc123", "actor": {"login": "dependabot[bot]"}}]
+    events = None  # a failed events call must not read as a history with no base change
+    assert state() == (False, False)
     runs = [{"name": "CI", "status": "in_progress", "conclusion": None}]  # jobs still to come may not have checks yet
     assert not github_report.ci_passed("ultralytics", "repo", "abc123")
     runs = [{"name": "CI", "status": "completed", "conclusion": c} for c in ("success", "cancelled")]  # newest first

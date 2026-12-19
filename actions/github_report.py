@@ -54,9 +54,9 @@ def get_unpassed_status_checks(rollup):
 
 
 def gh_json(args, check=True):
-    """Run a GitHub CLI command and return parsed JSON output."""
+    """Run a GitHub CLI command and return parsed JSON output, or None when a check=False call fails."""
     result = subprocess.run(["gh", *args], stdout=subprocess.PIPE, text=True, check=check)  # stderr explains failures
-    return json.loads(result.stdout or "[]") if result.returncode == 0 else []
+    return json.loads(result.stdout or "[]") if result.returncode == 0 else None
 
 
 def collect_repos(org, visibility="public", repo_visibility="public"):
@@ -143,14 +143,17 @@ def dependabot_pr_state(org, repo, number, branch, head):
     events = gh_json(["api", f"repos/{org}/{repo}/issues/{number}/events?per_page=100"], check=False)
     pushes = gh_json(["api", f"repos/{org}/{repo}/activity?ref=refs/heads/{quote(branch)}&per_page=1"], check=False)
     owned = (
-        len(events) < 100  # the full history fits on the page read
+        events is not None
+        and len(events) < 100  # the full history fits on the page read
         and not any(e.get("event") == "base_ref_changed" for e in events)
         and bool(pushes)
         and pushes[0]["after"] == head
         and (pushes[0].get("actor") or {}).get("login") == "dependabot[bot]"
     )
     labels = [
-        e for e in events if e.get("event") in {"labeled", "unlabeled"} and e["label"]["name"].lower() == "automerge"
+        e
+        for e in events or []
+        if e.get("event") in {"labeled", "unlabeled"} and e["label"]["name"].lower() == "automerge"
     ]
     opted_in = (
         bool(labels)
