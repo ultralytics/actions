@@ -1033,7 +1033,8 @@ def main(*args, **kwargs):
         and event.event_data.get("action") == "review_requested"
     ):
         reviewer = os.getenv("GITHUB_USERNAME") or os.getenv("INPUTS_GITHUB_USERNAME") or event.get_username()
-        if not reviewer or (event.event_data.get("requested_reviewer") or {}).get("login") != reviewer:
+        requested = (event.event_data.get("requested_reviewer") or {}).get("login")
+        if not reviewer or not requested or requested.casefold() != reviewer.casefold():
             return
         print(f"Review requested from {reviewer}")
 

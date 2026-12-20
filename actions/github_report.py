@@ -172,10 +172,7 @@ def ci_passed(org, repo, head, require_ci=True):
     for run in workflow_runs:  # GitHub returns newest first
         wf = run.get("workflow_id") or run["name"]
         newest_by_trigger.setdefault((wf, run.get("event")), run)
-    if any(
-        r.get("conclusion") in {"failure", "startup_failure", "timed_out", "action_required"}
-        for r in newest_by_trigger.values()
-    ):
+    if any(r.get("conclusion") in failed_scheduled_actions.FAILED_CONCLUSIONS for r in newest_by_trigger.values()):
         return False
     ci_run = next((r for r in workflow_runs if r["name"] == "CI"), None)
     return not require_ci or (ci_run is not None and ci_run.get("conclusion") == "success")

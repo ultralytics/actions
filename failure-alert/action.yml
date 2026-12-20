@@ -55,6 +55,6 @@ runs:
         if ! { uv build --wheel "$ACTION_PATH" --out-dir "$package_dir" &&
           uv run --isolated --no-project --with "$package_dir"/*.whl python -I -m actions.failure_alert; }; then
           echo "::warning::Failure alert with analysis failed; posting the alert without it"
-          jq -n --arg text "$ALERT_TEXT" '{text: $text}' | curl --retry 3 --retry-all-errors --connect-timeout 10 --max-time 30 -fsS -o /dev/null -X POST -H "Content-Type: application/json" --data @- "$SLACK_WEBHOOK"
+          jq -n --arg text "$ALERT_TEXT" '{text: $text}' | curl --connect-timeout 10 --max-time 30 -fsS -o /dev/null -X POST -H "Content-Type: application/json" --data @- "$SLACK_WEBHOOK"
         fi
       shell: bash
