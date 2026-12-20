@@ -181,6 +181,7 @@ def test_generate_pr_review_uses_synchronous_response(
         "list_files",
         "read_diff",
         "read_file",
+        "read_pr_conversation",
         "search_repo",
     }
     assert kwargs["max_turns"] == review_pr.MAX_AGENT_TURNS

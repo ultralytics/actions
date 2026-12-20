@@ -512,17 +512,7 @@ def build_review_agent_tools(
             {"path_glob": _p(["string", "null"], "Optional glob, or null.")},
         ),
     ]
-    has_history = bool(
-        review_history.get("reviews")
-        or review_history.get("others")
-        or review_history.get("replies")
-        or review_history.get("total_reviews")
-    )
-    active = [
-        (fn, desc, props)
-        for fn, desc, props in specs
-        if (local_checkout or fn is not search_repo) and (has_history or fn is not read_pr_conversation)
-    ]
+    active = [(fn, desc, props) for fn, desc, props in specs if local_checkout or fn is not search_repo]
     tools = [{"type": "web_search"}, *(_tool(fn.__name__, desc, **props) for fn, desc, props in active)]
     handlers = {fn.__name__: fn for fn, _, _ in active}
     return tools, handlers

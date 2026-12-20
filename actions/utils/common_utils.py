@@ -1003,7 +1003,7 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
     for line in lines:
         line_starts.append(pos)
         pos += len(line) + 1
-    chars, i, n, block_limit = list(joined), 0, len(joined), -1
+    chars, i, n, block_limit, bracket_depth = list(joined), 0, len(joined), -1, 0
     open_containers: list[tuple[str, int, int]] = []  # (tag, start_pos, unclosed_fallback_end)
     open_counts: dict[str, int] = {}
     container_spans: list[tuple[int, int]] = []
@@ -1017,6 +1017,13 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
     def _in_raw_html(pos: int) -> bool:
         return bool(raw_html_lines) and (bisect.bisect_right(line_starts, pos) - 1) in raw_html_lines
 
+    def _ensure_block(pos: int) -> int:
+        nonlocal block_limit, bracket_depth
+        if pos >= block_limit:
+            block_limit = _inline_block_end(joined, pos, line_starts, table_lines, raw_html_lines, para_cont_lines)
+            bracket_depth = 0
+        return block_limit
+
     while i < n:
         if chars[i] == "\\" and i + 1 < n and chars[i + 1] in ASCII_PUNCT:
             i += 2  # CommonMark backslash escape never starts a code span or HTML comment
@@ -1029,26 +1036,26 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                 nl = joined.find("\n", i)
                 span_limit = nl if nl != -1 else n
             else:
-                if i >= block_limit:
-                    block_limit = _inline_block_end(
-                        joined, i, line_starts, table_lines, raw_html_lines, para_cont_lines
-                    )
-                span_limit = block_limit
+                span_limit = _ensure_block(i)
             nxt, matched_end = close_code_span(joined, i, span_limit)
             if matched_end and (inline_code or "\n" in joined[i:matched_end]):
                 _blank(i, matched_end)
             i = nxt
             continue
+        if chars[i] == "[" and not _in_raw_html(i):
+            _ensure_block(i)
+            bracket_depth += 1
+            i += 1
+            continue
         if (
             chars[i] in "hHwW"
-            and (i == 0 or chars[i - 1] in " \t\r\n(*_~[")
+            and (i == 0 or chars[i - 1] in " \t\r\n(*_~")
             and not _in_raw_html(i)
             and open_counts.get("pre", 0) == 0
             and not (open_counts.get("code", 0) > 0 and i < code_suppress_until)
         ):
-            if i >= block_limit:
-                block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines, para_cont_lines)
-            if m := GFM_AUTOLINK.match(joined, i, block_limit):
+            limit = _ensure_block(i)
+            if bracket_depth == 0 and (m := GFM_AUTOLINK.match(joined, i, limit)):
                 end = m.end()
                 opens = closes = -1
                 while end > i and joined[end - 1] in "?!.,:*_~')":
@@ -1062,10 +1069,9 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                 i = end
                 continue
         if joined.startswith("<!--", i):
-            if i >= block_limit:
-                block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines, para_cont_lines)
+            limit = _ensure_block(i)
             in_raw = _in_raw_html(i)
-            if (end := _html_comment_end(joined, i, n if in_raw else block_limit)) != -1:
+            if (end := _html_comment_end(joined, i, n if in_raw else limit)) != -1:
                 _blank(i, end)
                 i = end
             elif in_raw:
@@ -1088,9 +1094,8 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                         code_suppress_until = 0
                     i = cm.end()
                     continue
-            if i >= block_limit:
-                block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines, para_cont_lines)
-            tag_end, open_tag = _html_tag_end(joined, i, block_limit)
+            limit = _ensure_block(i)
+            tag_end, open_tag = _html_tag_end(joined, i, limit)
             if tag_end:
                 if open_tag in HTML_RAW_TAGS:
                     m = HTML_MASKED_CLOSE[open_tag].search(joined, tag_end, n)
@@ -1099,26 +1104,24 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                     i = end
                     continue
                 if open_tag in HTML_MASKED_CLOSE:
-                    fallback = n if open_tag in HTML_BLOCK_MASK_TAGS else block_limit
+                    fallback = n if open_tag in HTML_BLOCK_MASK_TAGS else limit
                     open_containers.append((open_tag, i, fallback))
                     open_counts[open_tag] = open_counts.get(open_tag, 0) + 1
                     if open_tag == "code":
                         code_suppress_until = max(code_suppress_until, fallback)
                     i = tag_end
                     continue
-                if inline_code:  # preserve HTML tags when inline_code=False so markup like <del> never creates a match
-                    _blank(i, tag_end)
+                _blank(i, tag_end)
                 i = tag_end
                 continue
         if chars[i] == "]":
             if _in_raw_html(i):
                 i += 1
                 continue
-            if i >= block_limit:
-                block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines, para_cont_lines)
-            if end := _inline_link_dest_end(joined, i, block_limit):
-                if inline_code:
-                    _blank(i + 1, end)
+            limit = _ensure_block(i)
+            bracket_depth = max(0, bracket_depth - 1)
+            if end := _inline_link_dest_end(joined, i, limit):
+                _blank(i + 1, end)
                 i = end
                 continue
         i += 1
