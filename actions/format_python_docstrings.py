@@ -11,13 +11,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 from actions.utils import COMMON_EXCLUDED_DIRS
-from actions.utils.common_utils import (
-    ATX_HEADING,
-    SETEXT_UNDERLINE,
-    THEMATIC_BREAK,
-    close_code_span,
-    markdown_block_lines,
-)
+from actions.utils.common_utils import iter_markdown_fences
 
 URLS = {"https", "http", "ftp"}
 SECTIONS = (
@@ -48,8 +42,6 @@ LIST_RX = re.compile(
 )
 TABLE_RX = re.compile(r"^\s*\|.*\|\s*$")
 TABLE_RULE_RX = re.compile(r"^\s*[:\-\|\s]{3,}$")
-RST_SIMPLE_TABLE_RX = re.compile(r"^\s*={2,}(?:[ \t]+={2,})+\s*$")
-RST_GRID_TABLE_RX = re.compile(r"^\s*\+(?:[-=]+\+)+\s*$")
 TREE_CHARS = ("└", "├", "│", "─")
 
 # Antipatterns for non-Google docstring styles
@@ -105,36 +97,10 @@ def wrap_words(words: list[str], width: int, indent: int, min_words_per_line: in
     return [pad + " ".join(line) for line in lines]
 
 
-def _split_words(text: str) -> list[str]:
-    """Split text on whitespace outside CommonMark inline code spans, preserving literal whitespace inside them."""
-    if "`" not in text:
-        return text.split()
-    words, n, i, start = [], len(text), 0, -1
-    while i < n:
-        if text[i].isspace():
-            if start != -1:
-                words.append(text[start:i])
-                start = -1
-            i += 1
-            continue
-        if start == -1:
-            start = i
-        if text[i] == "\\" and i + 1 < n and text[i + 1] in ("\\", "`"):
-            i += 2  # keep escaped backslashes/backticks from falsely toggling inline code spans
-            continue
-        if text[i] == "`":
-            i, _ = close_code_span(text, i, n)
-            continue
-        i += 1
-    if start != -1:
-        words.append(text[start:])
-    return words
-
-
 def wrap_hanging(head: str, desc: str, width: int, cont_indent: int) -> list[str]:
     """Wrap 'head + desc' with hanging indent; ensure first continuation has ≥2 words."""
     room = width - len(head)
-    words = _split_words(desc)
+    words = desc.split()
     if not words:
         return [head.rstrip()]
     take, used = [], 0
@@ -161,55 +127,14 @@ def is_list_item(s: str) -> bool:
     return bool(LIST_RX.match(s.lstrip()))
 
 
-def _markdown_blocks(lines: list[str], indent: int = 0) -> tuple[set[int], set[int], set[int]]:
-    """Return `(fenced, tables, html)` 0-based line indices after stripping leading `indent`."""
-    pad = " " * indent
-    base = (
-        indent
-        if indent and any(s.startswith(pad) for s in lines)
-        else min((len(s) - len(s.lstrip(" ")) for s in lines if s.strip()), default=0)
-    )
-    pad = " " * base
-    dedented = [s[base:] if base and s.startswith(pad) else s for s in lines]
-    fenced, tables, html = markdown_block_lines(dedented, max_indent=None)
-    rst_start: int | None = None
-    rst_borders = 0
-    for k, line in enumerate(dedented):
-        if k in fenced:
-            rst_start, rst_borders = None, 0
-            continue
-        if RST_SIMPLE_TABLE_RX.match(line):
-            if rst_start is None:
-                rst_start, rst_borders = k, 1
-            else:
-                tables.update(range(rst_start, k + 1))
-                rst_borders += 1
-                if rst_borders >= 3 or k + 1 >= len(dedented) or not dedented[k + 1].strip():
-                    rst_start, rst_borders = None, 0
-                else:
-                    rst_start = k
-        elif rst_start is not None and not line.strip():
-            rst_start, rst_borders = None, 0
-    return fenced, tables, html
-
-
-def _is_markdown_block(s: str) -> bool:
-    """Return True if `s` starts a Markdown/reST block (heading, quote, rule, def, target/directive, line block, admonition)."""
-    st = s.strip()
-    return bool(
-        st.startswith((">", "!!! ", "??? ", "???+ ", '=== "', ": ", ":\t", ".. ", "| ", "__ "))
-        or st in {"..", "|"}
-        or ATX_HEADING.match(st)
-        or THEMATIC_BREAK.match(st)
-        or SETEXT_UNDERLINE.match(st)
-    )
+def _fenced_lines(lines: list[str]) -> set[int]:
+    """Return 0-based line indices belonging to Markdown fenced code blocks in `lines`."""
+    return {k for start, end, *_ in iter_markdown_fences(lines, max_indent=None) for k in range(start, end + 1)}
 
 
 def is_table_like(s: str) -> bool:
-    """Return True if s resembles a Markdown or reST table row or border line."""
-    return bool(
-        TABLE_RX.match(s) or TABLE_RULE_RX.match(s) or RST_GRID_TABLE_RX.match(s) or RST_SIMPLE_TABLE_RX.match(s)
-    )
+    """Return True if s resembles a simple Markdown table or rule line."""
+    return bool(TABLE_RX.match(s)) or bool(TABLE_RULE_RX.match(s))
 
 
 def is_tree_like(s: str) -> bool:
@@ -217,21 +142,15 @@ def is_tree_like(s: str) -> bool:
     return any(ch in s for ch in TREE_CHARS)
 
 
-def is_indented_block_line(s: str, indent: int = 4) -> bool:
-    """Return True if s looks like a preformatted block indented deeper than the enclosing paragraph."""
-    return (len(s) - len(s.lstrip(" ")) >= indent + 4) or s.startswith("\t")
+def is_indented_block_line(s: str) -> bool:
+    """Return True if s looks like a deeply-indented preformatted block."""
+    return bool(s.startswith("        ")) or s.startswith("\t")
 
 
 def is_doctest_prompt(s: str) -> bool:
     """Return True if s starts a Python doctest prompt."""
     st = s.strip()
     return st == ">>>" or st.startswith(">>> ")
-
-
-def _has_hard_break(s: str) -> bool:
-    """Return True if s ends with an unescaped Markdown backslash hard break."""
-    s = s.rstrip("\r\n")
-    return (len(s) - len(s.rstrip("\\"))) % 2 == 1
 
 
 def header_name(line: str) -> str | None:
@@ -255,35 +174,24 @@ def add_header(lines: list[str], indent: int, title: str) -> None:
 
 
 def emit_paragraphs(
-    src: list[str],
-    width: int,
-    indent: int,
-    list_indent: int | None = None,
-    orphan_min: int = 1,
-    block_indent: int | None = None,
+    src: list[str], width: int, indent: int, list_indent: int | None = None, orphan_min: int = 1
 ) -> list[str]:
-    """Wrap text while preserving lists, fenced code, tables, trees, and deeply-indented blocks."""
+    """Wrap text while preserving lists, fenced code, doctests, tables, trees, and deeply-indented blocks."""
     out: list[str] = []
     buf: list[str] = []
-    buf_indent = indent
     in_doctest = False
-    list_base: int | None = None
-    literal_base: int | None = None
-    pre_indent = indent if block_indent is None else block_indent
-    fenced, tables, html = _markdown_blocks(src, indent=indent)
+    fenced = _fenced_lines(src)
 
     def flush():
         """Flush buffered paragraph with wrapping."""
         nonlocal buf
         if buf:
-            words = _split_words(" ".join(x.strip() for x in buf))
-            out.extend(wrap_words(words, width, buf_indent, min_words_per_line=orphan_min))
+            out.extend(wrap_words(" ".join(buf).split(), width, indent, min_words_per_line=orphan_min))
             buf = []
 
     for idx, raw in enumerate(src):
         s = raw.rstrip("\n")
-        stripped = s.strip()
-        if not stripped:
+        if not s.strip():
             flush()
             in_doctest = False
             out.append("")
@@ -291,91 +199,42 @@ def emit_paragraphs(
         if idx in fenced:
             flush()
             in_doctest = False
-            literal_base = None
             out.append(s.rstrip())
             continue
         if is_doctest_prompt(s):
             flush()
             in_doctest = True
-        if in_doctest or idx in tables or idx in html or is_table_like(s) or is_tree_like(s) or _is_markdown_block(s):
-            if stripped.startswith((": ", ":\t")) and buf:
-                out.extend(x.rstrip() for x in buf)  # keep preceding definition-list term lines intact
-                buf = []
-            else:
-                flush()
-            out.append(s.rstrip())
-            if (
-                stripped.startswith(".. ")
-                or stripped == ".."
-                or ((stripped.startswith("| ") or stripped == "|") and idx not in tables and not is_table_like(s))
-            ):
-                literal_base = len(s) - len(s.lstrip(" "))
-            continue
-        lead = len(s) - len(s.lstrip(" "))
-        if literal_base is not None:
-            if lead > literal_base:
-                flush()
-                out.append(s.rstrip())
-                continue
-            literal_base = None
-        if is_list_item(s) and (list_base is not None or not is_indented_block_line(s, pre_indent)):
-            flush()
-            list_base = lead if list_base is None else min(list_base, lead)
-            out.append((" " * (list_indent + lead - list_base) + stripped) if list_indent is not None else s.rstrip())
-            if stripped.endswith("::"):
-                literal_base = lead
-            continue
-        if list_base is not None and lead > list_base:
-            target = (list_indent + lead - list_base) if list_indent is not None else lead
-            if lead >= list_base + 4:
-                flush()
-                out.append(" " * target + stripped)
-                continue
-        elif is_indented_block_line(s, pre_indent) or (not buf and list_base is None and lead >= pre_indent + 2):
+        if in_doctest or is_table_like(s) or is_tree_like(s) or is_indented_block_line(s):
             flush()
             out.append(s.rstrip())
             continue
-        else:
-            list_base = None
-            target = indent
-        if buf and target != buf_indent:
+        if is_list_item(s):
             flush()
-        buf_indent = target
+            out.append((" " * list_indent + s.lstrip()) if list_indent is not None else s.rstrip())
+            continue
         buf.append(s)
-        if stripped.endswith("::"):
-            literal_base = lead
-        elif _has_hard_break(s):
-            flush()
     flush()
     while out and out[-1] == "":
         out.pop()
     return out
 
 
-def parse_sections(text: str, indent: int = 0) -> dict[str, list[str]]:
+def parse_sections(text: str) -> dict[str, list[str]]:
     """Parse Google-style docstring into sections."""
     parts = {k: [] for k in ("summary", "description", *SECTIONS)}
     cur = "summary"
     lines = text.splitlines()
-    scan_lines = (
-        [" " * indent + lines[0], *lines[1:]]
-        if indent and lines and lines[0] and not lines[0].startswith(" ")
-        else lines
-    )
-    fenced, _, html = _markdown_blocks(scan_lines, indent=indent)
-    protected = fenced | html
-    if 0 in protected and scan_lines is not lines:
-        lines[0] = scan_lines[0]
+    fenced = _fenced_lines(lines)
     for idx, raw in enumerate(lines):
         line = raw.rstrip("\n")
-        in_protected = idx in protected
-        if in_protected and cur == "summary":
+        in_fence = idx in fenced
+        if in_fence and cur == "summary":
             cur = "description"
-        if not in_protected and (h := header_name(line)):
+        if not in_fence and (h := header_name(line)):
             cur = h
             continue
         if not line.strip():
-            if not in_protected and cur == "summary" and parts["summary"]:
+            if not in_fence and cur == "summary" and parts["summary"]:
                 cur = "description"
             if parts[cur]:
                 parts[cur].append("")
@@ -424,20 +283,16 @@ def format_structured_block(lines: list[str], width: int, base: int) -> list[str
             continue
         # Join continuation lines that aren't new paragraphs into desc
         parts = [desc] if desc else []
-        fenced, tables, html = _markdown_blocks(item[1:], indent=cont + 4)
-        protected = fenced | tables | html
+        fenced = _fenced_lines(item[1:])
         tail, i = [], 1
         while i < len(item):
             line = item[i].strip()
             if (
                 not line
-                or _has_hard_break(item[i - 1])
                 or is_list_item(item[i])
-                or (i - 1) in protected
+                or (i - 1) in fenced
                 or is_table_like(item[i])
                 or is_doctest_prompt(item[i])
-                or _is_markdown_block(item[i])
-                or (i + 1 < len(item) and item[i + 1].strip().startswith((": ", ":\t")))
             ):
                 tail = item[i:]
                 break
@@ -448,7 +303,7 @@ def format_structured_block(lines: list[str], width: int, base: int) -> list[str
         desc = " ".join(parts)
         head = " " * cont + (f"{name}: " if (desc or had_colon) else name)
         out.extend(wrap_hanging(head, desc, width, cont + 4))
-        if tail and (body := emit_paragraphs(tail, width, cont + 4, lst, orphan_min=2, block_indent=cont)):
+        if tail and (body := emit_paragraphs(tail, width, cont + 4, lst, orphan_min=2)):
             out.extend(body)
     return out
 
@@ -463,7 +318,7 @@ def detect_opener(original_literal: str) -> tuple[str, str]:
 
 def format_google(text: str, indent: int, width: int, quotes: str, prefix: str, start_newline: bool) -> str:
     """Format multi-line Google-style docstring with start_newline controlling summary placement."""
-    p = parse_sections(text, indent)
+    p = parse_sections(text)
     opener = prefix + quotes
     out: list[str] = []
 
@@ -531,7 +386,7 @@ def format_docstring(
         return f"{prefix}{quotes}{quotes}"
     text = content.strip()
     if "\n" not in text and not is_list_item(text):
-        words = _split_words(text)
+        words = text.split()
         core = words[0].rstrip(".") if words else ""  # ignore terminal dots so only interior ones mark identifiers
         if core.islower() and not any(c in core for c in "_./`("):
             words[0] = words[0][0].upper() + words[0][1:]

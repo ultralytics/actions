@@ -349,44 +349,17 @@ def _html_block_close_end(line: str, closer: re.Pattern | str) -> int:
     return (idx + len(closer)) if (idx := line.find(closer)) != -1 else -1
 
 
-def markdown_block_lines(lines: list[str], max_indent: int | None = None) -> tuple[set[int], set[int], set[int]]:
-    """Return `(fenced, tables, verbatim)` 0-based line-index sets for Markdown blocks (HTML, math, link ref defs)."""
-    fences: list = []
-    table_lines: set[int] = set()
-    verbatim_lines: set[int] = set()
-    state = _BlockState(max_indent=max_indent, fences=fences, doc_mode=True)
-    for k, line in enumerate(lines):
-        state.step(line, k, None, table_lines, verbatim_lines, ref_lines=verbatim_lines)
-    state.flush(len(lines) - 1)
-    fenced = {k for start, end, *_ in fences for k in range(start, end + 1)}
-    math_start: int | None = None
-    for k, line in enumerate(lines):
-        if k in fenced:
-            continue
-        st = line.strip()
-        if math_start is not None:
-            if st.endswith("$$"):
-                verbatim_lines.update(range(math_start, k + 1))
-                math_start = None
-        elif st.startswith("$$"):
-            if len(st) >= 4 and st.endswith("$$"):
-                verbatim_lines.add(k)
-            else:
-                math_start = k
-    return fenced, table_lines, verbatim_lines
-
-
 def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
     """Yield `(start, end, prefix, indent, marker, tag, close)` for each fenced block in `lines`."""
     fences: list = []
-    state = _BlockState(max_indent=max_indent, fences=fences, doc_mode=True)
+    state = _BlockState(max_indent=max_indent, fences=fences, md_in_html=True)
     for k, line in enumerate(lines):
         state.step(line, k)
     state.flush(len(lines) - 1)
     yield from fences
 
 
-def close_code_span(text: str, i: int, limit: int) -> tuple[int, int]:
+def _close_code_span(text: str, i: int, limit: int) -> tuple[int, int]:
     """Given `text[i] == '`'`, return `(next_pos, matched_end)` where `matched_end == 0` if unclosed."""
     j = i
     while j < limit and text[j] == "`":
@@ -421,12 +394,12 @@ def _table_row_cols(s: str) -> int:
     return hi - lo + 1
 
 
-def _table_delim_cols(s: str, *, allow_list_delim: bool = False) -> int:
+def _table_delim_cols(s: str) -> int:
     """Return the GFM table column count if `s` is a valid delimiter row (<=3 spaces indent), else 0."""
     if len(s) - len(s.lstrip(" ")) > 3:
         return 0
     st = s.strip(" \t")
-    if "|" not in st or "-" not in st or (not allow_list_delim and LIST_MARKER.match(s)):
+    if "|" not in st or "-" not in st or LIST_MARKER.match(s):
         return 0
     if st.startswith("|"):
         st = st[1:]
@@ -571,7 +544,7 @@ def _unclosed_html_comment(line: str) -> int:
         if line[i] == "\\" and i + 1 < n and line[i + 1] in ASCII_PUNCT:
             i += 2
         elif line[i] == "`":
-            i, _ = close_code_span(line, i, n)
+            i, _ = _close_code_span(line, i, n)
         elif line.startswith("<!--", i):
             if (end := _html_comment_end(line, i, n)) == -1:
                 return i
@@ -602,10 +575,10 @@ def _breaks_lazy(expanded: str, rel: str, base: int) -> bool:
 class _BlockState:
     """Incremental CommonMark/GFM block container state shared across fence scanning, masking, and nested quotes."""
 
-    def __init__(self, *, max_indent: int | None = 3, fences: list | None = None, doc_mode: bool = False) -> None:
+    def __init__(self, *, max_indent: int | None = 3, fences: list | None = None, md_in_html: bool = False) -> None:
         self.max_indent = max_indent
         self.fences = fences
-        self.doc_mode = doc_mode
+        self.md_in_html = md_in_html
         self.list_cols: list[int] = []
         self.empty_list = False
         self.can_indent = True
@@ -645,7 +618,6 @@ class _BlockState:
         rel: str,
         k: int,
         lines: list[str] | None,
-        ref_lines: set[int] | None,
         *,
         allow_start: bool,
         allow_cont: bool = True,
@@ -665,11 +637,9 @@ class _BlockState:
         if matched is None:
             return False
         idxs, self.in_link_def, self.link_def_wants_title, self.pending_link_label = matched
-        for idx in idxs:
-            if lines is not None:
+        if lines is not None:
+            for idx in idxs:
                 lines[idx] = " " * len(lines[idx])
-            if ref_lines is not None:
-                ref_lines.add(idx)
         self.in_para, self.in_table, self.prev_table_cols = True, False, _table_row_cols(rel)
         return True
 
@@ -683,7 +653,6 @@ class _BlockState:
         para_cont_lines: set[int] | None = None,
         depth: int = 0,
         prefix: str = "",
-        ref_lines: set[int] | None = None,
     ) -> None:
         """Advance block state by one line, masking non-visible lines in `lines` and recording fences in `self.fences`."""
         raw = line.rstrip("\r")
@@ -723,8 +692,6 @@ class _BlockState:
             elif self.html_closer == "<!--":
                 self.in_para = self.in_table = False
                 self.prev_table_cols = 0
-                if lines is None and raw_html_lines is not None:
-                    raw_html_lines.add(k)
                 if (pos := line.find("-->")) == -1:
                     if lines is not None:
                         lines[k] = " " * len(line)
@@ -742,8 +709,6 @@ class _BlockState:
             else:
                 self.in_para = self.in_table = False
                 self.prev_table_cols = 0
-                if lines is None and raw_html_lines is not None:
-                    raw_html_lines.add(k)
                 if (pos := _html_block_close_end(line, self.html_closer)) != -1:
                     if lines is not None:
                         lines[k] = " " * pos + line[pos:]
@@ -782,7 +747,6 @@ class _BlockState:
                     rel,
                     k,
                     lines,
-                    ref_lines,
                     allow_start=self.in_link_def,
                     pending_label=self.pending_link_label,
                     wants_title=self.link_def_wants_title,
@@ -838,15 +802,7 @@ class _BlockState:
                 self.can_indent, self.in_table, self.empty_list = True, False, False
             return
 
-        doc_table_line = self.doc_mode and (
-            (self.in_table and "|" in expanded[base:])
-            or (
-                prev_in_para
-                and prev_table_cols
-                and _table_delim_cols(expanded[base:], allow_list_delim=True) == prev_table_cols
-            )
-        )
-        off = 0 if doc_table_line else _consume_list_markers(expanded, self.list_cols, allow_empty=prev_can_indent)
+        off = _consume_list_markers(expanded, self.list_cols, allow_empty=prev_can_indent)
         if off:
             self._close_quote(k - 1)
             self.in_table = False
@@ -873,7 +829,9 @@ class _BlockState:
             self.can_indent, self.in_table = True, False
             inner = SINGLE_QUOTE.sub("", rel_content, count=1)
             if self.child_quote is None:
-                self.child_quote = _BlockState(max_indent=self.max_indent, fences=self.fences, doc_mode=self.doc_mode)
+                self.child_quote = _BlockState(
+                    max_indent=self.max_indent, fences=self.fences, md_in_html=self.md_in_html
+                )
             if depth < 50:
                 self.child_quote.step(inner, k=k, depth=depth + 1, prefix=f"{prefix}{expanded[:off]}> ")
             else:
@@ -889,7 +847,7 @@ class _BlockState:
             if closer == "":
                 if raw_html_lines is not None:
                     raw_html_lines.add(k)
-                if self.doc_mode:  # doc/docstring mode: honor Python-Markdown md_in_html containers
+                if self.md_in_html:  # doc fence scanner: honor Python-Markdown md_in_html containers
                     tag_start = len(rel_content) - len(rel_content.lstrip(" "))
                     tag_end, open_tag = _html_tag_end(rel_content, tag_start, len(rel_content))
                     md_open = bool(open_tag and HTML_MD_ATTR.search(rel_content[tag_start:tag_end]))
@@ -909,8 +867,6 @@ class _BlockState:
                         return
                 self.html_closer, self.html_col = "", container_col
             elif closer == "<!--":
-                if lines is None and raw_html_lines is not None:
-                    raw_html_lines.add(k)
                 html_start = line.find("<!--")
                 if (open_idx := _unclosed_html_comment(line[html_start:])) != -1:
                     if lines is not None:
@@ -919,16 +875,12 @@ class _BlockState:
                 else:
                     self.can_indent = True
             elif (pos := _html_block_close_end(line, closer)) != -1:
-                if lines is None and raw_html_lines is not None:
-                    raw_html_lines.add(k)
                 if lines is not None:
                     lines[k] = " " * pos + line[pos:]
                     if lines[k].strip() and raw_html_lines is not None:
                         raw_html_lines.add(k)
                 self.can_indent = True
             else:
-                if lines is None and raw_html_lines is not None:
-                    raw_html_lines.add(k)
                 if lines is not None:
                     lines[k] = " " * len(line)
                 self.html_closer, self.html_col = closer, container_col
@@ -957,7 +909,6 @@ class _BlockState:
             rel_content,
             k,
             lines,
-            ref_lines,
             allow_start=(prev_can_indent or prev_in_link_def or bool(off)) and content_lead <= 3,
             allow_cont=not off,
             pending_label=prev_pending_label,
@@ -965,12 +916,7 @@ class _BlockState:
         ):
             return
 
-        if (
-            prev_in_para
-            and prev_table_cols
-            and not off
-            and _table_delim_cols(rel_content, allow_list_delim=self.doc_mode) == prev_table_cols
-        ):
+        if prev_in_para and prev_table_cols and not off and _table_delim_cols(rel_content) == prev_table_cols:
             if table_lines is not None:
                 table_lines.add(k - 1)
                 table_lines.add(k)
@@ -1037,7 +983,7 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                 span_limit = nl if nl != -1 else n
             else:
                 span_limit = _ensure_block(i)
-            nxt, matched_end = close_code_span(joined, i, span_limit)
+            nxt, matched_end = _close_code_span(joined, i, span_limit)
             if matched_end and (inline_code or "\n" in joined[i:matched_end]):
                 _blank(i, matched_end)
             i = nxt
