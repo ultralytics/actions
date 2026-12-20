@@ -19,6 +19,8 @@ FAILED_CONCLUSIONS = {"failure", "timed_out", "action_required", "startup_failur
 
 def parse_visibility(visibility_input, repo_visibility, token=None):
     """Parse and validate repository visibility settings."""
+    if isinstance(visibility_input, list):
+        return visibility_input
     valid = {"public", "private", "internal", "all"}
     stripped = [v.strip() for v in visibility_input.lower().split(",") if v.strip()]
     repo_visibility = (repo_visibility or "").lower()
@@ -209,7 +211,7 @@ def format_report(failures, org="ultralytics"):
     return "\n".join(lines) + "\n"
 
 
-def run(visibility=None, repo_visibility=None):
+def run(visibility=None):
     """Write failed Actions report to stdout and the GitHub step summary."""
     org = os.getenv("ORG", "ultralytics")
     max_run_pages = int(os.getenv("MAX_RUN_PAGES", "3"))
@@ -218,7 +220,7 @@ def run(visibility=None, repo_visibility=None):
         collect_failed_actions(
             org,
             visibility=os.getenv("VISIBILITY", "public") if visibility is None else visibility,
-            repo_visibility=os.getenv("REPO_VISIBILITY") if repo_visibility is None else repo_visibility,
+            repo_visibility=os.getenv("REPO_VISIBILITY"),
             max_run_pages=max_run_pages,
             days=days,
         ),
