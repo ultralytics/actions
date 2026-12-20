@@ -8,6 +8,7 @@ import re
 from datetime import datetime, timezone
 
 from .utils import ACTIONS_CREDIT, GITHUB_API_URL, Action
+from .utils.common_utils import CODE_PATTERN
 
 # Configuration
 RUN_CI_KEYWORD = "@ultralytics/run-ci"
@@ -170,12 +171,13 @@ def main(*args, **kwargs):
 
     comment_body = event.event_data["comment"].get("body") or ""
     username = (event.event_data["comment"].get("user") or {}).get("login") or ""
+    code = [m.span() for m in CODE_PATTERN.finditer(comment_body)]
     command, idx = next(
         (
             (kw, m.start())
             for kw in WORKFLOW_FILES
             for m in re.finditer(re.escape(kw), comment_body)
-            if not (m.start() > 0 and comment_body[m.start() - 1] == "`" and comment_body[m.end() : m.end() + 1] == "`")
+            if not any(start <= m.start() < end for start, end in code)
         ),
         (None, -1),
     )
