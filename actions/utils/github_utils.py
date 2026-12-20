@@ -224,7 +224,7 @@ class Action:
             json_resp = self.get(url)
             files = json_resp.json().get("files") if json_resp.status_code == 200 else None
             if isinstance(files, list) and 0 < len(files) < 300:
-                chunks, skipped, added_skipped, incomplete = [], [], [], False
+                chunks, skipped, added_skipped = [], [], []
                 for f in files:
                     if not (name := f.get("filename")):
                         continue
@@ -249,9 +249,9 @@ class Action:
                     prev = f.get("previous_filename") or name
                     headers = [f"diff --git a/{prev} b/{name}"]
                     if status == "added":
-                        headers.append("new file mode 100644")
+                        headers.append("new file mode (unverified)")
                     elif status == "removed":
-                        headers.append("deleted file mode 100644")
+                        headers.append("deleted file mode (unverified)")
                     elif status == "renamed":
                         headers.extend((f"rename from {prev}", f"rename to {name}"))
                     elif status == "copied":
@@ -264,16 +264,14 @@ class Action:
                                 patch,
                             )
                         )
-                    else:  # compare JSON omits mode bits and binary diffs on patchless entries; block auto-approval
-                        incomplete = True
-                        if status not in {"added", "removed", "renamed", "copied"}:
-                            headers.append(
-                                f"# status: {status or 'unknown'} (mode/binary change; raw diff unavailable)"
-                            )
+                    elif status not in {"added", "removed", "renamed", "copied"}:
+                        headers.append(f"# status: {status or 'unknown'} (mode/binary change; raw diff unavailable)")
                     chunks.append("\n".join(headers))
                 else:
                     self._added_skipped_files = sorted(set(added_skipped))
-                    self._diff_incomplete = incomplete
+                    self._diff_incomplete = (
+                        True  # compare JSON omits file modes (symlinks/exec bits); block auto-approve
+                    )
                     self._pr_diff_cache = ("\n".join(chunks), sorted(set(skipped)))
                     return self._pr_diff_cache
             diff = "ERROR: PR diff exceeds GitHub's 20,000 line limit, unable to retrieve diff."

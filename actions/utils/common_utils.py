@@ -187,6 +187,9 @@ REDIRECT_END_REJECT_PATTERNS = (  # (destination pattern, reject only when the s
     (re.compile(r"^https?://[^/?#]+/[^/?#]*(?:/[^/?#]*)*?/([^/?#]+)/\1(?=[/?#]|$)"), True),  # duplicated segment
 )
 CODE_PATTERN = re.compile(r"^[ \t>]*(`{3,}|~{3,}).*?^[ \t>]*\1|`[^`\n]+`", re.DOTALL | re.MULTILINE)  # fenced, inline
+FENCE_OPEN = re.compile(r"^((?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]))*)( *)(`{3,}|~{3,})")
+FENCE_CLOSE = re.compile(r"^( *)(`{3,}|~{3,})[ \t\r]*$")
+ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 URL_PATTERN = re.compile(
     r"\[(?P<md_text>[^]]+)]\((?P<md_url>[^)\s]+)(?:\s+\"[^\"]*\")?\)"  # Markdown links [text](url "title")
     r"|"
@@ -204,6 +207,125 @@ def split_pr_summary(body: str) -> tuple[str, str]:
     """Split a PR body before the App's last summary block, so an author's own matching heading is never cut."""
     starts = [m.start() for m in SUMMARY_BLOCK.finditer(body or "")]
     return (body[: starts[-1]], body[starts[-1] :]) if starts else (body or "", "")
+
+
+def is_fence_close(line: str, char: str, length: int, max_indent: int):
+    """Return the closing fence match when `line` closes a fence with `char`, `length`, and `max_indent`."""
+    close = FENCE_CLOSE.match(line)
+    return (
+        close
+        if close and close.group(2)[0] == char and len(close.group(2)) >= length and len(close.group(1)) <= max_indent
+        else None
+    )
+
+
+def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
+    """Yield `(start, end, prefix, indent, marker, tag, close)` for each fenced block in `lines`."""
+    i, n = 0, len(lines)
+    while i < n:
+        raw = lines[i].rstrip("\r")
+        if raw.lstrip(" \t").startswith("<!--") and (len(raw) - len(raw.lstrip(" "))) <= 3:
+            while i < n and "-->" not in lines[i]:
+                i += 1
+            i += 1
+            continue
+        opened = FENCE_OPEN.match(raw)
+        if not opened or (opened.group(3)[0] == "`" and "`" in raw[opened.end() :]):
+            i += 1
+            continue
+        prefix, indent, marker, tag = opened.group(1), opened.group(2), opened.group(3), raw[opened.end() :].strip()
+        fence_indent = len(indent) - (1 if prefix.endswith(">") and indent.startswith(" ") else 0)
+        if max_indent is not None and fence_indent > max_indent:
+            i += 1
+            continue
+        col, quotes = opened.start(3), prefix.count(">")
+        quote_rx = re.compile(rf"^(?:[ \t]*>){{{quotes}}}[ \t]?") if quotes else None
+        close_max = (len(quote_rx.sub("", raw[:col])) if quote_rx else col) + 3
+        end, close = i + 1, None
+        while end < n:
+            candidate = lines[end].rstrip("\r")
+            if quote_rx:
+                stripped = quote_rx.sub("", candidate)
+                if stripped == candidate:  # exited blockquote container before any closing fence
+                    break
+                candidate = stripped
+            if close := is_fence_close(candidate, marker[0], len(marker), close_max):
+                break
+            if (
+                prefix
+                and not quotes
+                and candidate.strip()
+                and len(candidate) - len(candidate.lstrip(" \t")) < len(prefix)
+            ):
+                break  # exited list container before any closing fence
+            end += 1
+        if close:
+            yield i, end, prefix, indent, marker, tag, close
+            i = end + 1
+        elif prefix and end < n:
+            yield i, end - 1, prefix, indent, marker, tag, None
+            i = end
+        else:
+            yield i, n - 1, prefix, indent, marker, tag, None
+            break
+
+
+def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = True) -> str:
+    """Replace Markdown fenced blocks, HTML comments, and optional blockquotes/inline code with equal-length spaces."""
+    if not text:
+        return ""
+    lines = text.split("\n")
+    for start, end, *_ in iter_markdown_fences(lines, max_indent=3):
+        for k in range(start, end + 1):
+            lines[k] = " " * len(lines[k])
+    if blockquotes:
+        for k, line in enumerate(lines):
+            if line.lstrip(" \t").startswith(">"):
+                lines[k] = " " * len(line)
+    joined = "\n".join(lines)
+    chars, i, n = list(joined), 0, len(joined)
+    while i < n:
+        if chars[i] == "\\" and i + 1 < n and chars[i + 1] in ASCII_PUNCT:
+            i += 2  # CommonMark backslash escape never starts a code span or HTML comment
+            continue
+        if inline_code and chars[i] == "`":
+            j = i
+            while j < n and chars[j] == "`":
+                j += 1
+            ticks, k = j - i, j
+            while k < n:
+                if chars[k] == "\n":  # inline code spans cannot cross a blank line
+                    m = k + 1
+                    while m < n and chars[m] in " \t\r":
+                        m += 1
+                    if m < n and chars[m] == "\n":
+                        break
+                    k += 1
+                elif chars[k] == "`":
+                    e = k
+                    while e < n and chars[e] == "`":
+                        e += 1
+                    if e - k == ticks:
+                        for p in range(i, e):
+                            if chars[p] != "\n":
+                                chars[p] = " "
+                        j = e
+                        break
+                    k = e
+                else:
+                    k += 1
+            i = j
+            continue
+        if joined.startswith("<!--", i):
+            end = joined.find("-->", i + 4)
+            stop = end + 3 if end != -1 else n
+            for p in range(i, stop):
+                if chars[p] != "\n":
+                    chars[p] = " "
+            i = stop
+            continue
+        i += 1
+    return "".join(chars)
 
 
 def remove_html_comments(body: str) -> str:

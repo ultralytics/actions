@@ -141,6 +141,12 @@ def is_indented_block_line(s: str, indent: int = 4) -> bool:
     return (len(s) - len(s.lstrip(" ")) >= indent + 4) or s.startswith("\t")
 
 
+def is_doctest_prompt(s: str) -> bool:
+    """Return True if s starts a Python doctest prompt."""
+    st = s.strip()
+    return st == ">>>" or st.startswith(">>> ")
+
+
 def header_name(line: str) -> str | None:
     """Return canonical section header or None."""
     s = line.strip()
@@ -172,7 +178,7 @@ def emit_paragraphs(
     """Wrap text while preserving lists, fenced code, tables, trees, and deeply-indented blocks."""
     out: list[str] = []
     buf: list[str] = []
-    in_fence = False
+    in_fence = in_doctest = False
     pre_indent = indent if block_indent is None else block_indent
 
     def flush():
@@ -187,14 +193,19 @@ def emit_paragraphs(
         stripped = s.strip()
         if not stripped:
             flush()
+            in_doctest = False
             out.append("")
             continue
         if is_fence_line(s):
             flush()
+            in_doctest = False
             out.append(s.rstrip())
             in_fence = not in_fence
             continue
-        if in_fence or is_table_like(s) or is_tree_like(s) or is_indented_block_line(s, pre_indent):
+        if not in_fence and is_doctest_prompt(s):
+            flush()
+            in_doctest = True
+        if in_fence or in_doctest or is_table_like(s) or is_tree_like(s) or is_indented_block_line(s, pre_indent):
             flush()
             out.append(s.rstrip())
             continue
@@ -276,7 +287,13 @@ def format_structured_block(lines: list[str], width: int, base: int) -> list[str
         tail, i = [], 1
         while i < len(item):
             line = item[i].strip()
-            if not line or is_list_item(item[i]) or is_fence_line(item[i]) or is_table_like(item[i]):
+            if (
+                not line
+                or is_list_item(item[i])
+                or is_fence_line(item[i])
+                or is_table_like(item[i])
+                or is_doctest_prompt(item[i])
+            ):
                 tail = item[i:]
                 break
             parts.append(line)

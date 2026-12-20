@@ -13,10 +13,10 @@ from __future__ import annotations
 import base64
 import json
 import os
-import re
 import time
 
 from actions.utils import GITHUB_API_URL, Action
+from actions.utils.common_utils import mask_markdown
 
 CLA_REPOSITORY = "ultralytics/cla"
 CLA_PATH = "signatures/version1/cla.json"
@@ -32,10 +32,6 @@ ALLOWLIST = frozenset(
     ("copilot", "dependabot[bot]", "github-actions[bot]", "pre-commit-ci[bot]", "ultralyticsassistant")
 )
 TRANSIENT_STATUS = (429, 500, 502, 503, 504)
-IGNORED_BODY = re.compile(
-    r"<!--.*?(?:-->|\Z)|^[ \t>]*(`{3,})[^`\n]*\n.*?(?:^[ \t>]*\1`*[ \t\r]*$|\Z)|^[ \t>]*(~{3,})[^\n]*\n.*?(?:^[ \t>]*\2~*[ \t\r]*$|\Z)",
-    re.DOTALL | re.MULTILINE,
-)
 
 
 def _allowed(login: str) -> bool:
@@ -250,7 +246,7 @@ def _rerun_pr_check(action: Action, number: int) -> None:
 
 def _signed_in_body(body: str) -> bool:
     """Return whether a comment/review body contains the exact CLA signature outside fenced code and HTML comments."""
-    cleaned = IGNORED_BODY.sub("\x00", body)
+    cleaned = mask_markdown(body, inline_code=False)
     return any(line.strip(SIGN_STRIP).casefold() == SIGN_TEXT for line in cleaned.splitlines())
 
 

@@ -10,15 +10,20 @@ from pathlib import Path
 
 import requests
 
+_VERSION_RE = re.compile(
+    r"^(\d+)\.(\d+)(?:\.(\d+))?"
+    r"(?P<pre>(?:[._]?(?:alpha|beta|preview|pre|rc|a|b|c)\d*(?:[._-]?dev\d*)?|[._]?dev\d*|"
+    r"-(?:(?:alpha|beta|preview|pre|rc|dev)(?:[0-9.-][0-9A-Za-z.-]*)?|(?:a|b|c)\d+(?:[.-][0-9A-Za-z.-]*)?)))?"
+    r"(?:\+[0-9A-Za-z.-]+)?$",
+    re.IGNORECASE,
+)
+
 
 def _parse_version_triple(version: str) -> tuple[tuple[int, int, int], bool] | None:
-    """Return ((major, minor, patch), is_prerelease) from a semver/PEP 440/pub.dev version string."""
-    if not (m := re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?(.*)$", version.strip())):
+    """Return ((major, minor, patch), is_prerelease) for a recognized final or prerelease version string."""
+    if not (m := _VERSION_RE.match(version.strip())):
         return None
-    suffix = m.group(4).split("+", 1)[0].lower()  # ignore build metadata like +1
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)), any(
-        t in suffix for t in ("a", "b", "rc", "dev", "-")
-    )
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)), bool(m.group("pre"))
 
 
 def should_publish(local_version, remote_version):
@@ -26,7 +31,7 @@ def should_publish(local_version, remote_version):
     if not remote_version:
         return True  # possible first release
     local, remote = _parse_version_triple(local_version), _parse_version_triple(remote_version)
-    if not local or not remote:
+    if not local or not remote or local[1]:
         return False
     local_ver, (remote_ver, remote_pre) = local[0], remote
     major_diff, minor_diff, patch_diff = [a - b for a, b in zip(local_ver, remote_ver)]

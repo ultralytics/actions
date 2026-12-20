@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import base64
 import os
-import re
 import time
 from datetime import datetime, timezone
 
 from .utils import ACTIONS_CREDIT, GITHUB_API_URL, Action
-from .utils.common_utils import CODE_PATTERN
+from .utils.common_utils import mask_markdown
 
 # Configuration
 RUN_CI_KEYWORD = "@ultralytics/run-ci"
@@ -20,12 +19,6 @@ WORKFLOW_FILES = {
     RUN_ALL_KEYWORD: ["ci.yml", "docker.yml"],
     RUN_DOCKER_KEYWORD: ["docker.yml"],
 }
-IGNORED_PATTERN = re.compile(rf"{CODE_PATTERN.pattern}|^[ \t]*>[^\n]*|<!--.*?-->", re.DOTALL | re.MULTILINE)
-
-
-def _mask_ignored(text: str) -> str:
-    """Replace code blocks, inline code, blockquotes, and HTML comments with equal-length spaces."""
-    return IGNORED_PATTERN.sub(lambda m: " " * len(m.group(0)), text)
 
 
 def get_pr_branch(event) -> tuple[str, str | None]:
@@ -162,7 +155,7 @@ Commands: `{RUN_ALL_KEYWORD}`, `{RUN_CI_KEYWORD}`, `{RUN_DOCKER_KEYWORD}`.
             run_info = f" run {action['run_number']}" if action["run_number"] else ""
             summary += f"* ✅ [{action['name']}]({action['url']}): `{action['file']}`{run_info}\n"
 
-    idx = _mask_ignored(comment_body).find(command)
+    idx = mask_markdown(comment_body).find(command)
     new_body = (
         comment_body[:idx] + summary + comment_body[idx + len(command) :]
         if idx != -1
@@ -187,7 +180,7 @@ def main(*args, **kwargs):
     # Mask code blocks/spans, blockquotes, and HTML comments so quoted commands never trigger workflows
     comment_body = event.event_data["comment"].get("body") or ""
     username = (event.event_data["comment"].get("user") or {}).get("login") or ""
-    masked = _mask_ignored(comment_body)
+    masked = mask_markdown(comment_body)
 
     command = next((keyword for keyword in WORKFLOW_FILES if keyword in masked), None)
     if not command or not event.is_org_member(username):
