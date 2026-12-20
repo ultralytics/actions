@@ -200,13 +200,6 @@ QUOTE_BREAK = re.compile(
 )
 SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
 THEMATIC_BREAK = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
-_LINK_LABEL = r"^ {0,3}\[[ \t]*[^\s\]\r\n][^\]\r\n]*\]:"
-_LINK_DEST = r"(?:<[^<>\r\n]*>|[^\s<>]+)"
-_LINK_TITLE = r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\))"""
-LINK_REF_LABEL = re.compile(rf"{_LINK_LABEL}[ \t]*$")
-LINK_REF_DEST = re.compile(rf"^[ \t]*{_LINK_DEST}(?:[ \t]+(?P<title>{_LINK_TITLE}))?[ \t]*$")
-LINK_REF_TITLE = re.compile(rf"^[ \t]*{_LINK_TITLE}[ \t]*$")
-LINK_REF_DEF = re.compile(rf"{_LINK_LABEL}[ \t]*{_LINK_DEST}(?:[ \t]+(?P<title>{_LINK_TITLE}))?[ \t]*$")
 HTML_RAW_OPEN = re.compile(r"^ {0,3}<(pre|script|style|textarea)(?:[ \t/>]|$)", re.IGNORECASE)
 HTML_RAW_TAGS = frozenset({"script", "style", "textarea"})
 HTML_BLOCK_MASK_TAGS = frozenset({"blockquote", "pre"})
@@ -349,10 +342,10 @@ def _html_block_close_end(line: str, closer: re.Pattern | str) -> int:
     return (idx + len(closer)) if (idx := line.find(closer)) != -1 else -1
 
 
-def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
+def iter_markdown_fences(lines: list[str], max_indent: int | None = 3, raw_html_lines: set[int] | None = None):
     """Yield `(start, end, prefix, indent, marker, tag, close)` for each fenced block in `lines`."""
     fences: list = []
-    state = _BlockState(max_indent=max_indent, fences=fences, md_in_html=True)
+    state = _BlockState(max_indent=max_indent, fences=fences, md_in_html=True, raw_html_lines=raw_html_lines)
     for k, line in enumerate(lines):
         state.step(line, k)
     state.flush(len(lines) - 1)
@@ -452,22 +445,7 @@ def _inline_link_dest_end(text: str, i: int, limit: int) -> int:
         return 0
     if text[j] == ")":
         return j + 1
-    if j == ws_start or text[j] not in {'"', "'", "("}:
-        return 0
-    close = ")" if text[j] == "(" else text[j]
-    j += 1
-    while j < limit:
-        ch = text[j]
-        if ch == "\\" and j + 1 < limit and text[j + 1] in ASCII_PUNCT:
-            j += 2
-            continue
-        if close == ")" and ch == "(":
-            return 0
-        if ch == close:
-            j += 1
-            break
-        j += 1
-    else:
+    if j == ws_start or (j := _link_title_end(text, j, limit)) == -1:
         return 0
     while j < limit and text[j] in " \t\r\n":
         j += 1
@@ -537,7 +515,7 @@ def _html_tag_end(text: str, i: int, limit: int) -> tuple[int, str]:
         elif ch in {'"', "'"}:
             quote = ch
         elif ch == ">":
-            open_name = "" if m.group(1) or text[i:j].rstrip().endswith("/") else m.group(2).lower()
+            open_name = "" if m.group(1) or text[i:j].rstrip(" \t\r\n").endswith("/") else m.group(2).lower()
             return j + 1, open_name
         elif ch == "<":
             return 0, ""
@@ -607,7 +585,116 @@ def open_fence(s: str, *, allow_indented: bool = False) -> tuple[str, str, str] 
     m = (INDENTED_FENCE if allow_indented else BARE_FENCE).match(s)
     if not m or (m.group(2)[0] == "`" and "`" in s[m.end() :]):
         return None
-    return m.group(1), m.group(2), s[m.end() :].strip()
+    return m.group(1), m.group(2), s[m.end() :].strip(" \t\r")
+
+
+def _skip_ws(s: str, i: int, n: int) -> int:
+    """Advance `i` past ASCII spaces and tabs in `s[:n]`."""
+    while i < n and s[i] in " \t":
+        i += 1
+    return i
+
+
+def _link_title_end(s: str, i: int, n: int) -> int:
+    """Return exclusive end index of a CommonMark quoted/parenthesized link title at `i`, else -1."""
+    if i >= n or s[i] not in {'"', "'", "("}:
+        return -1
+    close = ")" if s[i] == "(" else s[i]
+    j = i + 1
+    while j < n:
+        ch = s[j]
+        if ch == "\\" and j + 1 < n and s[j + 1] in ASCII_PUNCT:
+            j += 2
+            continue
+        if close == ")" and ch == "(":
+            return -1
+        if ch == close:
+            return j + 1
+        j += 1
+    return -1
+
+
+def _strip_link_ref_defs(para_lines: list[tuple[int, str]], lines: list[str] | None) -> list[tuple[int, str]]:
+    """Mask leading CommonMark link reference definitions (including multiline labels/titles) in `para_lines`."""
+    buf = "\n".join(text for _, text in para_lines)
+    n, offsets, pos = len(buf), [], 0
+    for _, text in para_lines:
+        offsets.append(pos)
+        pos += len(text) + 1
+    row = 0
+    while row < len(para_lines):
+        i = _skip_ws(buf, offsets[row], n)
+        if i >= n or buf[i] != "[":
+            break
+        j, has_non_ws = i + 1, False
+        while j < n:
+            ch = buf[j]
+            if ch == "\\" and j + 1 < n and buf[j + 1] in ASCII_PUNCT:
+                has_non_ws = True
+                j += 2
+                continue
+            if ch in "[]":
+                break
+            if ch not in " \t\r\n":
+                has_non_ws = True
+            j += 1
+        if j + 1 >= n or buf[j] != "]" or buf[j + 1] != ":" or not has_non_ws:
+            break
+        j = _skip_ws(buf, j + 2, n)
+        if j < n and buf[j] == "\n":
+            j = _skip_ws(buf, j + 1, n)
+        if j >= n or buf[j] == "\n":
+            break
+        if buf[j] == "<":
+            j += 1
+            while j < n and buf[j] not in "<>\r\n":
+                j += 2 if buf[j] == "\\" and j + 1 < n and buf[j + 1] in ASCII_PUNCT else 1
+            if j >= n or buf[j] != ">":
+                break
+            j += 1
+        else:
+            dest_start, depth = j, 0
+            while j < n and buf[j] not in " \t\r\n":
+                ch = buf[j]
+                if ch == "\\" and j + 1 < n and buf[j + 1] in ASCII_PUNCT:
+                    j += 2
+                    continue
+                if ch == "(":
+                    depth += 1
+                    if depth > 32:
+                        depth = -1
+                        break
+                elif ch == ")":
+                    if depth == 0:
+                        depth = -1
+                        break
+                    depth -= 1
+                j += 1
+            if j == dest_start or depth < 0:
+                break
+        after_dest = j
+        j = _skip_ws(buf, j, n)
+        if j == n:
+            commit = j
+        elif buf[j] == "\n":
+            dest_only_end = j
+            t = _link_title_end(buf, _skip_ws(buf, j + 1, n), n)
+            t_end = _skip_ws(buf, t, n) if t != -1 else -1
+            commit = t_end if t_end != -1 and (t_end == n or buf[t_end] == "\n") else dest_only_end
+        elif j > after_dest:
+            t = _link_title_end(buf, j, n)
+            t_end = _skip_ws(buf, t, n) if t != -1 else -1
+            if t_end == -1 or (t_end < n and buf[t_end] != "\n"):
+                break
+            commit = t_end
+        else:
+            break
+        consumed = buf.count("\n", offsets[row], commit) + 1
+        if lines is not None:
+            for idx, _ in para_lines[row : row + consumed]:
+                lines[idx] = " " * len(lines[idx])
+        row += consumed
+    return para_lines[row:]
 
 
 def _breaks_lazy(expanded: str, rel: str, base: int) -> bool:
@@ -623,17 +710,28 @@ def _breaks_lazy(expanded: str, rel: str, base: int) -> bool:
 class _BlockState:
     """Incremental CommonMark/GFM block container state shared across fence scanning, masking, and nested quotes."""
 
-    def __init__(self, *, max_indent: int | None = 3, fences: list | None = None, md_in_html: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        max_indent: int | None = 3,
+        fences: list | None = None,
+        md_in_html: bool = False,
+        lines: list[str] | None = None,
+        table_lines: set[int] | None = None,
+        raw_html_lines: set[int] | None = None,
+        para_cont_lines: set[int] | None = None,
+    ) -> None:
         self.max_indent = max_indent
         self.fences = fences
         self.md_in_html = md_in_html
+        self.lines = lines
+        self.table_lines = table_lines
+        self.raw_html_lines = raw_html_lines
+        self.para_cont_lines = para_cont_lines
         self.list_cols: list[int] = []
         self.empty_list = False
         self.can_indent = True
-        self.in_para = False
-        self.in_link_def = False
-        self.link_def_wants_title = False
-        self.pending_link_label: int | None = None
+        self.para_lines: list[tuple[int, str]] = []
         self.prev_table_cols = 0
         self.in_table = False
         self.fence: tuple[int, str, str, str, str, int, int] | None = None
@@ -644,10 +742,21 @@ class _BlockState:
 
     def ends_in_para(self) -> bool:
         """Return True if the innermost open block currently ends in a paragraph (allowing lazy continuation)."""
-        return self.child_quote.ends_in_para() if self.child_quote is not None else self.in_para
+        return self.child_quote.ends_in_para() if self.child_quote is not None else bool(self.para_lines)
+
+    def _flush_para(self, *, strip_refs: bool = True) -> None:
+        """Strip leading link reference definitions from the active paragraph and record continuation lines."""
+        if not self.para_lines:
+            return
+        rem = _strip_link_ref_defs(self.para_lines, self.lines) if strip_refs else self.para_lines
+        if self.para_cont_lines is not None:
+            for idx, _ in rem[1:]:
+                self.para_cont_lines.add(idx)
+        self.para_lines = []
 
     def flush(self, end: int) -> None:
-        """Record any open fence (including in nested blockquotes) as unclosed ending at `end`."""
+        """Record any open fence, flush any open paragraph, and close nested blockquotes at `end`."""
+        self._flush_para()
         if self.fence is not None:
             if self.fences is not None:
                 start, prefix, indent, marker, tag, *_ = self.fence
@@ -661,51 +770,12 @@ class _BlockState:
             self.child_quote.flush(end)
             self.child_quote = None
 
-    def _consume_link_ref(
-        self,
-        rel: str,
-        k: int,
-        lines: list[str] | None,
-        *,
-        allow_start: bool,
-        allow_cont: bool = True,
-        pending_label: int | None = None,
-        wants_title: bool = False,
-    ) -> bool:
-        """Advance single- or multi-line link reference definition state on `rel`, returning True if consumed."""
-        matched: tuple[tuple[int, ...], bool, bool, int | None] | None = None
-        if allow_cont and pending_label is not None and (m := LINK_REF_DEST.match(rel)):
-            matched = ((pending_label, k), True, not bool(m.group("title")), None)
-        elif allow_cont and wants_title and LINK_REF_TITLE.match(rel):
-            matched = ((k,), True, False, None)
-        elif allow_start and (m := LINK_REF_DEF.match(rel)):
-            matched = ((k,), True, not bool(m.group("title")), None)
-        elif allow_start and LINK_REF_LABEL.match(rel):
-            matched = ((), False, False, k)
-        if matched is None:
-            return False
-        idxs, self.in_link_def, self.link_def_wants_title, self.pending_link_label = matched
-        if lines is not None:
-            for idx in idxs:
-                lines[idx] = " " * len(lines[idx])
-        self.in_para, self.in_table, self.prev_table_cols = True, False, _table_row_cols(rel)
-        return True
-
-    def step(
-        self,
-        line: str,
-        k: int = 0,
-        lines: list[str] | None = None,
-        table_lines: set[int] | None = None,
-        raw_html_lines: set[int] | None = None,
-        para_cont_lines: set[int] | None = None,
-        depth: int = 0,
-        prefix: str = "",
-    ) -> None:
-        """Advance block state by one line, masking non-visible lines in `lines` and recording fences in `self.fences`."""
+    def step(self, line: str, k: int = 0, depth: int = 0, prefix: str = "") -> None:
+        """Advance block state by one line, masking non-visible lines in `self.lines` and recording fences."""
+        lines, table_lines, raw_html_lines = self.lines, self.table_lines, self.raw_html_lines
         raw = line.rstrip("\r")
         expanded = raw.expandtabs(4)
-        non_blank = bool(expanded.strip())
+        non_blank = bool(expanded.strip(" "))
         lead = len(expanded) - len(expanded.lstrip(" ")) if non_blank else 0
 
         if self.fence is not None:
@@ -723,7 +793,7 @@ class _BlockState:
                         self.fences.append((start, k, fprefix, findent, marker, tag, close))
                     self.fence = None
                     self.can_indent = True
-                self.in_para = self.in_table = self.empty_list = False
+                self.in_table = self.empty_list = False
                 self.prev_table_cols = 0
                 return
 
@@ -734,12 +804,14 @@ class _BlockState:
             elif self.html_closer == "":
                 if raw_html_lines is not None:
                     raw_html_lines.add(k)
-                self.in_para = self.in_table = False
+                self.in_table = False
                 self.prev_table_cols = 0
                 return
             elif self.html_closer == "<!--":
-                self.in_para = self.in_table = False
+                self.in_table = False
                 self.prev_table_cols = 0
+                if lines is None and raw_html_lines is not None:
+                    raw_html_lines.add(k)
                 if (pos := line.find("-->")) == -1:
                     if lines is not None:
                         lines[k] = " " * len(line)
@@ -755,12 +827,14 @@ class _BlockState:
                 self.can_indent = True
                 return
             else:
-                self.in_para = self.in_table = False
+                self.in_table = False
                 self.prev_table_cols = 0
+                if lines is None and raw_html_lines is not None:
+                    raw_html_lines.add(k)
                 if (pos := _html_block_close_end(line, self.html_closer)) != -1:
                     if lines is not None:
                         lines[k] = " " * pos + line[pos:]
-                        if lines[k].strip() and raw_html_lines is not None:
+                        if lines[k].strip(" \t\r") and raw_html_lines is not None:
                             raw_html_lines.add(k)
                     self.html_closer = None
                     self.can_indent = True
@@ -769,11 +843,11 @@ class _BlockState:
                 return
 
         if not non_blank:
+            self._flush_para()
             if self.empty_list and self.list_cols:
                 self.list_cols.pop()
             self._close_quote(k - 1)
-            self.can_indent, self.in_para, self.in_link_def, self.link_def_wants_title = True, False, False, False
-            self.pending_link_label, self.prev_table_cols, self.in_table, self.empty_list = None, 0, False, False
+            self.can_indent, self.prev_table_cols, self.in_table, self.empty_list = True, 0, False, False
             return
 
         base = self.list_cols[-1] if self.list_cols else 0
@@ -790,33 +864,16 @@ class _BlockState:
         if self.list_cols and lead < self.list_cols[-1]:
             rem_base = next((col for col in reversed(self.list_cols) if col <= lead), 0)
             rel = expanded[rem_base:]
-            if self.in_para and not _breaks_lazy(expanded, rel, rem_base):
-                if self._consume_link_ref(
-                    rel,
-                    k,
-                    lines,
-                    allow_start=self.in_link_def,
-                    pending_label=self.pending_link_label,
-                    wants_title=self.link_def_wants_title,
-                ):
-                    return
-                if not self.in_link_def and para_cont_lines is not None:
-                    para_cont_lines.add(k)
-                self.pending_link_label = None
-                self.in_link_def = self.link_def_wants_title = False
+            if self.para_lines and not _breaks_lazy(expanded, rel, rem_base):
+                self.para_lines.append((k, rel))
                 self.prev_table_cols = _table_row_cols(rel)
                 return
+            self._flush_para()
             while self.list_cols and lead < self.list_cols[-1]:
                 self.list_cols.pop()
             self.empty_list = False
             self._close_quote(k - 1)
-            self.can_indent, self.in_link_def, self.link_def_wants_title, self.pending_link_label = (
-                True,
-                False,
-                False,
-                None,
-            )
-            self.in_para, self.prev_table_cols = False, 0
+            self.can_indent, self.prev_table_cols = True, 0
         base = self.list_cols[-1] if self.list_cols else 0
 
         if (
@@ -827,36 +884,35 @@ class _BlockState:
             if lines is not None:
                 lines[k] = " " * len(line)
             self._close_quote(k - 1)
-            self.in_para = self.in_table = self.empty_list = False
+            self.in_table = self.empty_list = False
             self.prev_table_cols = 0
             return
 
-        prev_can_indent, prev_in_para, prev_in_link_def, prev_wants_title, prev_pending_label, prev_table_cols = (
-            self.can_indent,
-            self.in_para,
-            self.in_link_def,
-            self.link_def_wants_title,
-            self.pending_link_label,
-            self.prev_table_cols,
-        )
-        self.can_indent = self.in_para = self.in_link_def = self.link_def_wants_title = False
-        self.pending_link_label, self.prev_table_cols = None, 0
+        prev_can_indent, prev_in_para, prev_table_cols = self.can_indent, bool(self.para_lines), self.prev_table_cols
+        self.can_indent, self.prev_table_cols = False, 0
 
-        if not prev_can_indent and lead <= base + 3 and SETEXT_UNDERLINE.match(expanded[base:]):
+        if prev_in_para and lead <= base + 3 and SETEXT_UNDERLINE.match(expanded[base:]):
             self._close_quote(k - 1)
-            if prev_in_link_def:
-                self.in_para = True  # ref-def-only paragraph turns a setext underline into literal paragraph text
-            else:
+            rem = _strip_link_ref_defs(self.para_lines, lines)
+            if rem:
+                if self.para_cont_lines is not None:
+                    for idx, _ in rem[1:]:
+                        self.para_cont_lines.add(idx)
+                self.para_lines = []
                 self.can_indent, self.in_table, self.empty_list = True, False, False
+            else:
+                self.para_lines = [(k, expanded[base:])]
+                self.prev_table_cols = _table_row_cols(expanded[base:])
             return
 
         off = _consume_list_markers(expanded, self.list_cols, allow_empty=prev_can_indent)
         if off:
+            self._flush_para()
             self._close_quote(k - 1)
             self.in_table = False
         content = expanded[off:]
         content_lead = len(content) - len(content.lstrip(" ")) - (0 if off else base)
-        if off and not content.strip():
+        if off and not content.strip(" "):
             self.can_indent, self.empty_list = True, True
             return
         self.empty_list = False
@@ -872,24 +928,29 @@ class _BlockState:
 
         rel_content = content[base:] if not off else content
         if content_lead <= 3 and rel_content.lstrip(" ").startswith(">"):
+            self._flush_para()
             if lines is not None:
                 lines[k] = " " * len(line)
             self.can_indent, self.in_table = True, False
             inner = SINGLE_QUOTE.sub("", rel_content, count=1)
             if self.child_quote is None:
                 self.child_quote = _BlockState(
-                    max_indent=self.max_indent, fences=self.fences, md_in_html=self.md_in_html
+                    max_indent=self.max_indent,
+                    fences=self.fences,
+                    md_in_html=self.md_in_html,
+                    raw_html_lines=raw_html_lines if lines is None else None,
                 )
             if depth < 50:
                 self.child_quote.step(inner, k=k, depth=depth + 1, prefix=f"{prefix}{expanded[:off]}> ")
             else:
-                self.child_quote.in_para = bool(inner.strip())
+                self.child_quote.para_lines = [(k, inner)] if inner.strip(" ") else []
             return
 
         if (
             content_lead <= 3
             and (closer := _html_block_closer(rel_content, allow_type7=prev_can_indent or bool(off))) is not None
         ):
+            self._flush_para()
             self.in_table = False
             container_col = self.list_cols[-1] if self.list_cols else 0
             if closer == "":
@@ -915,6 +976,8 @@ class _BlockState:
                         return
                 self.html_closer, self.html_col = "", container_col
             elif closer == "<!--":
+                if lines is None and raw_html_lines is not None:
+                    raw_html_lines.add(k)
                 html_start = line.find("<!--")
                 if (open_idx := _unclosed_html_comment(line[html_start:])) != -1:
                     if lines is not None:
@@ -923,12 +986,16 @@ class _BlockState:
                 else:
                     self.can_indent = True
             elif (pos := _html_block_close_end(line, closer)) != -1:
+                if lines is None and raw_html_lines is not None:
+                    raw_html_lines.add(k)
                 if lines is not None:
                     lines[k] = " " * pos + line[pos:]
-                    if lines[k].strip() and raw_html_lines is not None:
+                    if lines[k].strip(" \t\r") and raw_html_lines is not None:
                         raw_html_lines.add(k)
                 self.can_indent = True
             else:
+                if lines is None and raw_html_lines is not None:
+                    raw_html_lines.add(k)
                 if lines is not None:
                     lines[k] = " " * len(line)
                 self.html_closer, self.html_col = closer, container_col
@@ -938,6 +1005,7 @@ class _BlockState:
         if (allow_indented or content_lead <= 3) and (
             opened := open_fence(rel_content, allow_indented=allow_indented)
         ) is not None:
+            self._flush_para()
             if lines is not None:
                 lines[k] = " " * len(line)
             findent, marker, tag = opened
@@ -950,21 +1018,13 @@ class _BlockState:
             return
 
         if content_lead <= 3 and (ATX_HEADING.match(rel_content) or THEMATIC_BREAK.match(rel_content)):
+            self._flush_para()
             self.can_indent, self.in_table = True, False
             return
 
-        if self._consume_link_ref(
-            rel_content,
-            k,
-            lines,
-            allow_start=(prev_can_indent or prev_in_link_def or bool(off)) and content_lead <= 3,
-            allow_cont=not off,
-            pending_label=prev_pending_label,
-            wants_title=prev_wants_title,
-        ):
-            return
-
         if prev_in_para and prev_table_cols and not off and _table_delim_cols(rel_content) == prev_table_cols:
+            self.para_lines.pop()
+            self._flush_para(strip_refs=False)
             if table_lines is not None:
                 table_lines.add(k - 1)
                 table_lines.add(k)
@@ -977,9 +1037,7 @@ class _BlockState:
             self.can_indent = True
             return
 
-        if prev_in_para and not prev_in_link_def and not off and para_cont_lines is not None:
-            para_cont_lines.add(k)
-        self.in_para = True
+        self.para_lines.append((k, rel_content))
         self.prev_table_cols = _table_row_cols(rel_content)
 
 
@@ -988,9 +1046,13 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
     if not text:
         return ""
     lines = text.split("\n")
-    state, table_lines, raw_html_lines, para_cont_lines = _BlockState(), set(), set(), set()
+    table_lines, raw_html_lines, para_cont_lines = set(), set(), set()
+    state = _BlockState(
+        lines=lines, table_lines=table_lines, raw_html_lines=raw_html_lines, para_cont_lines=para_cont_lines
+    )
     for k in range(len(lines)):
-        state.step(lines[k], k, lines, table_lines, raw_html_lines, para_cont_lines)
+        state.step(lines[k], k)
+    state.flush(len(lines) - 1)
     joined = "\n".join(lines)
     line_starts: list[int] = []
     pos = 0
