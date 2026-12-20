@@ -623,11 +623,7 @@ def generate_pr_review(
     diff_budget = max(1000, REVIEW_PROMPT_CHARS - len(guidelines_section) - len(history_section))
     diff_truncated = len(augmented_diff) > diff_budget
     cut = augmented_diff.rfind("\n", 0, diff_budget) if diff_truncated else -1
-    diff_excerpt = (
-        f"{augmented_diff[: cut if cut > 0 else diff_budget]}\n... (diff truncated; use list_changed_files and read_diff)"
-        if diff_truncated
-        else augmented_diff
-    )
+    diff_excerpt = augmented_diff[: cut if cut > 0 else diff_budget] if diff_truncated else augmented_diff
     oversized_note = (
         "\n\nOVERSIZED ADDED FILES (> 1 MB — DO NOT APPROVE):\n"
         + "\n".join(f"- `{p}` ({sz / 1_000_000:.2f} MB)" for p, sz in oversized_added_files)

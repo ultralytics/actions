@@ -261,13 +261,18 @@ def filter_diff_text(diff_text: str, added_files: set[str] | None = None) -> tup
     return "\n".join(filtered_lines), sorted(skipped_files)
 
 
+def _escape_md_path(path: str) -> str:
+    """Escape ASCII control characters so filenames stay on a single line in Markdown."""
+    return re.sub(r"[\x00-\x1f\x7f]", lambda m: repr(m.group())[1:-1], path)
+
+
 def format_skipped_files_dropdown(skipped_files: list[str], max_files: int = 100) -> str:
     """Format skipped files as a collapsible HTML details dropdown for GitHub Markdown."""
     if not skipped_files:
         return ""
     count = len(skipped_files)
     summary = f"📋 Skipped {count} file{'s' if count != 1 else ''} (lock files, generated, images, etc.)"
-    file_list = "\n".join(f"- `{f}`" for f in sorted(skipped_files)[:max_files])
+    file_list = "\n".join(f"- `{_escape_md_path(f)}`" for f in sorted(skipped_files)[:max_files])
     if count > max_files:
         file_list += f"\n- ... and {count - max_files} more"
     return f"\n<details><summary>{summary}</summary>\n\n{file_list}\n</details>\n"
@@ -278,7 +283,7 @@ def format_skipped_files_note(skipped_files: list[str], max_files: int = 10) -> 
     if not skipped_files:
         return ""
     note = "\n\nNote: The following auto-generated/lock files were also modified but diff details omitted: "
-    note += ", ".join(f"`{f}`" for f in skipped_files[:max_files])
+    note += ", ".join(f"`{_escape_md_path(f)}`" for f in skipped_files[:max_files])
     if len(skipped_files) > max_files:
         note += f" and {len(skipped_files) - max_files} more"
     return note
