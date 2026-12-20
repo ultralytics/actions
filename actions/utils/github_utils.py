@@ -257,9 +257,9 @@ class Action:
                         else f.get("changes") == 0
                     )
                     header = f"diff --git a/{name} b/{name}"
-                    if not complete or "\n" in name or "\r" in name or parse_diff_path(header) != name:
-                        break  # omitted, truncated, or unrepresentable path: fail closed
                     prev = f.get("previous_filename") or name
+                    if not complete or any(c in name + prev for c in "\r\n") or parse_diff_path(header) != name:
+                        break  # omitted, truncated, or unrepresentable path: fail closed
                     headers = [header]
                     if status in {"renamed", "copied"} and prev != name:
                         headers.append(f"# {status} from {prev}")

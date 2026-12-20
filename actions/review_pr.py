@@ -283,8 +283,8 @@ def _find_oversized_added_files(
         blobs, _ = _head_blobs(event, head_sha, local_checkout, tree_cache)
         oversized = []
         for p in candidates:
-            if (sz := blobs.get(p)) is None:
-                return None  # identified addition missing from tree (e.g. truncated): fail closed
+            if "\ufffd" in p or (sz := blobs.get(p)) is None:
+                return None  # undecodable or missing addition (e.g. truncated tree): fail closed
             if sz > limit:
                 oversized.append((p, sz))
         return oversized
