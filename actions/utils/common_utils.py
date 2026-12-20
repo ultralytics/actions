@@ -272,10 +272,10 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
                 if stripped == candidate:  # exited blockquote container before any closing fence
                     break
                 candidate = stripped
-            if close := is_fence_close(candidate, marker[0], len(marker), close_max):
-                break
             if list_min and candidate.strip() and len(candidate) - len(candidate.lstrip(" \t")) < list_min:
                 break  # exited list container before any closing fence
+            if close := is_fence_close(candidate, marker[0], len(marker), close_max):
+                break
             end += 1
         if close:
             yield i, end, prefix, indent, marker, tag, close
@@ -326,7 +326,7 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
         if chars[i] == "\\" and i + 1 < n and chars[i + 1] in ASCII_PUNCT:
             i += 2  # CommonMark backslash escape never starts a code span or HTML comment
             continue
-        if inline_code and chars[i] == "`":
+        if chars[i] == "`":
             j = i
             while j < n and chars[j] == "`":
                 j += 1
@@ -344,9 +344,10 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
                     while e < n and chars[e] == "`":
                         e += 1
                     if e - k == ticks:
-                        for p in range(i, e):
-                            if chars[p] != "\n":
-                                chars[p] = " "
+                        if inline_code:
+                            for p in range(i, e):
+                                if chars[p] != "\n":
+                                    chars[p] = " "
                         j = e
                         break
                     k = e

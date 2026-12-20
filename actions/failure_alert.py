@@ -93,7 +93,9 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
     ) is not None:
         raw = raw[:cutoff]
     log = LOG_NOISE.sub(_strip, raw)
-    errors = [m.end() for m in re.finditer(r"##\[error\].*", log[: -chars // 2])][-max(1, chars // 4000) :]
+    all_errors = list(re.finditer(r"##\[error\].*", log[: -chars // 2]))
+    substantive = [m for m in all_errors if not any(g in m.group(0) for g in GENERIC_ERRORS)]
+    errors = [m.end() for m in (substantive or all_errors)[: max(1, chars // 4000)]]
     if len(log) > chars and errors:  # a long log's tail misses failures annotated earlier, such as pytest's
         room, start, parts = chars // 2 // len(errors), 0, []
         for end in errors:

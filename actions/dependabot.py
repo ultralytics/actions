@@ -161,7 +161,7 @@ def get_open_pr_titles(org, repo, client):
     return {pr["title"] for pr in prs}
 
 
-def create_pr(org, repo, title, file_updates, client, branch_slug=None):
+def create_pr(org, repo, title, file_updates, client):
     """Create a PR with a single commit updating one or more files using the Git Data API."""
     api = f"{GITHUB_API_URL}/repos/{org}/{repo}"
 
@@ -209,9 +209,8 @@ def create_pr(org, repo, title, file_updates, client, branch_slug=None):
     ):
         return None
 
-    raw_slug = branch_slug or title
-    suffix = hashlib.sha256(raw_slug.encode()).hexdigest()[:8]
-    prefix = re.sub(r"[^a-zA-Z0-9]+", "-", raw_slug).strip("-").lower()[:51].strip("-")
+    suffix = hashlib.sha256(title.encode()).hexdigest()[:8]
+    prefix = re.sub(r"[^a-zA-Z0-9]+", "-", title).strip("-").lower()[:51].strip("-")
     branch = f"dependabot/github_actions/{f'{prefix}-{suffix}' if prefix else suffix}"
     if _call("post", "/git/refs", "create branch", json={"ref": f"refs/heads/{branch}", "sha": commit["sha"]}) is None:
         return None
@@ -328,8 +327,7 @@ def run():
                 file_updates[path] = content[:start] + new_line + content[end:]
                 print(f"  {path}: {action} -> {nref}{ncomment}")
 
-            branch_slug = f"{action_repo}-{ref_version(new_ref, info['new_comment'])}"
-            pr_url = create_pr(org, repo_name, title, list(file_updates.items()), client, branch_slug=branch_slug)
+            pr_url = create_pr(org, repo_name, title, list(file_updates.items()), client)
             if pr_url:
                 print(f"    ✅ Created PR: {pr_url}")
                 summary.append(f"- ✅ [{org}/{repo_name}]({pr_url}): {title}")

@@ -350,9 +350,18 @@ def build_review_agent_tools(
         entries, _ = _reviewable_blobs(path_glob)
         files = [path for path, size in entries if size is not None and size <= 500_000]
         matches = []
-        for start in range(0, len(files), 1000):
+        batches, batch, batch_chars = [], [], 0
+        for path in files:
+            if batch and (len(batch) >= 1000 or batch_chars + len(path) + 3 > 24_000):
+                batches.append(batch)
+                batch, batch_chars = [], 0
+            batch.append(path)
+            batch_chars += len(path) + 3  # keep serialized argv well below Windows' 32,767-char limit
+        if batch:
+            batches.append(batch)
+        for chunk in batches:
             with subprocess.Popen(
-                ["git", "--literal-pathspecs", "grep", "-nIzFe", query, head_sha, "--", *files[start : start + 1000]],
+                ["git", "--literal-pathspecs", "grep", "-nIzFe", query, head_sha, "--", *chunk],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
