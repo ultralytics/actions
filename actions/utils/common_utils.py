@@ -190,17 +190,19 @@ REDIRECT_END_REJECT_PATTERNS = (  # (destination pattern, reject only when the s
     (re.compile(r"^https?://[^/?#]+/[^/?#]*(?:/[^/?#]*)*?/([^/?#]+)/\1(?=[/?#]|$)"), True),  # duplicated segment
 )
 CODE_PATTERN = re.compile(r"^[ \t>]*(`{3,}|~{3,}).*?^[ \t>]*\1|`[^`\n]+`", re.DOTALL | re.MULTILINE)  # fenced, inline
-FENCE_OPEN = re.compile(r"^((?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]))*)( *)(`{3,}|~{3,})")
 FENCE_CLOSE = re.compile(r"^( *)(`{3,}|~{3,})[ \t\r]*$")
-LIST_MARKER = re.compile(r"^([ ]*)(?:[-*+]|\d{1,9}[.)])([ ]+|$)")
+LIST_MARKER = re.compile(r"([ ]*)(?:[-*+]|\d{1,9}[.)])([ ]+|$)")
 SINGLE_QUOTE = re.compile(r"^ {0,3}> ?")
 BARE_FENCE = re.compile(r"^( {0,3})(`{3,}|~{3,})")
+INDENTED_FENCE = re.compile(r"^( *)(`{3,}|~{3,})")
 QUOTE_BREAK = re.compile(
     r"^(?:[ \t]*$| {0,3}(?:>|#{1,6}(?:[ \t]|$)|(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)))"
 )
 SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
 THEMATIC_BREAK = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
-LINK_REF_DEF = re.compile(r"^ {0,3}\[[^\]]+\]:[ \t]*\S")
+LINK_REF_DEF = re.compile(
+    r"""^ {0,3}\[[ \t]*[^\s\]\r\n][^\]\r\n]*\]:[ \t]*(?:<[^<>\r\n]*>|[^\s<>]+)(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\)))?[ \t]*$"""
+)
 HTML_RAW_OPEN = re.compile(r"^ {0,3}<(pre|script|style|textarea)(?:[ \t/>]|$)", re.IGNORECASE)
 HTML_RAW_TAGS = frozenset({"script", "style", "textarea"})
 HTML_BLOCK_MASK_TAGS = frozenset({"blockquote", "pre"})
@@ -251,26 +253,56 @@ def is_fence_close(line: str, char: str, length: int, max_indent: int):
     )
 
 
-def _list_content_col(raw: str, base: int, *, allow_empty: bool = True) -> int | None:
-    """Return the CommonMark content column if `raw` opens a list item within 3 spaces of `base`, else None."""
-    if THEMATIC_BREAK.match(raw):
+def _thematic_break_floor(raw: str, end_pos: int) -> tuple[int, str]:
+    """Return `(floor, char)` where `raw[floor:end_pos]` has only `char` in `-*_` and spaces, else `(end_pos + 1, "")`."""
+    if not end_pos or raw[end_pos - 1] not in {"-", "*", "_"}:
+        return end_pos + 1, ""
+    ch, p = raw[end_pos - 1], end_pos - 1
+    while p > 0 and raw[p - 1] in {ch, " ", "\t"}:
+        p -= 1
+    return p, ch
+
+
+def _list_content_col(
+    raw: str,
+    base: int,
+    *,
+    off: int = 0,
+    end_pos: int | None = None,
+    tb_floor: int | None = None,
+    tb_ch: str = "",
+    allow_empty: bool = True,
+) -> int | None:
+    """Return the CommonMark content column if `raw[off:]` opens a list item within 3 spaces of `base`, else None."""
+    if end_pos is None:
+        end_pos = len(raw.rstrip(" \t"))
+    if tb_floor is None:
+        tb_floor, tb_ch = _thematic_break_floor(raw, end_pos)
+    if not (m := LIST_MARKER.match(raw, off)) or len(m.group(1)) > base + 3:
         return None
-    if (m := LIST_MARKER.match(raw)) and len(m.group(1)) <= base + 3:
-        rest = raw[m.end() :]
-        if not allow_empty and not rest.strip():
-            return None
-        if not m.group(2):
-            return m.end() + 1  # bare marker at EOL reserves 1 space for its CommonMark content column
-        return m.end() - len(m.group(2)) + 1 if not rest.strip() or len(m.group(2)) > 4 else m.end()
-    return None
+    if off >= tb_floor and raw.count(tb_ch, off, end_pos) >= 3:
+        return None
+    if not allow_empty and m.end() >= end_pos:
+        return None
+    if not m.group(2):
+        return m.end() - off + 1  # bare marker at EOL reserves 1 space for its CommonMark content column
+    return m.end() - off - len(m.group(2)) + 1 if m.end() >= end_pos or len(m.group(2)) > 4 else m.end() - off
 
 
 def _consume_list_markers(raw: str, list_cols: list[int], *, allow_empty: bool = True) -> int:
     """Push CommonMark list content columns for leading list markers on `raw`, returning content start index."""
+    end_pos = len(raw.rstrip(" \t"))
+    tb_floor, tb_ch = _thematic_break_floor(raw, end_pos)
     off = 0
     while (
         col := _list_content_col(
-            raw[off:], (list_cols[-1] if list_cols else 0) - off, allow_empty=allow_empty or off > 0
+            raw,
+            (list_cols[-1] if list_cols else 0) - off,
+            off=off,
+            end_pos=end_pos,
+            tb_floor=tb_floor,
+            tb_ch=tb_ch,
+            allow_empty=allow_empty or off > 0,
         )
     ) is not None:
         off += col
@@ -314,143 +346,14 @@ def _html_block_close_end(line: str, closer: re.Pattern | str) -> int:
     return (idx + len(closer)) if (idx := line.find(closer)) != -1 else -1
 
 
-def _html_block_end(lines: list[str], start: int, closer: re.Pattern | str, container_col: int) -> tuple[int, int]:
-    """Return `(end_line, close_col)` for an HTML block starting at `start` within `container_col`."""
-    n = len(lines)
-    if closer == "":
-        end = start
-        while end + 1 < n:
-            nxt = lines[end + 1].rstrip("\r").expandtabs(4)
-            if not nxt.strip() or (container_col and len(nxt) - len(nxt.lstrip(" ")) < container_col):
-                break
-            end += 1
-        return end, -1
-    if closer == "<!--":
-        raw = lines[start]
-        if _unclosed_html_comment(raw[raw.find("<!--") :]) == -1:
-            return start, -2
-        end = start
-        while end + 1 < n:
-            nxt_raw = lines[end + 1]
-            nxt = nxt_raw.rstrip("\r").expandtabs(4)
-            if container_col and nxt.strip() and len(nxt) - len(nxt.lstrip(" ")) < container_col:
-                return end, -1
-            end += 1
-            if (pos := nxt_raw.find("-->")) != -1 and _unclosed_html_comment(nxt_raw[pos + 3 :]) == -1:
-                return end, pos + 3
-        return end, -1
-    if (pos := _html_block_close_end(lines[start], closer)) != -1:
-        return start, pos
-    end = start
-    while end + 1 < n:
-        nxt_raw = lines[end + 1]
-        nxt = nxt_raw.rstrip("\r").expandtabs(4)
-        if container_col and nxt.strip() and len(nxt) - len(nxt.lstrip(" ")) < container_col:
-            return end, -1
-        end += 1
-        if (pos := _html_block_close_end(nxt_raw, closer)) != -1:
-            return end, pos
-    return end, -1
-
-
 def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
     """Yield `(start, end, prefix, indent, marker, tag, close)` for each fenced block in `lines`."""
-    i, n, list_cols, empty_list, can_indent = 0, len(lines), [], False, True
-    while i < n:
-        raw = lines[i].rstrip("\r")
-        expanded = raw.expandtabs(4)
-        if not expanded.strip():
-            if empty_list and list_cols:
-                list_cols.pop()
-            empty_list, can_indent = False, True
-            i += 1
-            continue
-        lead = len(expanded) - len(expanded.lstrip(" "))
-        while list_cols and lead < list_cols[-1]:
-            list_cols.pop()
-            empty_list = False
-        base = list_cols[-1] if list_cols else 0
-        if not can_indent and lead <= base + 3 and SETEXT_UNDERLINE.match(expanded[base:]):
-            empty_list, can_indent = False, True
-            i += 1
-            continue
-        if can_indent and lead >= base + 4 and max_indent is not None:
-            empty_list = False
-            i += 1
-            continue
-        prev_can_indent = can_indent
-        probe_cols = list_cols.copy()
-        off = _consume_list_markers(expanded, probe_cols, allow_empty=prev_can_indent)
-        content = expanded[off:]
-        content_lead = len(content) - len(content.lstrip(" ")) - (0 if off else base)
-        next_empty = bool(off) and not content.strip()
-        rel_content = content[base:] if not off else content
-        if (
-            content_lead <= 3
-            and (closer := _html_block_closer(rel_content, allow_type7=prev_can_indent or bool(off))) is not None
-        ):
-            end, _ = _html_block_end(lines, i, closer, probe_cols[-1] if probe_cols else 0)
-            list_cols, empty_list, can_indent = probe_cols, False, True
-            i = end + 1
-            continue
-        opened = FENCE_OPEN.match(expanded)
-        if not opened or (opened.group(3)[0] == "`" and "`" in expanded[opened.end() :]):
-            list_cols, empty_list = probe_cols, next_empty
-            can_indent = next_empty or (
-                content_lead <= 3
-                and bool(
-                    ATX_HEADING.match(rel_content)
-                    or THEMATIC_BREAK.match(rel_content)
-                    or content.lstrip(" ").startswith(">")
-                )
-            )
-            i += 1
-            continue
-        prefix, indent, marker, tag = (
-            opened.group(1),
-            opened.group(2),
-            opened.group(3),
-            expanded[opened.end() :].strip(),
-        )
-        base = list_cols[-1] if (list_cols and not prefix) else 0
-        fence_indent = len(indent) - base - (1 if prefix.endswith(">") and indent.startswith(" ") else 0)
-        if max_indent is not None and fence_indent > max_indent:
-            empty_list, can_indent = False, False
-            i += 1
-            continue
-        list_cols, empty_list, can_indent = probe_cols, False, True
-        quotes = prefix.count(">")
-        quote_rx = re.compile(rf"^(?:[ \t]*>){{{quotes}}}[ \t]?") if quotes else None
-        if prefix:
-            container_col = len(quote_rx.sub("", prefix)) if quotes else (probe_cols[-1] if probe_cols else len(prefix))
-        elif max_indent is None:
-            container_col = max(base, (len(indent) // 4) * 4)
-        else:
-            container_col = base
-        close_max = container_col + 3
-        container_min = container_col if (not quotes and container_col > 0) else 0
-        end, close = i + 1, None
-        while end < n:
-            candidate = lines[end].rstrip("\r").expandtabs(4)
-            if quote_rx:
-                stripped = quote_rx.sub("", candidate)
-                if stripped == candidate:  # exited blockquote container before any closing fence
-                    break
-                candidate = stripped
-            if container_min and candidate.strip() and len(candidate) - len(candidate.lstrip(" ")) < container_min:
-                break  # exited list/indented container before any closing fence
-            if close := is_fence_close(candidate, marker[0], len(marker), close_max):
-                break
-            end += 1
-        if close:
-            yield i, end, prefix, indent, marker, tag, close
-            i = end + 1
-        elif (quotes or container_min) and end < n:
-            yield i, end - 1, prefix, indent, marker, tag, None
-            i = end
-        else:
-            yield i, n - 1, prefix, indent, marker, tag, None
-            break
+    fences: list = []
+    state = _BlockState(max_indent=max_indent, fences=fences)
+    for k, line in enumerate(lines):
+        state.step(line, k)
+    state.flush(len(lines) - 1)
+    yield from fences
 
 
 def _close_code_span(text: str, i: int, limit: int) -> tuple[int, int]:
@@ -581,25 +484,27 @@ def _unclosed_html_comment(line: str) -> int:
     return -1
 
 
-def _open_fence(s: str) -> tuple[str, int] | None:
-    """Return `(char, length)` if `s` opens a CommonMark fenced code block within 3 leading spaces, else None."""
-    m = BARE_FENCE.match(s)
+def _open_fence(s: str, *, allow_indented: bool = False) -> tuple[str, str, str] | None:
+    """Return `(indent, marker, tag)` if `s` opens a fenced code block, else None."""
+    m = (INDENTED_FENCE if allow_indented else BARE_FENCE).match(s)
     if not m or (m.group(2)[0] == "`" and "`" in s[m.end() :]):
         return None
-    return m.group(2)[0], len(m.group(2))
+    return m.group(1), m.group(2), s[m.end() :].strip()
 
 
 class _BlockState:
-    """Incremental CommonMark/GFM block container state shared across top-level and arbitrarily nested blockquotes."""
+    """Incremental CommonMark/GFM block container state shared across fence scanning, masking, and nested quotes."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_indent: int | None = 3, fences: list | None = None) -> None:
+        self.max_indent = max_indent
+        self.fences = fences
         self.list_cols: list[int] = []
         self.empty_list = False
         self.can_indent = True
         self.in_para = False
         self.prev_pipe = False
         self.in_table = False
-        self.fence: tuple[str, int, int, int] | None = None
+        self.fence: tuple[int, str, str, str, str, int, int] | None = None
         self.html_closer: re.Pattern | str | None = None
         self.html_col = 0
         self.child_quote: _BlockState | None = None
@@ -607,6 +512,23 @@ class _BlockState:
     def ends_in_para(self) -> bool:
         """Return True if the innermost open block currently ends in a paragraph (allowing lazy continuation)."""
         return self.child_quote.ends_in_para() if self.child_quote is not None else self.in_para
+
+    def flush(self, end: int) -> None:
+        """Record any open fence (including in nested blockquotes) as unclosed ending at `end`."""
+        if self.fence is not None:
+            if self.fences is not None:
+                start, prefix, indent, marker, tag, *_ = self.fence
+                self.fences.append((start, end, prefix, indent, marker, tag, None))
+            self.fence = None
+        if self.child_quote is not None:
+            self.child_quote.flush(end)
+            self.child_quote = None
+
+    def _close_quote(self, end: int) -> None:
+        """Close any active child blockquote, flushing unclosed fences at `end`."""
+        if self.child_quote is not None:
+            self.child_quote.flush(end)
+            self.child_quote = None
 
     def step(
         self,
@@ -616,22 +538,27 @@ class _BlockState:
         table_lines: set[int] | None = None,
         raw_html_lines: set[int] | None = None,
         depth: int = 0,
+        prefix: str = "",
     ) -> None:
-        """Advance block state by one line, masking non-visible block lines in `lines` when provided."""
+        """Advance block state by one line, masking non-visible lines in `lines` and recording fences in `self.fences`."""
         raw = line.rstrip("\r")
         expanded = raw.expandtabs(4)
         non_blank = bool(expanded.strip())
         lead = len(expanded) - len(expanded.lstrip(" ")) if non_blank else 0
 
         if self.fence is not None:
-            char, length, close_max, container_col = self.fence
+            start, fprefix, findent, marker, tag, close_max, container_col = self.fence
             if container_col and non_blank and lead < container_col:
+                if self.fences is not None:
+                    self.fences.append((start, k - 1, fprefix, findent, marker, tag, None))
                 self.fence = None
                 self.can_indent = True
             else:
                 if lines is not None:
                     lines[k] = " " * len(line)
-                if is_fence_close(expanded, char, length, close_max):
+                if close := is_fence_close(expanded, marker[0], len(marker), close_max):
+                    if self.fences is not None:
+                        self.fences.append((start, k, fprefix, findent, marker, tag, close))
                     self.fence = None
                     self.can_indent = True
                 self.in_para = self.prev_pipe = self.in_table = self.empty_list = False
@@ -678,7 +605,7 @@ class _BlockState:
         if not non_blank:
             if self.empty_list and self.list_cols:
                 self.list_cols.pop()
-            self.child_quote = None
+            self._close_quote(k - 1)
             self.can_indent, self.in_para, self.prev_pipe, self.in_table, self.empty_list = (
                 True,
                 False,
@@ -702,7 +629,7 @@ class _BlockState:
                     lines[k] = " " * len(line)
                 self.can_indent = self.in_table = self.prev_pipe = False
                 return
-            self.child_quote = None
+            self._close_quote(k - 1)
 
         popped = False
         while self.list_cols and lead < self.list_cols[-1]:
@@ -710,14 +637,18 @@ class _BlockState:
             self.empty_list = False
             popped = True
         if popped:
-            self.child_quote = None
+            self._close_quote(k - 1)
             self.prev_pipe = False
         base = self.list_cols[-1] if self.list_cols else 0
 
-        if self.can_indent and lead >= base + 4:
+        if (
+            self.can_indent
+            and lead >= base + 4
+            and (self.max_indent is not None or _open_fence(expanded[base:], allow_indented=True) is None)
+        ):
             if lines is not None:
                 lines[k] = " " * len(line)
-            self.child_quote = None
+            self._close_quote(k - 1)
             self.in_para = self.prev_pipe = self.in_table = self.empty_list = False
             return
 
@@ -725,13 +656,13 @@ class _BlockState:
         self.can_indent = self.in_para = self.prev_pipe = False
 
         if not prev_can_indent and lead <= base + 3 and SETEXT_UNDERLINE.match(expanded[base:]):
-            self.child_quote = None
+            self._close_quote(k - 1)
             self.can_indent, self.in_table, self.empty_list = True, False, False
             return
 
         off = _consume_list_markers(expanded, self.list_cols, allow_empty=prev_can_indent)
         if off:
-            self.child_quote = None
+            self._close_quote(k - 1)
             self.in_table = False
         content = expanded[off:]
         content_lead = len(content) - len(content.lstrip(" ")) - (0 if off else base)
@@ -739,7 +670,11 @@ class _BlockState:
             self.can_indent, self.empty_list = True, True
             return
         self.empty_list = False
-        if off and content_lead >= 4:
+        if (
+            off
+            and content_lead >= 4
+            and (self.max_indent is not None or _open_fence(content, allow_indented=True) is None)
+        ):
             if lines is not None:
                 lines[k] = " " * len(line)
             self.can_indent = True
@@ -752,9 +687,9 @@ class _BlockState:
             self.can_indent, self.in_table = True, False
             inner = SINGLE_QUOTE.sub("", rel_content, count=1)
             if self.child_quote is None:
-                self.child_quote = _BlockState()
+                self.child_quote = _BlockState(max_indent=self.max_indent, fences=self.fences)
             if depth < 50:
-                self.child_quote.step(inner, depth=depth + 1)
+                self.child_quote.step(inner, k=k, depth=depth + 1, prefix=f"{prefix}{expanded[:off]}> ")
             else:
                 self.child_quote.in_para = bool(inner.strip())
             return
@@ -789,11 +724,18 @@ class _BlockState:
                 self.html_closer, self.html_col = closer, container_col
             return
 
-        if content_lead <= 3 and (opened := _open_fence(rel_content)) is not None:
+        allow_indented = self.max_indent is None
+        if (allow_indented or content_lead <= 3) and (
+            opened := _open_fence(rel_content, allow_indented=allow_indented)
+        ) is not None:
             if lines is not None:
                 lines[k] = " " * len(line)
-            container_col = self.list_cols[-1] if self.list_cols else 0
-            self.fence = (opened[0], opened[1], container_col + 3, container_col)
+            findent, marker, tag = opened
+            cur_base = self.list_cols[-1] if self.list_cols else 0
+            container_col = cur_base if self.max_indent is not None else cur_base + (content_lead // 4) * 4
+            fprefix = f"{prefix}{expanded[:off]}" if (prefix or off) else ""
+            full_indent = findent if fprefix else " " * (base + len(findent))
+            self.fence = (k, fprefix, full_indent, marker, tag, container_col + 3, container_col)
             self.in_table = False
             return
 
