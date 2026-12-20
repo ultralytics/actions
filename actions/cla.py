@@ -109,14 +109,12 @@ def _contributors(action: Action, number: int) -> list[dict]:
 def _ledger(action: Action) -> tuple[dict, str]:
     """Read and validate the existing central signature ledger, falling back to the Git Blobs API above 1 MB."""
     url = f"{GITHUB_API_URL}/repos/{CLA_REPOSITORY}/contents/{CLA_PATH}"
-    response = _request(action, "get", url, params={"ref": CLA_BRANCH})
-    payload = response.json()
+    payload = _request(action, "get", url, params={"ref": CLA_BRANCH}).json()
     encoded = payload.get("content")
-    if (
-        not encoded or payload.get("encoding") == "none"
-    ):  # Contents API omits content past 1 MB; Blobs API serves 100 MB
-        blob = _request(action, "get", f"{GITHUB_API_URL}/repos/{CLA_REPOSITORY}/git/blobs/{payload['sha']}").json()
-        encoded = blob["content"]
+    if not encoded or payload.get("encoding") == "none":  # Contents API omits >1 MB; Blobs API serves 100 MB
+        encoded = _request(action, "get", f"{GITHUB_API_URL}/repos/{CLA_REPOSITORY}/git/blobs/{payload['sha']}").json()[
+            "content"
+        ]
     content = json.loads(base64.b64decode(encoded))
     if not isinstance(content.get("signedContributors"), list):
         raise TypeError("CLA signature ledger has an invalid schema")
@@ -126,12 +124,6 @@ def _ledger(action: Action) -> tuple[dict, str]:
 def _comments(action: Action, number: int) -> list[dict]:
     """Return every PR comment."""
     return _paginate(action, f"{GITHUB_API_URL}/repos/{action.repository}/issues/{number}/comments")
-
-
-def _reviews(action: Action, number: int) -> list[dict]:
-    """Return every PR review, dated like a comment, since contributors also sign in a review's body."""
-    reviews = _paginate(action, f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}/reviews")
-    return [dict(review, created_at=review.get("submitted_at")) for review in reviews]
 
 
 def _record(comment: dict, action: Action, number: int) -> dict:
@@ -208,49 +200,37 @@ def _status_comments(comments: list[dict]) -> list[dict]:
 
 def _update_comment(action: Action, number: int, comments: list[dict], body: str) -> None:
     """Create or update one bot-owned CLA status comment."""
-    existing = _status_comments(comments)
-    if not existing:
+    if not (existing := _status_comments(comments)):
         response = action.post(
-            f"{GITHUB_API_URL}/repos/{action.repository}/issues/{number}/comments",
-            json={"body": body},
+            f"{GITHUB_API_URL}/repos/{action.repository}/issues/{number}/comments", json={"body": body}
         )
         if response.status_code == 201:
             return
-        existing = _status_comments(_comments(action, number))
-        if not existing:
+        if not (existing := _status_comments(_comments(action, number))):
             response.raise_for_status()
             raise RuntimeError("GitHub did not return the created CLA status comment")
-
-    if existing[0].get("body") == body:
-        return
-    _request(
-        action,
-        "patch",
-        f"{GITHUB_API_URL}/repos/{action.repository}/issues/comments/{existing[0]['id']}",
-        json={"body": body},
-    )
+    if existing[0].get("body") != body:
+        _request(
+            action,
+            "patch",
+            f"{GITHUB_API_URL}/repos/{action.repository}/issues/comments/{existing[0]['id']}",
+            json={"body": body},
+        )
 
 
 def _rerun_pr_check(action: Action, number: int) -> None:
     """Rerun the PR-head CLA workflow after a successful issue-comment signature."""
     if action.event_name != "issue_comment":
         return
-    pr = _request(action, "get", f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}").json()
-    workflow_ref = os.environ["GITHUB_WORKFLOW_REF"]
-    workflow = workflow_ref.rsplit("@", 1)[0].rsplit("/", 1)[-1]  # API accepts only the numeric id or bare filename
+    sha = _request(action, "get", f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}").json()["head"]["sha"]
+    workflow = os.environ["GITHUB_WORKFLOW_REF"].rsplit("@", 1)[0].rsplit("/", 1)[-1]  # numeric id or bare filename
     url = f"{GITHUB_API_URL}/repos/{action.repository}/actions/workflows/{workflow}/runs"
     runs = _request(
-        action,
-        "get",
-        url,
-        params={"head_sha": pr["head"]["sha"], "event": "pull_request_target", "per_page": 100},
+        action, "get", url, params={"head_sha": sha, "event": "pull_request_target", "per_page": 100}
     ).json()["workflow_runs"]
-    run = next((item for item in runs if item["head_sha"] == pr["head"]["sha"]), None)
-    if not run:
+    if not (run := next((item for item in runs if item["head_sha"] == sha), None)):
         raise RuntimeError("Could not find the PR-head CLA workflow run")
-    if run["conclusion"] is None:
-        return
-    if run["conclusion"] != "success":
+    if run["conclusion"] not in (None, "success"):
         _request(action, "post", f"{GITHUB_API_URL}/repos/{action.repository}/actions/runs/{run['id']}/rerun")
 
 
@@ -269,7 +249,15 @@ def run(action: Action, ledger_action: Action) -> None:
     signed_ids = {row["id"] for row in content["signedContributors"]}
     contributor_ids = {user["id"] for user in contributors if user["id"] is not None}
     unsigned_ids = contributor_ids - signed_ids
-    sources = comments + _reviews(action, number) if unsigned_ids else comments
+    sources = (
+        comments
+        + [
+            dict(r, created_at=r.get("submitted_at"))
+            for r in _paginate(action, f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}/reviews")
+        ]
+        if unsigned_ids
+        else comments
+    )
     records = {
         comment["user"]["id"]: _record(comment, action, number)
         for comment in sources

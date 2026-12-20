@@ -92,6 +92,16 @@ def _align_table(lines: list[str]) -> list[str]:
     return result
 
 
+def _is_fence_close(line: str, char: str, length: int, max_indent: int) -> re.Match | None:
+    """Return the closing fence match when `line` closes a fence with `char`, `length`, and `max_indent`."""
+    close = FENCE_CLOSE.match(line)
+    return (
+        close
+        if close and close.group(2)[0] == char and len(close.group(2)) >= length and len(close.group(1)) <= max_indent
+        else None
+    )
+
+
 def format_markdown_tables(content: str) -> str:
     """Align tables in MkDocs containers while leaving code blocks untouched."""
     lines = content.split("\n")
@@ -100,13 +110,7 @@ def format_markdown_tables(content: str) -> str:
     while i < len(lines):
         line = lines[i]
         if fence:
-            close = FENCE_CLOSE.match(line)
-            if (
-                close
-                and close.group(2)[0] == fence[0]
-                and len(close.group(2)) >= fence[1]
-                and len(close.group(1)) <= fence[2]
-            ):
+            if _is_fence_close(line, *fence):
                 fence = None
             output.append(line)
             i += 1
@@ -144,29 +148,15 @@ def _scan_code_blocks(markdown_content: str) -> dict[str, list[tuple[str, str, s
     i, n = 0, len(lines)
     while i < n:
         opened = FENCE.match(lines[i])
-        if not opened:
+        if not opened or (opened.group(2)[0] == "`" and "`" in lines[i][opened.end() :]):
             i += 1
             continue
-        indent, marker = opened.group(1), opened.group(2)
-        info = lines[i][opened.end() :]
-        if marker[0] == "`" and "`" in info:  # inline backtick span, not a fenced code block
-            i += 1
-            continue
-        # Find the matching anchored closing fence (same char, >= marker length, indentation <= indent + 3)
-        end = i + 1
-        while end < n:
-            close = FENCE_CLOSE.match(lines[end])
-            if (
-                close
-                and close.group(2)[0] == marker[0]
-                and len(close.group(2)) >= len(marker)
-                and len(close.group(1)) <= len(indent) + 3
-            ):
-                break
+        indent, marker, tag = opened.group(1), opened.group(2), lines[i][opened.end() :].strip()
+        end, close = i + 1, None
+        while end < n and not (close := _is_fence_close(lines[end], marker[0], len(marker), len(indent) + 3)):
             end += 1
-        if end >= n:
+        if not close:
             break  # unclosed fence runs to EOF
-        tag = info.strip()
         if marker == "```" and close.group(1) == indent and close.group(2) == "```" and end > i + 1:
             body = "\n".join(lines[i + 1 : end])
             if PY_LANG.fullmatch(tag):
@@ -203,76 +193,44 @@ def format_code_with_ruff(temp_dir):
     """Formats Python code files in the specified directory using ruff and Python docstring formatter."""
     if not next(Path(temp_dir).rglob("*.py"), None):
         return
-
-    try:
-        # Run ruff check --fix before ruff format so autofixes (imports, UP, RUF) are formatted in one pass
-        # Extra ignored rules: D101/D103 (snippet docstrings), F401/F821/F841 (snippet fragments), RUF100 (authored noqa)
-        # Note removed --extend-select=FA to not add 'from future' imports in Python 3.8 environments
-        subprocess.run(
+    # Run ruff check --fix before ruff format so autofixes format in one pass (omit FA to stay py38-safe)
+    steps = (
+        (
+            "ruff check",
             [
                 "ruff",
                 "check",
                 "--fix",
                 "--unsafe-fixes",
-                "--exit-zero",  # unfixable findings in snippets are expected, not formatter errors
+                "--exit-zero",
                 "--line-length=120",
                 "--extend-select=F,I,D,UP,RUF",
                 "--target-version=py38",
                 "--ignore=B018,BLE001,D100,D101,D103,D104,D203,D205,D212,D213,D401,D406,D407,D413,F401,F821,F841,RUF001,RUF002,RUF012,RUF100,S110",
                 str(temp_dir),
             ],
-            check=True,
-        )
-        print("Completed ruff check ✅")
-    except Exception as e:
-        print(f"ERROR running ruff check ❌ {e}")
-
-    try:
-        # Run ruff format
-        subprocess.run(
-            [
-                "ruff",
-                "format",
-                "--line-length=120",
-                str(temp_dir),
-            ],
-            check=True,
-        )
-        print("Completed ruff format ✅")
-    except Exception as e:
-        print(f"ERROR running ruff format ❌ {e}")
-
-    try:
-        # Run Ultralytics Python docstring formatter
-        subprocess.run(
-            [
-                "ultralytics-actions-format-python-docstrings",
-                str(temp_dir),
-            ],
-            check=True,
-        )
-        print("Completed Python docstring formatting ✅")
-    except Exception as e:
-        print(f"ERROR running Python docstring formatter ❌ {e}")
+        ),
+        ("ruff format", ["ruff", "format", "--line-length=120", str(temp_dir)]),
+        ("Python docstring formatter", ["ultralytics-actions-format-python-docstrings", str(temp_dir)]),
+    )
+    for label, cmd in steps:
+        try:
+            subprocess.run(cmd, check=True)
+            print(f"Completed {label} ✅")
+        except Exception as e:
+            print(f"ERROR running {label} ❌ {e}")
 
 
 def format_bash_with_shfmt(temp_dir):
     """Formats bash script files in the specified directory using shfmt."""
     if not next(Path(temp_dir).rglob("*.sh"), None):
         return
-
     try:
         # Flags reproduce prettier-plugin-sh output: 2-space indent, spaced redirects, binary ops and cases indented
         result = subprocess.run(
-            ["shfmt", "-i", "2", "-sr", "-bn", "-ci", "-w", str(temp_dir)],
-            capture_output=True,
-            text=True,
-            check=False,
+            ["shfmt", "-i", "2", "-sr", "-bn", "-ci", "-w", str(temp_dir)], capture_output=True, text=True, check=False
         )
-        if result.returncode != 0:
-            print(f"ERROR running shfmt ❌ {result.stderr}")
-        else:
-            print("Completed bash formatting ✅")
+        print(f"ERROR running shfmt ❌ {result.stderr}" if result.returncode != 0 else "Completed bash formatting ✅")
     except Exception as e:
         print(f"ERROR running shfmt ❌ {e}")
 
@@ -314,30 +272,18 @@ def process_markdown_file(file_path, temp_dir, process_python=True, process_bash
         markdown_content = Path(file_path).read_text(encoding="utf-8")
         code_blocks_by_type = _scan_code_blocks(markdown_content)
         temp_files = []
-
-        # Process all code block types based on flags
-        code_types = []
-        if process_python:
-            code_types.append(("python", 0))
-        if process_bash:
-            code_types.append(("bash", 1000))
-
-        for code_type, offset in code_types:
-            for i, (num_spaces, code_block, lang_tag) in enumerate(code_blocks_by_type[code_type]):
+        for code_type, offset in [
+            (t, o) for t, o, on in (("python", 0, process_python), ("bash", 1000, process_bash)) if on
+        ]:
+            for i, (spaces, code_block, lang_tag) in enumerate(code_blocks_by_type[code_type]):
                 if verbose:
                     print(f"Extracting {code_type} code block {i} from {file_path}")
-
-                num_spaces = len(num_spaces)
-                code_without_indentation = remove_indentation(code_block, num_spaces)
+                num_spaces = len(spaces)
                 temp_file_path = temp_dir / generate_temp_filename(file_path, i + offset, code_type)
-
                 with open(temp_file_path, "w", encoding="utf-8") as temp_file:
-                    temp_file.write(f"{code_without_indentation}\n")
-
+                    temp_file.write(f"{remove_indentation(code_block, num_spaces)}\n")
                 temp_files.append((num_spaces, code_block, temp_file_path, lang_tag))
-
         return markdown_content, temp_files
-
     except Exception as e:
         print(f"Error processing file {file_path}: {e}")
         return None, None

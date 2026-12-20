@@ -20,84 +20,21 @@ GITHUB_API_URL = "https://api.github.com"
 GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
 
 # GraphQL Queries
-GRAPHQL_PR_CONTRIBUTORS = """
-query($owner: String!, $repo: String!, $pr_number: Int!) {
-    repository(owner: $owner, name: $repo) {
-        pullRequest(number: $pr_number) {
-            closingIssuesReferences(first: 50) { nodes { number repository { nameWithOwner } } }
-            url
-            title
-            author { login, __typename }
-            reviews(first: 50) { nodes { author { login, __typename } } }
-            comments(first: 50) { nodes { author { login, __typename } } }
-            commits(first: 100) {
-                totalCount
-                nodes {
-                    commit {
-                        message
-                        author { email user { login } }
-                        committer { email user { login } }
-                    }
-                }
-            }
-        }
-    }
-}
-"""
+GRAPHQL_PR_CONTRIBUTORS = (
+    "query($owner: String!, $repo: String!, $pr_number: Int!) { repository(owner: $owner, name: $repo) { "
+    "pullRequest(number: $pr_number) { closingIssuesReferences(first: 50) { nodes { number repository { nameWithOwner } } } "
+    "url title author { login, __typename } reviews(first: 50) { nodes { author { login, __typename } } } "
+    "comments(first: 50) { nodes { author { login, __typename } } } commits(first: 100) { totalCount nodes { "
+    "commit { message author { email user { login } } committer { email user { login } } } } } } } }"
+)
 
-GRAPHQL_UPDATE_DISCUSSION = """
-mutation($discussionId: ID!, $title: String!, $body: String!) {
-    updateDiscussion(input: {discussionId: $discussionId, title: $title, body: $body}) {
-        discussion {
-            id
-        }
-    }
-}
-"""
-
-GRAPHQL_CLOSE_DISCUSSION = """
-mutation($discussionId: ID!) {
-    closeDiscussion(input: {discussionId: $discussionId}) {
-        discussion {
-            id
-        }
-    }
-}
-"""
-
-GRAPHQL_LOCK_DISCUSSION = """
-mutation($lockableId: ID!) {
-    lockLockable(input: {lockableId: $lockableId}) {
-        lockedRecord {
-            ... on Discussion {
-                id
-            }
-        }
-    }
-}
-"""
-
-GRAPHQL_ADD_DISCUSSION_COMMENT = """
-mutation($discussionId: ID!, $body: String!) {
-    addDiscussionComment(input: {discussionId: $discussionId, body: $body}) {
-        comment {
-            id
-        }
-    }
-}
-"""
-
-GRAPHQL_ADD_LABELS_TO_DISCUSSION = """
-mutation($labelableId: ID!, $labelIds: [ID!]!) {
-    addLabelsToLabelable(input: {labelableId: $labelableId, labelIds: $labelIds}) {
-        labelable {
-            ... on Discussion {
-                id
-            }
-        }
-    }
-}
-"""
+GRAPHQL_UPDATE_DISCUSSION = "mutation($discussionId: ID!, $title: String!, $body: String!) { updateDiscussion(input: {discussionId: $discussionId, title: $title, body: $body}) { discussion { id } } }"
+GRAPHQL_CLOSE_DISCUSSION = (
+    "mutation($discussionId: ID!) { closeDiscussion(input: {discussionId: $discussionId}) { discussion { id } } }"
+)
+GRAPHQL_LOCK_DISCUSSION = "mutation($lockableId: ID!) { lockLockable(input: {lockableId: $lockableId}) { lockedRecord { ... on Discussion { id } } } }"
+GRAPHQL_ADD_DISCUSSION_COMMENT = "mutation($discussionId: ID!, $body: String!) { addDiscussionComment(input: {discussionId: $discussionId, body: $body}) { comment { id } } }"
+GRAPHQL_ADD_LABELS_TO_DISCUSSION = "mutation($labelableId: ID!, $labelIds: [ID!]!) { addLabelsToLabelable(input: {labelableId: $labelableId, labelIds: $labelIds}) { labelable { ... on Discussion { id } } } }"
 
 
 class Action:
@@ -224,13 +161,12 @@ class Action:
 
     def is_org_member(self, username: str) -> bool:
         """Checks if a user is a member of the organization."""
-        for key in ("comment", "issue", "pull_request", "discussion"):
-            item = self.event_data.get(key) or {}
-            if (item.get("user") or {}).get("login") == username and item.get("author_association") in {
-                "OWNER",
-                "MEMBER",
-            }:
-                return True
+        if any(
+            ((item := self.event_data.get(k) or {}).get("user") or {}).get("login") == username
+            and item.get("author_association") in {"OWNER", "MEMBER"}
+            for k in ("comment", "issue", "pull_request", "discussion")
+        ):
+            return True
         return self.get(f"{GITHUB_API_URL}/orgs/{self.owner}/members/{username}").status_code == 204
 
     def should_skip_pr_author(self) -> bool:
@@ -284,24 +220,20 @@ class Action:
             json_resp = self.get(url)
             files = json_resp.json().get("files") if json_resp.status_code == 200 else None
             if isinstance(files, list) and 0 < len(files) < 300:
-                chunks, skipped, incomplete = [], [], False
+                chunks, skipped = [], []
                 for f in files:
-                    name = f.get("filename") or ""
-                    if not name:
+                    if not (name := f.get("filename")):
                         continue
                     if should_skip_file(name):
                         skipped.append(name)
-                        continue
-                    prev = f.get("previous_filename") or name
-                    mode = "new file mode 100644\n" if f.get("status") == "added" else ""
-                    if patch := f.get("patch"):
-                        chunks.append(f"diff --git a/{prev} b/{name}\n{mode}--- a/{prev}\n+++ b/{name}\n{patch}")
-                    elif f.get("changes") == 0:
-                        chunks.append(f"diff --git a/{prev} b/{name}\n{mode}".rstrip("\n"))
+                    elif (patch := f.get("patch")) or f.get("changes") == 0:
+                        prev = f.get("previous_filename") or name
+                        mode = "new file mode 100644\n" if f.get("status") == "added" else ""
+                        body = f"--- a/{prev}\n+++ b/{name}\n{patch}" if patch else ""
+                        chunks.append(f"diff --git a/{prev} b/{name}\n{mode}{body}".rstrip("\n"))
                     else:  # non-excluded file with omitted text changes: fail closed so approval is never granted
-                        incomplete = True
                         break
-                if not incomplete:
+                else:
                     self._pr_diff_cache = ("\n".join(chunks), sorted(set(skipped)))
                     return self._pr_diff_cache
             diff = "ERROR: PR diff exceeds GitHub's 20,000 line limit, unable to retrieve diff."
@@ -401,21 +333,11 @@ class Action:
         self, number: int, node_id: str, issue_type: str, title: str | None = None, body: str | None = None
     ):
         """Updates the title and/or body of an issue, pull request, or discussion."""
+        fields = {k: v for k, v in (("title", title), ("body", body)) if v}
         if issue_type == "discussion":
-            variables = {"discussionId": node_id}
-            if title:
-                variables["title"] = title
-            if body:
-                variables["body"] = body
-            self.graphql_request(GRAPHQL_UPDATE_DISCUSSION, variables=variables)
+            self.graphql_request(GRAPHQL_UPDATE_DISCUSSION, variables={"discussionId": node_id, **fields})
         else:
-            url = f"{GITHUB_API_URL}/repos/{self.repository}/issues/{number}"
-            data = {}
-            if title:
-                data["title"] = title
-            if body:
-                data["body"] = body
-            self.patch(url, json=data)
+            self.patch(f"{GITHUB_API_URL}/repos/{self.repository}/issues/{number}", json=fields)
 
     def close_item(self, number: int, node_id: str, issue_type: str):
         """Closes an issue, pull request, or discussion."""

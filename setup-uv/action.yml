@@ -36,23 +36,14 @@ runs:
         # Put the newest matching tool cache Python for this runner architecture on PATH so uv uses it without downloading
         shopt -s nullglob
         arch=$(printf '%s' "${RUNNER_ARCH:-}" | tr '[:upper:]' '[:lower:]')
-        if [ -n "$arch" ]; then
-          raw=("$RUNNER_TOOL_CACHE/Python/${PYTHON_VERSION:-3}/$arch" "$RUNNER_TOOL_CACHE/Python/${PYTHON_VERSION:-3}".*/"$arch")
-        else
-          raw=("$RUNNER_TOOL_CACHE/Python/${PYTHON_VERSION:-3}"/*64 "$RUNNER_TOOL_CACHE/Python/${PYTHON_VERSION:-3}".*/*64)
-        fi
-        candidates=()
-        for c in "${raw[@]}"; do
-          [ -d "$c" ] || continue
-          if [ -z "$PYTHON_VERSION" ]; then
-            # Exclude pre-release Python directories (e.g. 3.15.0-alpha.1) when no explicit version was requested
-            ver=$(basename "$(dirname "$c")")
-            case "$ver" in *[!0-9.]*) continue ;; esac
-          fi
-          candidates+=("$c")
-        done
-        dir=""
-        [ ${#candidates[@]} -gt 0 ] && dir=$(printf '%s\n' "${candidates[@]}" | sort -V | tail -1)
+        arch_glob="${arch:-*64}"
+        dir=$(
+          for c in "$RUNNER_TOOL_CACHE/Python/${PYTHON_VERSION:-3}"{,.*}/$arch_glob; do
+            [ -d "$c" ] || continue
+            [ -z "$PYTHON_VERSION" ] && [[ "$(basename "$(dirname "$c")")" == *[!0-9.]* ]] && continue
+            printf '%s\n' "$c"
+          done | sort -V | tail -1
+        )
         if [ -n "$dir" ] && [ -d "$dir/bin" ]; then echo "$dir/bin" >> "$GITHUB_PATH"; elif [ -n "$dir" ] && [ -d "$dir" ]; then echo "$dir" >> "$GITHUB_PATH"; fi
 
     - name: Install latest uv

@@ -20,6 +20,7 @@ from .utils import (
     format_skipped_files_note,
     get_agent_response,
     get_review_model,
+    json_schema_format,
     parse_diff_path,
     remove_html_comments,
     sanitize_ai_text,
@@ -47,25 +48,12 @@ def _clip_tool_output(text: str, limit: int = MAX_TOOL_OUTPUT_CHARS) -> str:
     return text if len(text) <= limit else f"{text[:limit].rstrip()}\n... (truncated)"
 
 
-def _split_lines(text: str) -> list[str]:
-    """Split text on LF/CRLF only so line numbers match Git diff counters."""
-    lines = text.replace("\r\n", "\n").split("\n")
-    return lines[:-1] if lines and lines[-1] == "" else lines
-
-
 def _match_glob(path: str, pattern: str | None) -> bool:
-    """Match a repo-relative path against a glob, supporting `**/` for zero or more directories."""
+    """Match a repo-relative path against a glob, supporting `**/` for zero directories."""
     if not pattern:
         return True
-    pat = pattern[2:] if pattern.startswith("./") else pattern
-    if pat.endswith("/"):
-        pat += "*"
-    candidates = [pat]
-    while "**/" in candidates[-1]:
-        candidates.append(candidates[-1].replace("**/", "", 1))
-    if pat.count("**/") > 1:
-        candidates.append(pat[::-1].replace("/**", "", 1)[::-1])
-    return any(fnmatch(path, c) for c in candidates)
+    pat = (pattern[2:] if pattern.startswith("./") else pattern) + ("*" if pattern.endswith("/") else "")
+    return fnmatch(path, pat) or ("**/" in pat and fnmatch(path, pat.replace("**/", "")))
 
 
 def _head_blobs(event: Action | None, head_sha: str | None, local_checkout: bool) -> tuple[dict[str, int], bool]:
@@ -74,18 +62,35 @@ def _head_blobs(event: Action | None, head_sha: str | None, local_checkout: bool
         result = subprocess.run(
             ["git", "ls-tree", "-rlz", head_sha], capture_output=True, text=True, errors="ignore", check=True
         )
-        blobs = {}
-        for entry in result.stdout.split("\0"):
-            meta, _, path = entry.partition("\t")
-            if path and meta.split()[1] == "blob":
-                blobs[path] = int(meta.split()[-1])
-        return blobs, False
+        return {
+            path: int(meta.split()[-1])
+            for entry in result.stdout.split("\0")
+            for meta, _, path in (entry.partition("\t"),)
+            if path and meta.split()[1] == "blob"
+        }, False
     response = event.get(f"{GITHUB_API_URL}/repos/{event.repository}/git/trees/{head_sha}?recursive=1")
     if response.status_code != 200:
         raise RuntimeError(f"list_files failed: HTTP {response.status_code}")
     payload = response.json()
-    blobs = {t["path"]: t.get("size") or 0 for t in payload.get("tree", []) if t.get("type") == "blob"}
-    return blobs, bool(payload.get("truncated"))
+    return {t["path"]: t.get("size") or 0 for t in payload.get("tree", []) if t.get("type") == "blob"}, bool(
+        payload.get("truncated")
+    )
+
+
+def _blob_size(
+    event: Action | None, sha: str, path: str, blobs: dict[str, int], truncated: bool, limit: int
+) -> int | None:
+    """Return byte size of `path` at `sha`, or None if absent (querying Contents API only when truncated)."""
+    if path in blobs:
+        return blobs[path]
+    if not (truncated and event):
+        return None
+    r = event.get(
+        f"{GITHUB_API_URL}/repos/{event.repository}/contents/{quote(path)}?ref={sha}", expected_status=[200, 403, 404]
+    )
+    if r.status_code == 200 and isinstance(meta := r.json(), dict):
+        return meta.get("size") or 0
+    return limit + 1 if r.status_code == 403 and "too_large" in (r.text or "") else None
 
 
 def _clip(text: str, limit: int | None) -> str:
@@ -214,7 +219,7 @@ def _read_head_file(event: Action, head_sha: str | None, local_checkout: bool, p
 def _split_augmented_diff_by_file(augmented_diff: str) -> dict[str, list[str]]:
     """Split an augmented diff into per-file chunks."""
     chunks, current_file = {}, None
-    for line in _split_lines(augmented_diff):
+    for line in augmented_diff.split("\n"):
         if line.startswith("diff --git"):
             current_file = parse_diff_path(line)
             if current_file:
@@ -225,7 +230,6 @@ def _split_augmented_diff_by_file(augmented_diff: str) -> dict[str, list[str]]:
 
 
 def _find_oversized_added_files(
-    diff_files: dict,
     diff_chunks: dict[str, list[str]],
     skipped_files: list[str],
     event: Action | None,
@@ -235,62 +239,36 @@ def _find_oversized_added_files(
     limit: int = 1_000_000,
 ) -> list[tuple[str, int]]:
     """Return newly added files larger than `limit` bytes as `(path, size)` pairs."""
-    oversized = {}
-    for path, sides in diff_files.items():
-        if any(line.startswith("new file mode") for line in diff_chunks.get(path, ())[:4]):
-            size = sum(len(text.encode()) + 1 for text in sides["RIGHT"].values())
-            if size > limit:
-                oversized[path] = size
-    added_binaries = {
-        path
-        for path, lines in diff_chunks.items()
-        if path not in diff_files and any(line.startswith("new file mode") for line in lines[:4])
-    }
-    candidates = list(dict.fromkeys([*skipped_files, *sorted(added_binaries)]))
+    added = {p for p, lines in diff_chunks.items() if any(line.startswith("new file mode") for line in lines[:4])}
+    candidates = list(dict.fromkeys([*sorted(added), *skipped_files]))
     if not candidates or not head_sha or (not local_checkout and not event):
-        return sorted(oversized.items())
-
+        return []
     try:
         blobs, truncated = _head_blobs(event, head_sha, local_checkout)
         if blob_cache is not None:
             blob_cache.append((blobs, truncated))
-        sizes = {p: blobs[p] for p in candidates if p in blobs}
-        if truncated and event:  # recursive tree API omits entries past 100k; check missing candidates directly
-            for p in candidates:
-                if p in sizes:
-                    continue
-                r = event.get(
-                    f"{GITHUB_API_URL}/repos/{event.repository}/contents/{quote(p)}?ref={head_sha}",
-                    expected_status=[200, 403, 404],
-                )
-                if r.status_code == 200 and isinstance(meta := r.json(), dict):
-                    sizes[p] = meta.get("size") or 0
-                elif r.status_code == 403 and "too_large" in (r.text or ""):
-                    sizes[p] = limit + 1
-        large = {p: sz for p, sz in sizes.items() if sz > limit}
-        if (skipped_large := [p for p in large if p not in added_binaries]) and (
+        large = {
+            p: sz
+            for p in candidates
+            if (sz := _blob_size(event, head_sha, p, blobs, truncated, limit)) is not None and sz > limit
+        }
+        if (skipped_large := [p for p in large if p not in added]) and (
             base_sha := ((event.pr or {}).get("base") or {}).get("sha") if event else None
         ):
             try:
-                base_blobs, base_truncated = _head_blobs(
+                base_blobs, base_trunc = _head_blobs(
                     event, base_sha, local_checkout and _verified_local_checkout(base_sha)
                 )
-                for p in skipped_large:
-                    if p in base_blobs:
-                        large.pop(p, None)
-                    elif base_truncated and event:
-                        r = event.get(
-                            f"{GITHUB_API_URL}/repos/{event.repository}/contents/{quote(p)}?ref={base_sha}",
-                            expected_status=[200, 403, 404],
-                        )
-                        if r.status_code == 200 or (r.status_code == 403 and "too_large" in (r.text or "")):
-                            large.pop(p, None)
+                large = {
+                    p: sz
+                    for p, sz in large.items()
+                    if p not in skipped_large or _blob_size(event, base_sha, p, base_blobs, base_trunc, limit) is None
+                }
             except Exception:
                 pass
-        oversized.update(large)
+        return sorted(large.items())
     except Exception:
-        pass
-    return sorted(oversized.items())
+        return []
 
 
 def build_review_agent_tools(
@@ -327,26 +305,27 @@ def build_review_agent_tools(
 
     def read_file(path: str, start_line=None, end_line=None) -> str:
         """Read a bounded line range from a file at the PR head."""
-        if should_skip_file(path):
-            return f"{path} is skipped because it is generated, vendored, or too large."
         try:
-            text = _read_head_file(event, head_sha, local_checkout, path)
+            text = None if should_skip_file(path) else _read_head_file(event, head_sha, local_checkout, path)
+            if should_skip_file(path) or (text is not None and len(text) > 500_000):
+                raise OverflowError(path)
         except OverflowError:
             return f"{path} is skipped because it is generated, vendored, or too large."
         except ValueError:
             return f"{path} is not a readable file at the PR head."
         if text is None:
             return f"{path} does not exist at the PR head."
-        if len(text) > 500_000:
-            return f"{path} is skipped because it is generated, vendored, or too large."
-        lines = _split_lines(text)
+        lines = text.replace("\r\n", "\n").split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
         start = max(1, int(start_line or 1))
         end = min(len(lines), int(end_line or len(lines)), start + MAX_TOOL_FILE_LINES - 1)
         if end < start:
             return f"{path} has no lines in requested range {start}-{end}."
         numbered = "\n".join(f"{i:>5}: {lines[i - 1]}" for i in range(start, end + 1))
-        suffix = f" (of {len(lines)} lines)" if end < len(lines) else ""
-        return _clip_tool_output(f"{path}:{start}-{end}{suffix}\n{numbered}")
+        return _clip_tool_output(
+            f"{path}:{start}-{end}{f' (of {len(lines)} lines)' if end < len(lines) else ''}\n{numbered}"
+        )
 
     def list_files(path_glob=None) -> str:
         """List files at the PR head matching an optional glob."""
@@ -391,19 +370,20 @@ def build_review_agent_tools(
 
     def list_changed_files(path_glob=None) -> str:
         """List changed files in this PR with added/removed line counts."""
-        rows = []
-        for path in sorted(diff_files):
-            if not _match_glob(path, path_glob):
-                continue
-            sides = diff_files[path]
-            rows.append(f"{path} (+{len(sides['RIGHT'])}/-{len(sides['LEFT'])})")
         skipped_set = set(skipped_files or [])
-        rows.extend(f"{path} (diff omitted)" for path in skipped_files or [] if _match_glob(path, path_glob))
-        rows.extend(
-            f"{path} (rename/mode/binary change)"
-            for path in sorted(diff_chunks)
-            if path not in diff_files and path not in skipped_set and _match_glob(path, path_glob)
-        )
+        rows = [
+            *(
+                f"{p} (+{len(diff_files[p]['RIGHT'])}/-{len(diff_files[p]['LEFT'])})"
+                for p in sorted(diff_files)
+                if _match_glob(p, path_glob)
+            ),
+            *(f"{p} (diff omitted)" for p in skipped_files or [] if _match_glob(p, path_glob)),
+            *(
+                f"{p} (rename/mode/binary change)"
+                for p in sorted(diff_chunks)
+                if p not in diff_files and p not in skipped_set and _match_glob(p, path_glob)
+            ),
+        ]
         return _clip_tool_output("\n".join(rows)) if rows else "No changed files found."
 
     def read_diff(path: str, start_line=None, end_line=None) -> str:
@@ -430,133 +410,84 @@ def build_review_agent_tools(
                         for c in event.paginate(url, hard=True)
                     ]
                 )
-            disc_entries = discussion[0] if discussion else []
-        disc_section = ""
-        if disc_entries:
-            kept, dropped = _fit(disc_entries, MAX_TOOL_OUTPUT_CHARS // 4)
-            note = f" ({dropped} older comment(s) omitted for length)" if dropped else ""
-            disc_section = f"### PR discussion comments{note}\n" + "\n".join(kept)
-        history_budget = MAX_TOOL_OUTPUT_CHARS - (len(disc_section) + 2 if disc_section else 0)
-        parts = [p for p in (_format_review_history(review_history, budget=history_budget), disc_section) if p]
-        return _clip_tool_output("\n\n".join(parts))
+        kept, dropped = _fit(discussion[0] if discussion else [], MAX_TOOL_OUTPUT_CHARS // 4)
+        disc = (
+            f"### PR discussion comments{f' ({dropped} older comment(s) omitted for length)' if dropped else ''}\n"
+            + "\n".join(kept)
+            if kept
+            else ""
+        )
+        hist = _format_review_history(review_history, budget=MAX_TOOL_OUTPUT_CHARS - (len(disc) + 2 if disc else 0))
+        return _clip_tool_output("\n\n".join(p for p in (hist, disc) if p))
 
-    tools = [
-        {"type": "web_search"},
-        {
+    def _tool(name: str, description: str, **props) -> dict:
+        return {
             "type": "function",
-            "name": "list_changed_files",
-            "description": (
-                "List changed paths, including files with omitted diffs. Use this when the PR has many "
-                "files or the initial diff is truncated so every changed file can be considered."
-            ),
+            "name": name,
+            "description": description,
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "path_glob": {"type": ["string", "null"], "description": "Optional changed-file glob, or null."},
-                },
-                "required": ["path_glob"],
+                "properties": props,
+                "required": list(props),
                 "additionalProperties": False,
             },
             "strict": True,
-        },
-        {
-            "type": "function",
-            "name": "read_diff",
-            "description": (
-                "Read the line-numbered augmented diff for one changed file. Use this to inspect changed hunks that "
-                "were not included in the initial prompt or to recover exact R/L line numbers for inline comments."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Changed file path from list_changed_files."},
-                    "start_line": {"type": ["integer", "null"], "description": "1-based diff output line, or null."},
-                    "end_line": {"type": ["integer", "null"], "description": "1-based diff output line, or null."},
-                },
-                "required": ["path", "start_line", "end_line"],
-                "additionalProperties": False,
+        }
+
+    def _p(ptype, description: str) -> dict:
+        return {"type": ptype, "description": description}
+
+    specs = [
+        (
+            list_changed_files,
+            "List changed paths, including files with omitted diffs. Use this when the PR has many files or the initial diff is truncated so every changed file can be considered.",
+            {"path_glob": _p(["string", "null"], "Optional changed-file glob, or null.")},
+        ),
+        (
+            read_diff,
+            "Read the line-numbered augmented diff for one changed file. Use this to inspect changed hunks that were not included in the initial prompt or to recover exact R/L line numbers for inline comments.",
+            {
+                "path": _p("string", "Changed file path from list_changed_files."),
+                "start_line": _p(["integer", "null"], "1-based diff output line, or null."),
+                "end_line": _p(["integer", "null"], "1-based diff output line, or null."),
             },
-            "strict": True,
-        },
-        {
-            "type": "function",
-            "name": "read_pr_conversation",
-            "description": (
-                "Read every earlier review of this PR in full - their summaries, inline findings, and the replies "
-                "to them - plus the PR discussion comments. Use this before repeating, contradicting, or "
-                "reversing an earlier finding, and whenever the PRIOR REVIEWS excerpt in the prompt is truncated."
-            ),
-            "parameters": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
-            "strict": True,
-        },
-        {
-            "type": "function",
-            "name": "read_file",
-            "description": (
-                "Read a bounded line range from a repository file at the PR head, including unchanged files such as "
-                "pyproject.toml, tests, configs, and shared helpers. Use this to verify changed code or nearby "
-                "definitions before making a review finding."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Repository-relative file path."},
-                    "start_line": {"type": ["integer", "null"], "description": "1-based first line, or null."},
-                    "end_line": {"type": ["integer", "null"], "description": "1-based last line, or null."},
-                },
-                "required": ["path", "start_line", "end_line"],
-                "additionalProperties": False,
+        ),
+        (
+            read_pr_conversation,
+            "Read every earlier review of this PR in full - their summaries, inline findings, and the replies to them - plus the PR discussion comments. Use this before repeating, contradicting, or reversing an earlier finding, and whenever the PRIOR REVIEWS excerpt in the prompt is truncated.",
+            {},
+        ),
+        (
+            read_file,
+            "Read a bounded line range from a repository file at the PR head, including unchanged files such as pyproject.toml, tests, configs, and shared helpers. Use this to verify changed code or nearby definitions before making a review finding.",
+            {
+                "path": _p("string", "Repository-relative file path."),
+                "start_line": _p(["integer", "null"], "1-based first line, or null."),
+                "end_line": _p(["integer", "null"], "1-based last line, or null."),
             },
-            "strict": True,
-        },
-        {
-            "type": "function",
-            "name": "search_repo",
-            "description": (
-                "Search the checked-out repository. Use focused literal strings to find related "
-                "definitions, dependencies, tests, config, or prior patterns before deciding whether a diff hunk is "
-                "wrong."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "Literal string to search for."},
-                    "path_glob": {"type": ["string", "null"], "description": "Optional glob, or null."},
-                },
-                "required": ["query", "path_glob"],
-                "additionalProperties": False,
+        ),
+        (
+            search_repo,
+            "Search the checked-out repository. Use focused literal strings to find related definitions, dependencies, tests, config, or prior patterns before deciding whether a diff hunk is wrong.",
+            {
+                "query": _p("string", "Literal string to search for."),
+                "path_glob": _p(["string", "null"], "Optional glob, or null."),
             },
-            "strict": True,
-        },
-        {
-            "type": "function",
-            "name": "list_files",
-            "description": "List repository files matching an optional glob when you need to locate related files.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path_glob": {"type": ["string", "null"], "description": "Optional glob, or null."},
-                },
-                "required": ["path_glob"],
-                "additionalProperties": False,
-            },
-            "strict": True,
-        },
+        ),
+        (
+            list_files,
+            "List repository files matching an optional glob when you need to locate related files.",
+            {"path_glob": _p(["string", "null"], "Optional glob, or null.")},
+        ),
     ]
-    handlers = {
-        "list_changed_files": list_changed_files,
-        "read_diff": read_diff,
-        "read_file": read_file,
-        "read_pr_conversation": read_pr_conversation,
-        "search_repo": search_repo,
-        "list_files": list_files,
-    }
-    if not local_checkout:  # repo text search needs a checkout of the PR head; drop it instead of returning empty
-        tools = [t for t in tools if t.get("name") != "search_repo"]
-        del handlers["search_repo"]
-    if not (review_history.get("reviews") or review_history.get("others") or review_history.get("replies")):
-        tools = [t for t in tools if t.get("name") != "read_pr_conversation"]
-        del handlers["read_pr_conversation"]
+    has_history = bool(review_history.get("reviews") or review_history.get("others") or review_history.get("replies"))
+    active = [
+        (fn, desc, props)
+        for fn, desc, props in specs
+        if (local_checkout or fn is not search_repo) and (has_history or fn is not read_pr_conversation)
+    ]
+    tools = [{"type": "web_search"}, *(_tool(fn.__name__, desc, **props) for fn, desc, props in active)]
+    handlers = {fn.__name__: fn for fn, _, _ in active}
     return tools, handlers
 
 
@@ -667,13 +598,7 @@ def generate_pr_review(
     guidelines_section = get_repo_guidelines(review_model, event, head_sha, local_checkout)
     blob_cache = []
     oversized_added_files = _find_oversized_added_files(
-        diff_files,
-        _split_augmented_diff_by_file(augmented_diff),
-        skipped_files,
-        event,
-        head_sha,
-        local_checkout,
-        blob_cache,
+        _split_augmented_diff_by_file(augmented_diff), skipped_files, event, head_sha, local_checkout, blob_cache
     )
 
     # Carry prior reviews and human comments forward so findings are not repeated, contradicted, or silently reversed
@@ -688,14 +613,12 @@ def generate_pr_review(
 
     diff_budget = max(1000, REVIEW_PROMPT_CHARS - len(guidelines_section) - len(history_section))
     diff_truncated = len(augmented_diff) > diff_budget
-    if diff_truncated:
-        cut = augmented_diff.rfind("\n", 0, diff_budget)
-        diff_excerpt = (
-            augmented_diff[: cut if cut > 0 else diff_budget]
-            + "\n... (diff truncated; use list_changed_files and read_diff for remaining files)"
-        )
-    else:
-        diff_excerpt = augmented_diff
+    cut = augmented_diff.rfind("\n", 0, diff_budget) if diff_truncated else -1
+    diff_excerpt = (
+        f"{augmented_diff[: cut if cut > 0 else diff_budget]}\n... (diff truncated; use list_changed_files and read_diff)"
+        if diff_truncated
+        else augmented_diff
+    )
     oversized_note = (
         "\n\nOVERSIZED ADDED FILES (> 1 MB — DO NOT APPROVE):\n"
         + "\n".join(f"- `{p}` ({sz / 1_000_000:.2f} MB)" for p, sz in oversized_added_files)
@@ -781,12 +704,11 @@ def generate_pr_review(
     stats_line = (
         f"Files with reviewable diffs: {len(file_list)} "
         f"({', '.join(file_list[:30])}{'...' if len(file_list) > 30 else ''}), Lines: {lines_changed}"
-    )
-    large_note = (
-        "\nLarge PR: the diff below is truncated. "
-        "Use list_changed_files and read_diff to inspect changed files not shown in the initial prompt."
-        if diff_truncated
-        else ""
+        + (
+            "\nLarge PR: the diff below is truncated. Use list_changed_files and read_diff for remaining files."
+            if diff_truncated
+            else ""
+        )
     )
 
     messages = [
@@ -797,7 +719,7 @@ def generate_pr_review(
                 f"Review this PR in https://github.com/{repository}:\n\n"
                 f"TITLE:\n{pr_title}\n\n"
                 f"BODY:\n{remove_html_comments(pr_description or '')[:8000]}\n\n"
-                f"{stats_line}{large_note}{oversized_note}\n\n"
+                f"{stats_line}{oversized_note}\n\n"
                 f"{guidelines_section}"
                 f"{history_section}"
                 f"DIFF:\n{diff_excerpt}{format_skipped_files_note(skipped_files)}\n\n"
@@ -812,38 +734,36 @@ def generate_pr_review(
         print(f"\nUser prompt ({len(messages[1]['content'])} chars):\n{messages[1]['content']}\n")
 
     try:
-        schema = {
-            "type": "object",
-            "properties": {
+        comment_props = {
+            "file": {"type": "string"},
+            "line": {"type": "integer"},
+            "side": {"type": "string", "enum": ["LEFT", "RIGHT"]},
+            "severity": {"type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "SUGGESTION"]},
+            "message": {"type": "string"},
+            "start_line": {"type": ["integer", "null"]},
+            "suggestion": {"type": ["string", "null"]},
+        }
+        text_format = json_schema_format(
+            "pr_review",
+            {
                 "comments": {
                     "type": "array",
                     "items": {
                         "type": "object",
-                        "properties": {
-                            "file": {"type": "string"},
-                            "line": {"type": "integer"},
-                            "side": {"type": "string", "enum": ["LEFT", "RIGHT"]},
-                            "severity": {"type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "SUGGESTION"]},
-                            "message": {"type": "string"},
-                            "start_line": {"type": ["integer", "null"]},
-                            "suggestion": {"type": ["string", "null"]},
-                        },
-                        "required": ["file", "line", "side", "severity", "message", "start_line", "suggestion"],
+                        "properties": comment_props,
+                        "required": list(comment_props),
                         "additionalProperties": False,
                     },
                 },
                 "summary": {"type": "string"},
             },
-            "required": ["comments", "summary"],
-            "additionalProperties": False,
-        }
-
+        )
         tools, tool_handlers = build_review_agent_tools(
             diff_files, augmented_diff, event, head_sha, local_checkout, review_history, skipped_files, blob_cache
         )
         response = get_agent_response(
             messages,
-            text_format={"format": {"type": "json_schema", "name": "pr_review", "strict": True, "schema": schema}},
+            text_format=text_format,
             model=review_model,
             reasoning_effort="high",
             tools=tools,
@@ -861,8 +781,6 @@ def generate_pr_review(
                 c["message"] = sanitize_ai_text(c["message"])
 
         print(json.dumps(response, indent=2))
-
-        # Count comments BEFORE filtering (for COMMENT vs APPROVE decision)
         comments_before_filtering = len(response.get("comments", []))
         print(f"AI generated {comments_before_filtering} comments")
 
@@ -871,67 +789,32 @@ def generate_pr_review(
         for c in response.get("comments", []):
             file_path, line_num = c.get("file") or "", c.get("line", 0)
             if file_path.startswith("./"):
-                file_path = file_path[2:]
-                c["file"] = file_path
-            start_line = c.get("start_line")
-            side = (c.get("side") or "RIGHT").upper()  # Default to RIGHT (added lines)
-
-            # Validate line numbers are in diff (check appropriate side)
-            if file_path not in diff_files:
-                print(f"Filtered out {file_path}:{line_num} (file not in diff)")
+                file_path = c["file"] = file_path[2:]
+            start_line, side = c.get("start_line"), (c.get("side") or "RIGHT").upper()
+            if file_path not in diff_files or line_num not in (side_map := diff_files[file_path].get(side, {})):
+                print(f"Filtered out {file_path}:{line_num} (side={side})")
                 continue
-
-            side_map = diff_files[file_path].get(side, {})
             hunk_map = diff_files[file_path].get("_HUNK", {}).get(side, {})
-
-            if line_num not in side_map:
-                available = {s: list(diff_files[file_path][s].keys())[:10] for s in ["RIGHT", "LEFT"]}
-                print(f"Filtered out {file_path}:{line_num} (side={side}, available: {available})")
-                continue
-
-            # GitHub rejects suggestions on removed lines
-            if side == "LEFT" and c.get("suggestion"):
-                print(f"Dropping suggestion for {file_path}:{line_num} - LEFT side doesn't support suggestions")
+            if c.get("suggestion") and (side == "LEFT" or start_line):  # GitHub rejects LEFT; single-line fixes only
                 c.pop("suggestion", None)
-
-            # Enforce same-hunk multi-line selection; drop suggestion if combined with start_line (single-line only)
-            if start_line:
-                if c.get("suggestion"):
-                    print(f"Dropping suggestion and start_line for {file_path}:{line_num} - single-line fixes only")
-                    c.pop("suggestion", None)
+                if side != "LEFT":
                     c.pop("start_line", None)
-                elif start_line >= line_num:
-                    print(f"Invalid start_line {start_line} >= line {line_num} for {file_path}, dropping start_line")
-                    c.pop("start_line", None)
-                elif start_line not in side_map:
-                    print(f"start_line {start_line} not in diff for {file_path}, dropping start_line")
-                    c.pop("start_line", None)
-                elif hunk_map.get(start_line) != hunk_map.get(line_num):
-                    print(
-                        f"start_line {start_line} not in same hunk as line {line_num} for {file_path}, dropping start_line"
-                    )
-                    c.pop("start_line", None)
-
-            # Deduplicate by line number and side, keeping the higher-severity finding
+            if (start_line := c.get("start_line")) and (
+                start_line >= line_num
+                or start_line not in side_map
+                or hunk_map.get(start_line) != hunk_map.get(line_num)
+            ):
+                c.pop("start_line", None)
             key = f"{file_path}:{side}:{line_num}"
             if key not in unique_comments or SEVERITY_RANK.get(c.get("severity"), 5) < SEVERITY_RANK.get(
                 unique_comments[key].get("severity"), 5
             ):
                 unique_comments[key] = c
-            else:
-                print(f"⚠️  AI duplicate for {key}: {c.get('severity')} - {(c.get('message') or '')[:60]}...")
 
-        filtered_comments = list(unique_comments.values())
-        filtered_comments.sort(
-            key=lambda c: (
-                SEVERITY_RANK.get(c.get("severity"), 5),
-                c.get("file") or "",
-                c.get("line", 0),
-            )
-        )
-        if len(filtered_comments) > MAX_REVIEW_COMMENTS:
-            print(f"Trimming comments from {len(filtered_comments)} to {MAX_REVIEW_COMMENTS}")
-            filtered_comments = filtered_comments[:MAX_REVIEW_COMMENTS]
+        filtered_comments = sorted(
+            unique_comments.values(),
+            key=lambda c: (SEVERITY_RANK.get(c.get("severity"), 5), c.get("file") or "", c.get("line", 0)),
+        )[:MAX_REVIEW_COMMENTS]
 
         response.update(
             {
@@ -944,7 +827,7 @@ def generate_pr_review(
                 "head_sha": head_sha,
             }
         )
-        print(f"Valid comments after filtering: {len(response['comments'])}")
+        print(f"Valid comments after filtering: {len(filtered_comments)}")
         return response
 
     except Exception as e:
@@ -977,32 +860,27 @@ def clear_previous_review(event: Action) -> tuple[dict, list[str], list[str]]:
     reviews_base = f"{GITHUB_API_URL}/repos/{event.repository}/pulls/{pr_number}/reviews"
     reviews = event.paginate(reviews_base, hard=True)
     owned = [
-        review
-        for review in reviews
+        r
+        for r in reviews
         if bot_username
-        and (review.get("user") or {}).get("login") == bot_username
-        and REVIEW_MARKER in (review.get("body") or "")
+        and (r.get("user") or {}).get("login") == bot_username
+        and REVIEW_MARKER in (r.get("body") or "")
     ]
-    other_reviews = [r for r in reviews if r not in owned]
-    comments_base = f"{GITHUB_API_URL}/repos/{event.repository}/pulls/{pr_number}/comments"
-    comments = event.paginate(comments_base, hard=True)
-    history = _build_review_history(owned, comments, bot_username, other_reviews)
-
-    owned_reviews = {review["id"] for review in owned}
+    comments = event.paginate(f"{GITHUB_API_URL}/repos/{event.repository}/pulls/{pr_number}/comments", hard=True)
+    history = _build_review_history(owned, comments, bot_username, [r for r in reviews if r not in owned])
+    owned_ids = {r["id"] for r in owned}
     dismiss_urls = [
-        f"{reviews_base}/{review['id']}/dismissals"
-        for review in owned
-        if review.get("state") in ("APPROVED", "CHANGES_REQUESTED")
+        f"{reviews_base}/{r['id']}/dismissals" for r in owned if r.get("state") in ("APPROVED", "CHANGES_REQUESTED")
     ]
-    replied_ids = {
-        comment.get("in_reply_to_id")
-        for comment in comments
-        if comment.get("in_reply_to_id") and (comment.get("user") or {}).get("login") != bot_username
+    replied = {
+        c["in_reply_to_id"]
+        for c in comments
+        if c.get("in_reply_to_id") and (c.get("user") or {}).get("login") != bot_username
     }
     stale = [
-        f"{GITHUB_API_URL}/repos/{event.repository}/pulls/comments/{comment['id']}"
-        for comment in comments
-        if comment.get("pull_request_review_id") in owned_reviews and comment.get("id") not in replied_ids
+        f"{GITHUB_API_URL}/repos/{event.repository}/pulls/comments/{c['id']}"
+        for c in comments
+        if c.get("pull_request_review_id") in owned_ids and c.get("id") not in replied
     ]
     return history, dismiss_urls, stale
 
@@ -1017,68 +895,47 @@ def post_review_summary(event: Action, review_data: dict, review_number: int = 1
     comments = review_data.get("comments", [])
     summary = review_data.get("summary") or ""
 
-    # Don't approve a fork or self-authored PR, or if error, oversized files, head moved, comments, or issues exist
-    is_fork = ((event.pr.get("head") or {}).get("repo") or {}).get("full_name") != event.repository
+    # Don't approve fork/self PRs, errors, oversized files, moved head, empty diffs, comments, or medium+ issues
     pr_author = (event.pr.get("user") or {}).get("login")
-    is_self_pr = bool(pr_author) and pr_author == event.get_username()
-    has_error = not summary or ERROR_MARKER in summary
-    has_evidence = bool(review_data.get("diff_files"))
-    has_inline_comments = review_data.get("comments_before_filtering", 0) > 0
-    has_issues = any(c.get("severity") not in ["LOW", "SUGGESTION", None] for c in comments)
-    has_oversized = bool(review_data.get("oversized_added_files"))
-    event_type = (
-        "COMMENT"
-        if (
-            is_fork
-            or is_self_pr
-            or has_error
-            or has_oversized
-            or head_moved
-            or not has_evidence
-            or has_inline_comments
-            or has_issues
-            or review_data.get("diff_truncated")
-        )
-        else "APPROVE"
+    block_approve = (
+        ((event.pr.get("head") or {}).get("repo") or {}).get("full_name") != event.repository
+        or (bool(pr_author) and pr_author == event.get_username())
+        or not summary
+        or ERROR_MARKER in summary
+        or bool(review_data.get("oversized_added_files"))
+        or head_moved
+        or not review_data.get("diff_files")
+        or review_data.get("comments_before_filtering", 0) > 0
+        or any(c.get("severity") not in ["LOW", "SUGGESTION", None] for c in comments)
+        or review_data.get("diff_truncated")
     )
+    event_type = "COMMENT" if block_approve else "APPROVE"
 
     title = REVIEW_MARKER if review_number < 2 else f"{REVIEW_MARKER} {review_number}"  # first review carries no number
     body = f"{title}\n\n{ACTIONS_CREDIT}\n\n{summary[:8000]}\n\n"
 
     # Log the same findings in the body, which survives the next review deleting the inline comments.
     findings, review_comments = [], []
-    for comment in comments:
-        file_path, line = comment["file"], comment["line"]
-        severity = comment.get("severity") or "SUGGESTION"
-        side = comment.get("side", "RIGHT")
-        label = f"{EMOJI_MAP.get(severity, '💭')} **{severity}**"
-        message = (comment.get("message") or "")[:3000]
-        findings.append(f"- {label} `{file_path}:{line}` {message.strip()}")
-        comment_body = f"{label}: {message}"
-
-        if (suggestion := comment.get("suggestion")) and len(suggestion) <= 3000 and "```" not in suggestion:
-            original_line = review_data.get("diff_files", {}).get(file_path, {}).get(side, {}).get(line)
-            if original_line and not suggestion[0].isspace():
-                indent = original_line[: len(original_line) - len(original_line.lstrip())]
+    for c in comments:
+        path, line, sev, side = c["file"], c["line"], c.get("severity") or "SUGGESTION", c.get("side", "RIGHT")
+        label, msg = f"{EMOJI_MAP.get(sev, '💭')} **{sev}**", (c.get("message") or "")[:3000]
+        findings.append(f"- {label} `{path}:{line}` {msg.strip()}")
+        comment_body = f"{label}: {msg}"
+        if (suggestion := c.get("suggestion")) and len(suggestion) <= 3000 and "```" not in suggestion:
+            orig = review_data.get("diff_files", {}).get(path, {}).get(side, {}).get(line)
+            if orig and not suggestion[0].isspace():
+                indent = orig[: len(orig) - len(orig.lstrip())]
                 suggestion = "\n".join(indent + s if s.strip() else s for s in suggestion.splitlines())
-            if suggestion != original_line:
+            if suggestion != orig:
                 comment_body += f"\n\n**Suggested change:**\n```suggestion\n{suggestion}\n```"
-
-        # Build comment with optional start_line for multi-line context
-        review_comment = {"path": file_path, "line": line, "body": comment_body, "side": side}
-        if (start_line := comment.get("start_line")) and start_line < line:
-            review_comment["start_line"] = start_line
-            review_comment["start_side"] = side
-
-        review_comments.append(review_comment)
+        rc = {"path": path, "line": line, "body": comment_body, "side": side}
+        if (start_line := c.get("start_line")) and start_line < line:
+            rc.update(start_line=start_line, start_side=side)
+        review_comments.append(rc)
 
     posted_summary = f"💬 Posted {len(comments)} inline comment{'s' if len(comments) != 1 else ''}"
-    fallback_summary = (
-        f"💬 {len(comments)} review finding{'s' if len(comments) != 1 else ''} (inline anchors rejected by GitHub)"
-    )
     if findings:
-        logged = "\n".join(findings)
-        body += f"<details><summary>{posted_summary}</summary>\n\n{logged}\n</details>\n"
+        body += f"<details><summary>{posted_summary}</summary>\n\n" + "\n".join(findings) + "\n</details>\n"
 
     if review_data.get("diff_truncated"):
         body += "\n⚠️ **Large PR**: Review focused on critical issues. Some details may not be covered.\n"
@@ -1094,7 +951,11 @@ def post_review_summary(event: Action, review_data: dict, review_number: int = 1
         if response.status_code != 422:
             return
         print("GitHub rejected the inline comments; posting the review body alone")
-        payload["body"] = payload["body"].replace(posted_summary, fallback_summary, 1)
+        payload["body"] = payload["body"].replace(
+            posted_summary,
+            f"💬 {len(comments)} review finding{'s' if len(comments) != 1 else ''} (inline anchors rejected by GitHub)",
+            1,
+        )
     event.post(url, json=payload, hard=True)
 
 

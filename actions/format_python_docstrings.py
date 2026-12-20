@@ -55,9 +55,6 @@ GOOGLE_SECTION_RX = re.compile(
 )
 NON_GOOGLE = {"numpy", "rest", "epydoc"}
 
-# Default directories to skip when discovering Python files (uses shared constant)
-EXCLUDED_DIR_NAMES = COMMON_EXCLUDED_DIRS
-
 
 def wrap_words(words: list[str], width: int, indent: int, min_words_per_line: int = 1) -> list[str]:
     """Wrap words to width with indent; optionally avoid very short orphan lines."""
@@ -288,19 +285,12 @@ def format_structured_block(lines: list[str], width: int, base: int) -> list[str
     return out
 
 
-def detect_opener(original_literal: str) -> tuple[str, str, bool]:
-    """Return (prefix, quotes, inline_hint) from the original string token safely."""
+def detect_opener(original_literal: str) -> tuple[str, str]:
+    """Return (prefix, quotes) from the original string token safely."""
     s = original_literal.lstrip()
-    i = 0
-    while i < len(s) and s[i] in "rRuUbBfF":
-        i += 1
-    quotes = '"""'
-    if i + 3 <= len(s) and s[i : i + 3] in ('"""', "'''"):
-        quotes = s[i : i + 3]
-    keep = "".join(ch for ch in s[:i] if ch in "rRuU")
-    j = i + len(quotes)
-    inline_hint = j < len(s) and s[j : j + 1] not in {"", "\n", "\r"}
-    return keep, quotes, inline_hint
+    body = s.lstrip("rRuUbBfF")
+    keep = "".join(ch for ch in s[: len(s) - len(body)] if ch in "rRuU")
+    return keep, body[:3] if body[:3] in ('"""', "'''") else '"""'
 
 
 def format_google(text: str, indent: int, width: int, quotes: str, prefix: str, start_newline: bool) -> str:
@@ -397,20 +387,12 @@ class Visitor(ast.NodeVisitor):
         """Skip module docstring; visit children."""
         self.generic_visit(node)
 
-    def visit_ClassDef(self, node):
-        """Visit class definition and handle its docstring."""
+    def _visit_def(self, node):
+        """Handle a class or function docstring and recurse into children."""
         self._handle(node)
         self.generic_visit(node)
 
-    def visit_FunctionDef(self, node):
-        """Visit function definition and handle its docstring."""
-        self._handle(node)
-        self.generic_visit(node)
-
-    def visit_AsyncFunctionDef(self, node):
-        """Visit async function definition and handle its docstring."""
-        self._handle(node)
-        self.generic_visit(node)
+    visit_ClassDef = visit_FunctionDef = visit_AsyncFunctionDef = _visit_def
 
     def _handle(self, node):
         """If first stmt is a string expr, schedule replacement."""
@@ -427,23 +409,18 @@ class Visitor(ast.NodeVisitor):
             if sl == el
             else "\n".join([self.src[sl][sc:], *self.src[sl + 1 : el], self.src[el][:ec]])
         )
-        prefix, quotes, _ = detect_opener(original)
-        stripped = original.lstrip()
-        i = 0
-        while i < len(stripped) and stripped[i] in "rRuUbBfF":
-            i += 1
+        prefix, quotes = detect_opener(original)
+        body = original.lstrip().lstrip("rRuUbBfF")
         # Extract raw source text so escape sequences (e.g. \\, \"\"\") are preserved rather than evaluated by AST
-        if stripped[i : i + 3] in ('"""', "'''") and stripped.endswith(stripped[i : i + 3]) and len(stripped) >= i + 6:
-            raw_content = stripped[i + 3 : -3]
+        if body[:3] in ('"""', "'''") and body.endswith(body[:3]) and len(body) >= 6:
+            raw_content = body[3:-3]
         elif (
-            stripped[i : i + 1] in ('"', "'")
-            and stripped.endswith(stripped[i : i + 1])
-            and len(stripped) >= i + 2
-            and "\\" not in stripped[i + 1 : -1]
-            and quotes not in stripped[i + 1 : -1]
-            and stripped[i : i + 1] not in stripped[i + 1 : -1]  # skip implicitly concatenated string literals
+            body[:1] in ('"', "'")
+            and body.endswith(body[:1])
+            and len(body) >= 2
+            and not any(x in body[1:-1] for x in ("\\", quotes, body[:1]))
         ):
-            raw_content = stripped[i + 1 : -1]
+            raw_content = body[1:-1]
         else:
             return
         if "r" not in prefix.lower() and ("\\\n" in raw_content or "\\\r" in raw_content):
@@ -485,28 +462,21 @@ def format_python_file(text: str, width: int = 120, start_newline: bool = False)
 
 
 def iter_py_files(paths: list[Path]) -> list[Path]:
-    """Expand input paths to unique *.py files, pruning common env/build/cache dirs using pathlib."""
+    """Expand input paths to unique *.py files, pruning common env/build/cache dirs."""
     out: list[Path] = []
-    stack: list[Path] = []
     for p in paths:
         if p.is_file() and p.suffix == ".py":
             out.append(p)
         elif p.is_dir():
-            stack.append(p)
-    while stack:
-        d = stack.pop()
-        try:
-            for child in d.iterdir():
-                name = child.name
-                if child.is_dir():
-                    if name in EXCLUDED_DIR_NAMES or name.endswith(".egg-info") or child.is_symlink():
-                        continue
-                    stack.append(child)
-                elif child.is_file() and child.suffix == ".py":
-                    out.append(child)
-        except Exception as e:
-            print(f"Failed to inspect {d}: {e}")
-            continue
+            for root, dirs, files in os.walk(p, followlinks=False):
+                dirs[:] = sorted(
+                    d
+                    for d in dirs
+                    if d not in COMMON_EXCLUDED_DIRS
+                    and not d.endswith(".egg-info")
+                    and not (Path(root) / d).is_symlink()
+                )
+                out.extend(Path(root) / f for f in sorted(files) if f.endswith(".py") and (Path(root) / f).is_file())
     return list(dict.fromkeys(sorted(out)))
 
 
@@ -527,47 +497,29 @@ def _process_file_worker(path: Path, width: int, check: bool, start_newline: boo
 
 def run(files: list[Path], width: int, check: bool, start_newline: bool, workers: int) -> tuple[int, int]:
     """Run processing serially or in parallel; returns (changed, errors)."""
-    if workers <= 1 or len(files) <= 1:
-        changed = errors = 0
-        for f in files:
-            p, status, msg = _process_file_worker(f, width, check, start_newline)
-            if status == 1:
-                print(f"  {p}")
-                changed += 1
-            elif status == 2:
-                print(f"  ❌ {p}: {msg}")
-                errors += 1
-        return changed, errors
+
+    def _iter_results():
+        if workers <= 1 or len(files) <= 1:
+            for f in files:
+                yield _process_file_worker(f, width, check, start_newline)
+        else:
+            with ProcessPoolExecutor(max_workers=workers) as ex:
+                for fut in as_completed(ex.submit(_process_file_worker, f, width, check, start_newline) for f in files):
+                    yield fut.result()
+
     changed = errors = 0
-    with ProcessPoolExecutor(max_workers=workers) as ex:
-        futs = {ex.submit(_process_file_worker, f, width, check, start_newline): f for f in files}
-        for fut in as_completed(futs):
-            p, status, msg = fut.result()
-            if status == 1:
-                print(f"  {p}")
-                changed += 1
-            elif status == 2:
-                print(f"  ❌ {p}: {msg}")
-                errors += 1
+    for p, status, msg in _iter_results():
+        if status == 1:
+            print(f"  {p}")
+            changed += 1
+        elif status == 2:
+            print(f"  ❌ {p}: {msg}")
+            errors += 1
     return changed, errors
 
 
 def parse_cli(argv: list[str]) -> tuple[list[Path], int, bool, bool]:
-    """Parse command-line arguments.
-
-    Processes CLI arguments to extract paths and formatting options. Supports '--check' for validation mode,
-    '--start-newline' to force docstring summaries on new lines, and '--line-width=N' to set maximum line width.
-    Non-flag arguments are treated as file or directory paths.
-
-    Args:
-        argv: List of command-line argument strings.
-
-    Returns:
-        paths: List of Path objects to process.
-        width: Maximum line width for formatting (default 120).
-        check: Bool for dry-run mode.
-        start_newline: Bool controlling docstring summary placement.
-    """
+    """Parse CLI flags (`--check`, `--start-newline`, `--line-width=N`) and target paths."""
     width, check, paths, start_newline = 120, False, [], False
     for a in argv:
         if a == "--check":
@@ -598,28 +550,20 @@ def main() -> None:
     workers = min(8, len(files), os.cpu_count() or 1)
     root = paths[0].resolve() if paths else Path.cwd().resolve()
     t0 = time.time()
-    action = "🔍 Checking" if check else "🔧 Formatting"
+    plural = lambda n, w: f"{n} {w}{'' if n == 1 else 's'}"
     print(
-        f"{action} {len(files)} file{'s' if len(files) != 1 else ''} in {root} with {workers} worker{'s' if workers != 1 else ''}"
+        f"{'🔍 Checking' if check else '🔧 Formatting'} {plural(len(files), 'file')} in {root} with {plural(workers, 'worker')}"
     )
     changed, nerr = run(files, width, check, start_newline, workers)
-    dur = time.time() - t0
-    if changed:
-        verb = "would be reformatted" if check else "reformatted"
-        unchanged = len(files) - changed - nerr
-        parts = [f"{changed} file{'s' if changed != 1 else ''} {verb}"]
-        if unchanged > 0:
-            parts.append(f"{unchanged} file{'s' if unchanged != 1 else ''} left unchanged")
-        if nerr:
-            parts.append(f"{nerr} error{'s' if nerr != 1 else ''}")
-        print(f"✅ {', '.join(parts)} ({dur:.1f}s)")
-        if check:
-            sys.exit(1)
-    else:
-        msg = f"{len(files) - nerr} file{'s' if (len(files) - nerr) != 1 else ''} left unchanged"
-        if nerr:
-            msg += f", {nerr} error{'s' if nerr != 1 else ''}"
-        print(f"✅ {msg} ({dur:.1f}s)")
+    dur, unchanged = time.time() - t0, len(files) - changed - nerr
+    parts = (
+        ([f"{plural(changed, 'file')} {'would be reformatted' if check else 'reformatted'}"] if changed else [])
+        + ([f"{plural(unchanged, 'file')} left unchanged"] if unchanged > 0 or not changed else [])
+        + ([plural(nerr, "error")] if nerr else [])
+    )
+    print(f"✅ {', '.join(parts)} ({dur:.1f}s)")
+    if changed and check:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

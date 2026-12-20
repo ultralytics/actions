@@ -14,6 +14,7 @@ from .utils import (
     format_skipped_files_dropdown,
     get_pr_open_response,
     get_response,
+    json_schema_format,
     remove_html_comments,
 )
 from .utils.common_utils import check_links_in_string
@@ -55,27 +56,25 @@ def apply_and_check_labels(event, number, node_id, issue_type, username, labels)
 
 def get_event_content(event) -> tuple[int, str, str, str, str, str, str]:
     """Extracts key information from GitHub event data for issues, pull requests, or discussions."""
-    data = event.event_data
-    name = event.event_name
-    action = data["action"]
-    if name == "issues":
-        item = data["issue"]
-        issue_type = "issue"
-    elif name in ["pull_request", "pull_request_target"]:
-        item = data["pull_request"]
-        issue_type = "pull request"
-    elif name == "discussion":
-        item = data["discussion"]
-        issue_type = "discussion"
-    else:
-        raise ValueError(f"Unsupported event type: {name}")
-
-    number = item["number"]
-    node_id = item.get("node_id") or item.get("id")
-    title = item["title"]
-    body = remove_html_comments(item.get("body") or "")
-    username = item["user"]["login"]
-    return number, node_id, title, body, username, issue_type, action
+    event_map = {
+        "issues": ("issue", "issue"),
+        "pull_request": ("pull_request", "pull request"),
+        "pull_request_target": ("pull_request", "pull request"),
+        "discussion": ("discussion", "discussion"),
+    }
+    if event.event_name not in event_map:
+        raise ValueError(f"Unsupported event type: {event.event_name}")
+    key, issue_type = event_map[event.event_name]
+    item = event.event_data[key]
+    return (
+        item["number"],
+        item.get("node_id") or item.get("id"),
+        item["title"],
+        remove_html_comments(item.get("body") or ""),
+        item["user"]["login"],
+        issue_type,
+        event.event_data["action"],
+    )
 
 
 def get_first_interaction_response(
@@ -145,18 +144,12 @@ Return the labels and final comment only.
         },
         {"role": "user", "content": prompt},
     ]
-    schema = {
-        "type": "object",
-        "properties": {
-            "labels": {"type": "array", "items": {"type": "string"}},
-            "first_comment": {"type": "string"},
-        },
-        "required": ["labels", "first_comment"],
-        "additionalProperties": False,
-    }
     response = get_response(
         messages,
-        text_format={"format": {"type": "json_schema", "name": "first_interaction", "strict": True, "schema": schema}},
+        text_format=json_schema_format(
+            "first_interaction",
+            {"labels": {"type": "array", "items": {"type": "string"}}, "first_comment": {"type": "string"}},
+        ),
     )
     response["first_comment"] = check_links_in_string(
         response.get("first_comment", "").replace(" @giscus[bot]", ""), replace=True

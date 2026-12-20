@@ -185,31 +185,24 @@ def create_github_release(event, tag_name: str, name: str, body: str):
         event.get(f"{url}/tags/{tag_name}", hard=True)
 
 
+def _git(*args: str) -> str:
+    """Run a git command and return stdout."""
+    return subprocess.run(["git", *args], check=True, text=True, capture_output=True).stdout
+
+
 def get_actual_previous_tag(current_tag: str) -> str:
     """Gets the actual previous tag or commit SHA using git, excluding the current tag."""
     try:
-        return subprocess.run(
-            ["git", "describe", "--tags", "--abbrev=0", "--exclude", current_tag],
-            check=True,
-            text=True,
-            capture_output=True,
-        ).stdout.strip()
+        return _git("describe", "--tags", "--abbrev=0", "--exclude", current_tag).strip()
     except subprocess.CalledProcessError:
-        # No previous tag - try first commit for first release (unless shallow, where root is HEAD itself)
         try:
-            shallow = subprocess.run(
-                ["git", "rev-parse", "--is-shallow-repository"], check=True, text=True, capture_output=True
-            ).stdout.strip()
-            if shallow == "true":
+            if _git("rev-parse", "--is-shallow-repository").strip() == "true":
                 print("Shallow clone has no previous tag, using HEAD~1")
                 return "HEAD~1"
-            first = subprocess.run(
-                ["git", "rev-list", "--max-parents=0", "HEAD"], check=True, text=True, capture_output=True
-            ).stdout.split()[0]
+            first = _git("rev-list", "--max-parents=0", "HEAD").split()[0]
             print(f"No previous tag found. Using first commit: {first[:7]}")
             return first
         except (subprocess.CalledProcessError, IndexError):
-            # Fallback for shallow clones - GitHub API accepts HEAD~1 even if git can't verify locally
             print("Warning: Could not determine first commit, using HEAD~1")
             return "HEAD~1"
 
@@ -247,13 +240,8 @@ def main(*args, **kwargs):
         print(f"Failed to generate summary: {e}")
         summary = "Failed to generate summary."
 
-    # Get the latest commit message
-    cmd = ["git", "log", "-1", "--pretty=%B"]
-    commit_message = subprocess.run(cmd, check=True, text=True, capture_output=True).stdout.split("\n")[0].strip()
-
-    # Create the release on GitHub
-    msg = f"{CURRENT_TAG} - {commit_message}"
-    create_github_release(event, CURRENT_TAG, msg, summary)
+    commit_message = _git("log", "-1", "--pretty=%B").split("\n")[0].strip()
+    create_github_release(event, CURRENT_TAG, f"{CURRENT_TAG} - {commit_message}", summary)
 
 
 if __name__ == "__main__":

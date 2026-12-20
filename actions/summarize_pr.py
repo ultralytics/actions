@@ -14,13 +14,7 @@ from .utils import (
     split_pr_summary,
 )
 
-GRAPHQL_PR_EDITS = """
-query($owner: String!, $repo: String!, $number: Int!) {
-    repository(owner: $owner, name: $repo) {
-        pullRequest(number: $number) { userContentEdits(last: 100) { nodes { editor { login } diff } } }
-    }
-}
-"""
+GRAPHQL_PR_EDITS = "query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { userContentEdits(last: 100) { nodes { editor { login } diff } } } } }"
 
 
 def summary_edited_by_user(event, summary):
@@ -77,11 +71,7 @@ def generate_pr_summary(repository, diff, title="", description=""):
     reply = get_response(messages)
     if is_large:
         reply = "**WARNING ⚠️** this PR is very large, summary may not cover all changes.\n\n" + reply
-
-    # Add skipped files dropdown if any files were filtered
-    skipped_dropdown = format_skipped_files_dropdown(skipped_files)
-
-    return f"{SUMMARY_MARKER}\n\n{ACTIONS_CREDIT}\n\n{reply}{skipped_dropdown}"
+    return f"{SUMMARY_MARKER}\n\n{ACTIONS_CREDIT}\n\n{reply}{format_skipped_files_dropdown(skipped_files)}"
 
 
 def label_fixed_issues(event, pr_summary):

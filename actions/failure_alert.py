@@ -47,22 +47,6 @@ Rules:
 NO_RERUN = """- Never suggest re-running this run: a re-run repeats its older commit and can undo newer work, such as rolling back a later deploy. To run it again, suggest a new run on the branch's current head."""
 
 
-def _read_bounded_bytes(response) -> bytes:
-    """Read at most the trailing MAX_RAW_LOG_BYTES of a streamed HTTP response."""
-    buf, total = deque(), 0
-    try:
-        for chunk in response.iter_content(chunk_size=65536):
-            if not chunk:
-                continue
-            buf.append(chunk)
-            total += len(chunk)
-            while len(buf) > 1 and total - len(buf[0]) >= MAX_RAW_LOG_BYTES:
-                total -= len(buf.popleft())
-    finally:
-        response.close()
-    return b"".join(buf)[-MAX_RAW_LOG_BYTES:]
-
-
 def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
     """Return the end of a job's log before post-job cleanup, led by the lines before each earlier error annotation, or
     the job's annotations when GitHub kept no log.
@@ -91,11 +75,20 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
             return marker
         return ""
 
-    # Served as text/plain without a charset, which requests reads as Latin-1
-    raw = _read_bounded_bytes(r).decode(errors="replace")
+    # Stream with a rolling cap so 100 MB+ logs cannot OOM; served as text/plain without charset (Latin-1 default)
+    buf, total = deque(), 0
+    try:
+        for chunk in r.iter_content(chunk_size=65536):
+            if chunk:
+                buf.append(chunk)
+                total += len(chunk)
+                while len(buf) > 1 and total - len(buf[0]) >= MAX_RAW_LOG_BYTES:
+                    total -= len(buf.popleft())
+    finally:
+        r.close()
+    raw = b"".join(buf)[-MAX_RAW_LOG_BYTES:].decode(errors="replace")
     # Only strip from the last anchored Post job cleanup line, and keep post-step logs if a post step itself failed
-    cleanups = list(POST_CLEANUP.finditer(raw))
-    if cleanups and "##[error]" not in raw[cleanups[-1].start() :]:
+    if (cleanups := list(POST_CLEANUP.finditer(raw))) and "##[error]" not in raw[cleanups[-1].start() :]:
         raw = raw[: cleanups[-1].start()]
     log = LOG_NOISE.sub(_strip, raw)
     errors = [m.end() for m in re.finditer(r"##\[error\].*", log[: -chars // 2])][-max(1, chars // 4000) :]
@@ -120,6 +113,11 @@ def get_failed_jobs(event: Action, run: dict) -> list[dict]:
     return [job for job in jobs if job.get("conclusion") in FAILED_CONCLUSIONS]
 
 
+def _failed_steps(job: dict) -> list[str]:
+    """Return names of failed, timed-out, or cancelled steps in a job."""
+    return [s["name"] for s in job.get("steps") or [] if s.get("conclusion") in {*FAILED_CONCLUSIONS, "cancelled"}]
+
+
 def failure_signature(event: Action, run: dict, failed: list[dict] | None = None) -> set | None:
     """Return a run attempt's failed jobs with their failed steps and error annotations, GitHub's record of each error,
     or None when a failed job's errors are unreadable or only generic lines, which tell no causes apart.
@@ -136,8 +134,7 @@ def failure_signature(event: Action, run: dict, failed: list[dict] | None = None
         )
         if not errors:
             return None
-        steps = (s["name"] for s in job.get("steps") or [] if s.get("conclusion") in {*FAILED_CONCLUSIONS, "cancelled"})
-        signature.add((job["name"], tuple(sorted(steps)), errors))
+        signature.add((job["name"], tuple(sorted(_failed_steps(job))), errors))
     return signature or None  # no failed job, such as a manual cancel, matches nothing
 
 
@@ -152,24 +149,13 @@ def repeats_previous_failure(
     url = f"{GITHUB_API_URL}/repos/{run['repository']['full_name']}/actions/workflows/{run['workflow_id']}/runs"
     params = {"event": run["event"], "branch": run["head_branch"], "status": "completed", "per_page": 10}
     runs = event.get(url, params=params, hard=True).json()["workflow_runs"]
-    previous = next((r for r in runs if r["run_number"] < run["run_number"]), None)
-    if (
-        not previous
-        or previous["conclusion"] not in FAILED_CONCLUSIONS
-        # as run() gates: a manual rerun's attempt never alerts, only the first or the App's own rerun
-        or not (
-            previous["run_attempt"] == 1
-            or (
-                previous["run_attempt"] == 2
-                and bool(rerun)
-                and (previous.get("triggering_actor") or {}).get("type") == "Bot"
-            )
-        )
-    ):
-        return False
-    return (signature := failure_signature(event, run, failed)) is not None and signature == failure_signature(
-        event, previous
+    prev = next((r for r in runs if r["run_number"] < run["run_number"]), None)
+    bot_retry = bool(
+        prev and prev["run_attempt"] == 2 and rerun and (prev.get("triggering_actor") or {}).get("type") == "Bot"
     )
+    if not prev or prev["conclusion"] not in FAILED_CONCLUSIONS or (prev["run_attempt"] != 1 and not bot_retry):
+        return False
+    return (sig := failure_signature(event, run, failed)) is not None and sig == failure_signature(event, prev)
 
 
 def analyze_run(event: Action, run: dict, rerun: bool | str = False, failed: list[dict] | None = None) -> str:
@@ -191,10 +177,7 @@ def analyze_run(event: Action, run: dict, rerun: bool | str = False, failed: lis
         "Failed jobs:",
     ]
     for job in failed:
-        step = next(
-            (s["name"] for s in job.get("steps") or [] if s.get("conclusion") in {*FAILED_CONCLUSIONS, "cancelled"}),
-            None,
-        )
+        step = next(iter(_failed_steps(job)), None)
         details.append(f"- {job['name']} ({job['conclusion']}{f', step: {step}' if step else ''}): {job['html_url']}")
     read = failed[:MAX_LOG_JOBS]
     chars = min(MAX_JOB_LOG_CHARS, LOG_CHARS // len(read))
@@ -236,14 +219,9 @@ def resolve_file_links(event: Action, repo: str, sha: str, repo_url: str, markdo
     return link.sub(resolve, markdown)
 
 
-def _escape_slack(text: str) -> str:
-    """Escape Slack mrkdwn control characters."""
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
 def to_mrkdwn(markdown: str) -> str:
     """Convert the Markdown bullets, bold and links of a model reply to Slack mrkdwn."""
-    text = _escape_slack(markdown)
+    text = markdown.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     text = re.sub(r"^([ \t]*)[-*+] ", r"\1• ", text, flags=re.MULTILINE)
     text = re.sub(r"(`[^`\n]+`)|\*\*(.+?)\*\*", lambda m: m.group(1) or f"*{m.group(2)}*", text)
     return re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r"<\2|\1>", text)
@@ -267,7 +245,7 @@ def run(
     ):
         return
     if source:
-        workflow_name = _escape_slack(source["name"]).replace("*", "∗")
+        workflow_name = source["name"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("*", "∗")
         text = (
             f"{mention + ' ' if mention else ''}*{workflow_name}* ❌ "
             f"`{source['repository']['full_name']}`  <{source['html_url']}|*Run*>"

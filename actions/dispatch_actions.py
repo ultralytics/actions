@@ -57,27 +57,20 @@ def get_pr_branch(event) -> tuple[str, str | None]:
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             repo_dir = os.path.join(tmp_dir, "repo")
+            cmds = (
+                (["git", "clone", "--depth", "1", base_url, repo_dir], None),
+                (["git", "fetch", "origin", f"refs/pull/{pr_number}/head:refs/heads/{temp_branch}"], repo_dir),
+                (["git", "push", "--force", "origin", temp_branch], repo_dir),
+            )
             try:
-                subprocess.run(
-                    ["git", "clone", "--depth", "1", base_url, repo_dir], check=True, capture_output=True, env=git_env
-                )
-                subprocess.run(
-                    ["git", "fetch", "origin", f"refs/pull/{pr_number}/head:refs/heads/{temp_branch}"],
-                    cwd=repo_dir,
-                    check=True,
-                    capture_output=True,
-                    env=git_env,
-                )
-                subprocess.run(
-                    ["git", "push", "--force", "origin", temp_branch],
-                    cwd=repo_dir,
-                    check=True,
-                    capture_output=True,
-                    env=git_env,
-                )
+                for cmd, cwd in cmds:
+                    subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, env=git_env)
             except subprocess.CalledProcessError as e:
-                stderr = e.stderr.decode(errors="replace") if e.stderr else "No stderr output"
-                stderr = stderr.replace(token, "***TOKEN***").replace(auth, "***TOKEN***")
+                stderr = (
+                    (e.stderr.decode(errors="replace") if e.stderr else "No stderr output")
+                    .replace(token, "***TOKEN***")
+                    .replace(auth, "***TOKEN***")
+                )
                 raise RuntimeError(
                     f"Failed to create tmp branch from fork (exit code {e.returncode}): {stderr}"
                 ) from None

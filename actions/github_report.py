@@ -55,7 +55,7 @@ def get_unpassed_status_checks(rollup):
 
 def gh_json(args, check=True):
     """Run a GitHub CLI command and return parsed JSON output, or None when a check=False call fails."""
-    result = subprocess.run(["gh", *args], stdout=subprocess.PIPE, text=True, check=check)  # stderr explains failures
+    result = subprocess.run(["gh", *args], capture_output=True, text=True, check=check)
     return json.loads(result.stdout or "[]") if result.returncode == 0 else None
 
 
@@ -100,18 +100,17 @@ def format_pr_report(prs, repos, visibility, org="ultralytics"):
         lines.append("No open PRs found in scanned repositories.")
         return "\n".join(lines) + "\n"
 
-    phase_counts = {"new": 0, "green": 0, "yellow": 0, "red": 0}
+    phase_counts = {emoji: 0 for emoji in ("🆕", "🟢", "🟡", "🔴")}
     for pr in prs:
-        age = get_age_days(pr["createdAt"])
-        phase_counts["new" if age == 0 else "green" if age <= 7 else "yellow" if age <= 30 else "red"] += 1
+        phase_counts[get_phase_emoji(get_age_days(pr["createdAt"]))[0]] += 1
 
     repo_count = len({pr["repository"]["name"] for pr in prs})
     lines.extend(
         [
             f"**Total:** {len(prs)} open PRs across {repo_count}/{len(repos)} {visibility} repos",
             (
-                f"**By Phase:** 🆕 {phase_counts['new']} New | 🟢 {phase_counts['green']} ≤7d | "
-                f"🟡 {phase_counts['yellow']} ≤30d | 🔴 {phase_counts['red']} >30d"
+                f"**By Phase:** 🆕 {phase_counts['🆕']} New | 🟢 {phase_counts['🟢']} ≤7d | "
+                f"🟡 {phase_counts['🟡']} ≤30d | 🔴 {phase_counts['🔴']} >30d"
             ),
             "",
         ]
@@ -163,23 +162,20 @@ def ci_passed(org, repo, head, require_ci=True):
     """Return whether every workflow run on head has finished without failure, and (when `require_ci`) `CI` passed."""
     runs = gh_json(["api", f"repos/{org}/{repo}/actions/runs?head_sha={head}&per_page=100"], check=False) or {}
     workflow_runs = runs.get("workflow_runs", [])
-    if runs.get("total_count") != len(workflow_runs) or not workflow_runs:
-        return False
-    if not all(r["status"] == "completed" for r in workflow_runs):
-        return False
-    # Check newest run per workflow name/id (GitHub returns newest first); none may end in a failing conclusion
-    newest_by_workflow = {}
-    for run in workflow_runs:
-        newest_by_workflow.setdefault(run.get("workflow_id") or run["name"], run)
-    if any(
-        r.get("conclusion") in {"failure", "startup_failure", "timed_out", "action_required"}
-        for r in newest_by_workflow.values()
+    if (
+        runs.get("total_count") != len(workflow_runs)
+        or not workflow_runs
+        or not all(r["status"] == "completed" for r in workflow_runs)
     ):
         return False
-    if not require_ci:
-        return True
-    ci = [r for r in workflow_runs if r["name"] == "CI"]
-    return bool(ci) and ci[0]["conclusion"] == "success"
+    newest = {}
+    for run in workflow_runs:  # GitHub returns newest first
+        newest.setdefault(run.get("workflow_id") or run["name"], run)
+    if any(
+        r.get("conclusion") in {"failure", "startup_failure", "timed_out", "action_required"} for r in newest.values()
+    ):
+        return False
+    return not require_ci or any(r["name"] == "CI" and r["conclusion"] == "success" for r in newest.values())
 
 
 def auto_merge_actions_prs(org, repos):
@@ -188,32 +184,40 @@ def auto_merge_actions_prs(org, repos):
     lines = ["# 🤖 Auto-Merge GitHub Actions Update PRs", ""]
     total_found = total_merged = total_skipped = 0
     approved_authors = ("app/dependabot", "UltralyticsAssistant")
+    fields = "number,title,url,files,labels,headRefName,headRefOid,isCrossRepository,isDraft,reviewDecision,latestReviews,mergeable,statusCheckRollup"
+
+    def skip(pr_ref, reason, icon="❌", record=True):
+        nonlocal total_skipped
+        print(f"    {icon} Skipped ({reason})")
+        if record:
+            lines.append(f"- ❌ {pr_ref}: {reason}")
+        total_skipped += 1
 
     for repo_name in repos:
-        prs = []
-        for author in approved_authors:
-            result = subprocess.run(
-                [
-                    "gh",
-                    "pr",
-                    "list",
-                    "--repo",
-                    f"{org}/{repo_name}",
-                    "--author",
-                    author,
-                    "--state",
-                    "open",
-                    "--limit",
-                    "100",
-                    "--json",
-                    "number,title,url,files,labels,headRefName,headRefOid,isCrossRepository,isDraft,reviewDecision,latestReviews,mergeable,statusCheckRollup",
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
+        prs = [
+            {**pr, "author": author}
+            for author in approved_authors
+            for pr in (
+                gh_json(
+                    [
+                        "pr",
+                        "list",
+                        "--repo",
+                        f"{org}/{repo_name}",
+                        "--author",
+                        author,
+                        "--state",
+                        "open",
+                        "--limit",
+                        "100",
+                        "--json",
+                        fields,
+                    ],
+                    check=False,
+                )
+                or []
             )
-            if result.returncode == 0:
-                prs.extend({**pr, "author": author} for pr in json.loads(result.stdout or "[]"))
+        ]
 
         merged = 0
         for pr in prs:
@@ -231,20 +235,21 @@ def auto_merge_actions_prs(org, repos):
             labeled = dependabot and any(x["name"].lower() == "automerge" for x in pr.get("labels") or [])
             if not (labeled or actions_update):
                 continue
-            expected_actor = "dependabot[bot]" if dependabot else pr["author"]
             owned, opted_in = dependabot_pr_state(
-                org, repo_name, pr["number"], pr["headRefName"], pr["headRefOid"], expected_actor
+                org,
+                repo_name,
+                pr["number"],
+                pr["headRefName"],
+                pr["headRefOid"],
+                "dependabot[bot]" if dependabot else pr["author"],
             )
-            labeled = labeled and opted_in
-            if not (labeled or actions_update):
+            if not ((labeled := labeled and opted_in) or actions_update):
                 continue
 
             total_found += 1
             pr_ref = f"{org}/{repo_name}#{pr['number']}"
             if not owned:
-                print("    ❌ Skipped (not verifiably the bot's own: commits, base branch or history)")
-                lines.append(f"- ❌ {pr_ref}: not verifiably the bot's own (commits, base branch or history)")
-                total_skipped += 1
+                skip(pr_ref, "not verifiably the bot's own (commits, base branch or history)")
                 continue
             paths = [file["path"] for file in (pr.get("files") or [])]
             if not labeled and (
@@ -258,61 +263,43 @@ def auto_merge_actions_prs(org, repos):
                     for path in paths
                 )
             ):
-                print("    ⏭️  Skipped (mixed or non-action files)")
-                lines.append(f"- ❌ {pr_ref}: mixed or non-action files")
-                total_skipped += 1
+                skip(pr_ref, "mixed or non-action files", icon="⏭️")
                 continue
 
             pr_url = pr.get("url") or f"https://github.com/{org}/{repo_name}/pull/{pr['number']}"
             print(f"  Found: {pr_url} - {pr['title']}")
 
             checks = get_status_checks(pr.get("statusCheckRollup"))
-            if checks:
-                print("    ℹ️  Status checks:")
-                for check in checks:
-                    name = check.get("name") or check.get("context") or "unknown"
-                    status = check.get("conclusion") or check.get("state") or ""
-                    print(f"      - {name}: {status}")
-            else:
-                print("    ❌ Skipped (no status checks found)")
-                lines.append(f"- ❌ {pr_ref}: no status checks found")
-                total_skipped += 1
+            if not checks:
+                skip(pr_ref, "no status checks found")
                 continue
+            print("    ℹ️  Status checks:")
+            for check in checks:
+                print(
+                    f"      - {check.get('name') or check.get('context') or 'unknown'}: {check.get('conclusion') or check.get('state') or ''}"
+                )
 
             if len(checks) >= 100:  # gh reads at most 100 checks, so a failing one may be unread
-                print("    ❌ Skipped (too many status checks to read)")
-                lines.append(f"- ❌ {pr_ref}: too many status checks to read")
-                total_skipped += 1
+                skip(pr_ref, "too many status checks to read")
                 continue
-
             if not ci_passed(org, repo_name, pr["headRefOid"], require_ci=labeled):
-                reason = (
+                skip(
+                    pr_ref,
                     "the repository's CI workflow has not passed"
                     if labeled
-                    else "workflow runs on head have not all completed cleanly"
+                    else "workflow runs on head have not all completed cleanly",
                 )
-                print(f"    ❌ Skipped ({reason})")
-                lines.append(f"- ❌ {pr_ref}: {reason}")
-                total_skipped += 1
                 continue
-
             if merged >= 1:
-                print(f"    ⏭️  Skipped (already merged 1 PR in {repo_name})")
-                total_skipped += 1
+                skip(pr_ref, f"already merged 1 PR in {repo_name}", icon="⏭️", record=False)
                 continue
-
             mergeable = pr.get("mergeable", "UNKNOWN")
             if mergeable == "CONFLICTING":
-                print("    ❌ Skipped (merge conflicts)")
-                lines.append(f"- ❌ {pr_ref}: merge conflicts")
-                total_skipped += 1
+                skip(pr_ref, "merge conflicts")
                 continue
-
             if unpassed := get_unpassed_status_checks(pr.get("statusCheckRollup")):
                 names = ", ".join(check.get("name") or check.get("context") or "?" for check in unpassed)
-                print(f"    ❌ Skipped (checks not passing: {names})")
-                lines.append(f"- ❌ {pr_ref}: checks not passing ({names})")
-                total_skipped += 1
+                skip(pr_ref, f"checks not passing ({names})")
                 continue
 
             print(f"    🔀 Merging (mergeable={mergeable})...")
@@ -327,7 +314,7 @@ def auto_merge_actions_prs(org, repos):
                     "--squash",
                     "--admin",
                     "--delete-branch",
-                    "--match-head-commit",  # merge only the commit whose checks passed above
+                    "--match-head-commit",
                     pr["headRefOid"],
                 ],
                 capture_output=True,
@@ -340,10 +327,7 @@ def auto_merge_actions_prs(org, repos):
                 total_merged += 1
                 merged += 1
             else:
-                error = result.stderr.strip()
-                print(f"    ❌ Merge failed: {error}")
-                lines.append(f"- ❌ {pr_ref}: {error[:80]}")
-                total_skipped += 1
+                skip(pr_ref, result.stderr.strip()[:80])
 
     lines.append(f"\n**Summary:** Found {total_found} | Merged {total_merged} | Skipped {total_skipped}")
     print(f"\n📊 Auto-Merge Summary: Found {total_found} | Merged {total_merged} | Skipped {total_skipped}")

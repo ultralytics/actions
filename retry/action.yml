@@ -71,94 +71,39 @@ runs:
       run: |
         set +e  # Don't exit on error - we handle errors manually
 
-        retries="$RETRY_RETRIES"
-        retry_delay="$RETRY_DELAY_SECONDS"
-        timeout_mins="$RETRY_TIMEOUT_MINUTES"
-        backoff="$RETRY_BACKOFF"
-        jitter="$RETRY_JITTER"
-        shell_type="$RETRY_SHELL"
-        exit_code=0
+        retries="$RETRY_RETRIES"; retry_delay="$RETRY_DELAY_SECONDS"; timeout_mins="$RETRY_TIMEOUT_MINUTES"
+        backoff="$RETRY_BACKOFF"; jitter="$RETRY_JITTER"; shell_type="$RETRY_SHELL"; exit_code=0
 
-        # Validate backoff, jitter, and shell inputs
-        if [ "$backoff" != "exponential" ] && [ "$backoff" != "fixed" ]; then
-            echo "::error::Invalid backoff '$backoff'; must be 'exponential' or 'fixed'"
-            exit 1
-        fi
-        if [ "$jitter" != "true" ] && [ "$jitter" != "false" ]; then
-            echo "::error::Invalid jitter '$jitter'; must be 'true' or 'false'"
-            exit 1
-        fi
-        if [ "$shell_type" != "bash" ] && [ "$shell_type" != "python" ]; then
-            echo "::error::Invalid shell '$shell_type'; must be 'bash' or 'python'"
-            exit 1
-        fi
-
-        # Validate each numeric input individually before arithmetic
+        # Validate string and numeric inputs before arithmetic
+        case "$backoff" in exponential|fixed) ;; *) echo "::error::Invalid backoff '$backoff'; must be 'exponential' or 'fixed'"; exit 1 ;; esac
+        case "$jitter" in true|false) ;; *) echo "::error::Invalid jitter '$jitter'; must be 'true' or 'false'"; exit 1 ;; esac
+        case "$shell_type" in bash|python) ;; *) echo "::error::Invalid shell '$shell_type'; must be 'bash' or 'python'"; exit 1 ;; esac
         for val in "$retries" "$retry_delay" "$timeout_mins"; do
-            case "$val" in
-                ''|*[!0-9]*) echo "::error::retries, retry_delay_seconds, timeout_minutes must be non-negative integers"; exit 1 ;;
-            esac
+            case "$val" in ''|*[!0-9]*) echo "::error::retries, retry_delay_seconds, timeout_minutes must be non-negative integers"; exit 1 ;; esac
         done
-        if [ "$((10#$timeout_mins))" -lt 1 ]; then
-            echo "::error::timeout_minutes must be at least 1"
-            exit 1
-        fi
+        if [ "$((10#$timeout_mins))" -lt 1 ]; then echo "::error::timeout_minutes must be at least 1"; exit 1; fi
 
         timeout_seconds=$((10#$timeout_mins * 60))
         attempt=1
         max_attempts=$((1 + 10#$retries))  # Initial run + retries
 
+        retry_python_bin=""
         if [ "$RETRY_RUNNER_OS" = "Windows" ]; then
-            retry_python_bin=""
-            if [ "$shell_type" = "python" ]; then
-                # Prefer `python` over `python3` on Windows so activated venvs (setup-uv/setup-python) are used
-                retry_python_bin=$(command -v python || command -v python3 || true)
-                if [ -z "$retry_python_bin" ]; then
-                    echo "::error::Python 3 is required for shell: python on this runner"
-                    exit 1
-                fi
+            if [ "$shell_type" = "python" ] && ! retry_python_bin=$(command -v python || command -v python3); then
+                echo "::error::Python 3 is required for shell: python on this runner"; exit 1
             fi
         elif ! command -v python3 >/dev/null; then
-            echo "::error::Python 3 is required for timeout supervision on this runner"
-            exit 1
+            echo "::error::Python 3 is required for timeout supervision on this runner"; exit 1
         fi
 
-        # Validate non-empty commands before writing temp script
-        if [ -z "${RETRY_COMMANDS//[[:space:]]/}" ]; then
-            echo "::error::No commands provided to execute"
-            exit 1
-        fi
-
-        # Create temporary script file with appropriate extension
+        if [ -z "${RETRY_COMMANDS//[[:space:]]/}" ]; then echo "::error::No commands provided to execute"; exit 1; fi
+        TEMP_SCRIPT=$(mktemp 2>/dev/null) || { echo "::error::Failed to create temporary file"; exit 1; }
         if [ "$shell_type" = "python" ]; then
-            if ! TEMP_SCRIPT=$(mktemp --suffix=.py 2>/dev/null); then
-                # Fallback: create temp file then rename it
-                if ! TEMP_SCRIPT=$(mktemp 2>/dev/null); then
-                    echo "::error::Failed to create temporary file"
-                    exit 1
-                fi
-                if ! mv "$TEMP_SCRIPT" "${TEMP_SCRIPT}.py"; then
-                    rm -f "$TEMP_SCRIPT"
-                    echo "::error::Failed to rename temporary file"
-                    exit 1
-                fi
-                TEMP_SCRIPT="${TEMP_SCRIPT}.py"
-            fi
-        else
-            if ! TEMP_SCRIPT=$(mktemp 2>/dev/null); then
-                echo "::error::Failed to create temporary file"
-                exit 1
-            fi
+            mv "$TEMP_SCRIPT" "${TEMP_SCRIPT}.py" && TEMP_SCRIPT="${TEMP_SCRIPT}.py" || { rm -f "$TEMP_SCRIPT"; echo "::error::Failed to rename temporary file"; exit 1; }
         fi
 
-        # Ensure cleanup on exit
         trap 'rm -f "$TEMP_SCRIPT" "${TEMP_SCRIPT}.timeout"' EXIT
-
-        # Write the user's commands to the temp script
-        if ! printf '%s\n' "$RETRY_COMMANDS" > "$TEMP_SCRIPT"; then
-            echo "::error::Failed to write temporary script"
-            exit 1
-        fi
+        if ! printf '%s\n' "$RETRY_COMMANDS" > "$TEMP_SCRIPT"; then echo "::error::Failed to write temporary script"; exit 1; fi
 
         while [ "$attempt" -le "$max_attempts" ]; do
             if [ "$attempt" -gt 1 ]; then
@@ -222,60 +167,8 @@ runs:
         import time
         import uuid
 
-        def descendants(root_pid):
-            """Return all current live (non-zombie) descendants of a process on Linux."""
-            children = {}
-            for entry in os.scandir("/proc"):
-                if entry.name.isdigit():
-                    try:
-                        with open(f"{entry.path}/stat") as file:
-                            stat = file.read()
-                        fields = stat[stat.rfind(")") + 2 :].split()
-                        if fields[0] != "Z":
-                            children.setdefault(int(fields[1]), []).append(int(entry.name))
-                    except (FileNotFoundError, PermissionError, ValueError, IndexError):
-                        pass
-            found, pending = set(), [root_pid]
-            while pending:
-                for pid in children.get(pending.pop(), []):
-                    if pid not in found:
-                        found.add(pid)
-                        pending.append(pid)
-            return found
-
-        def reap_children():
-            """Reap any exited child/subreaped processes without blocking."""
-            while True:
-                try:
-                    pid, _ = os.waitpid(-1, os.WNOHANG)
-                    if pid == 0:
-                        break
-                except ChildProcessError:
-                    break
-
-        def attempt_processes(token, process_group):
-            """Return the attempt's live processes: subreaped descendants on Linux, else process tree/pgid + env marker."""
-            if sys.platform.startswith("linux"):  # the subreaper keeps every descendant in this tree; ps may be absent
-                reap_children()
-                return descendants(os.getpid())
-            # Walk ps tree + process group + env marker so SIP-protected and detached descendants are all tracked
-            children, pgid_pids, env_pids = {}, set(), set()
-            tree_out = subprocess.check_output(["ps", "-axo", "pid=,ppid=,pgid="], text=True, errors="replace")
-            for line in tree_out.splitlines():
-                parts = line.split()
-                if len(parts) == 3 and all(p.isdigit() for p in parts):
-                    pid, ppid, pgid = int(parts[0]), int(parts[1]), int(parts[2])
-                    children.setdefault(ppid, []).append(pid)
-                    if pgid == process_group:
-                        pgid_pids.add(pid)
-            marker = f"ULTRALYTICS_RETRY_TOKEN={token}"
-            env_out = subprocess.check_output(["ps", "axeww", "-o", "pid=", "-o", "command="], text=True, errors="replace")
-            for line in env_out.splitlines():
-                if marker in line:
-                    head = line.split(None, 1)[0]
-                    if head.isdigit():
-                        env_pids.add(int(head))
-            roots = {os.getpid()} | pgid_pids | env_pids
+        def walk_tree(children, roots):
+            """Return all live descendant PIDs reachable from `roots`, excluding this supervisor."""
             found, pending = set(roots), list(roots)
             while pending:
                 for pid in children.get(pending.pop(), []):
@@ -284,6 +177,40 @@ runs:
                         pending.append(pid)
             found.discard(os.getpid())
             return found
+
+        def attempt_processes(token, process_group):
+            """Return the attempt's live processes: subreaped descendants on Linux, else process tree/pgid + env marker."""
+            children, roots = {}, {os.getpid()}
+            if sys.platform.startswith("linux"):  # subreaper keeps every descendant in this tree; ps may be absent
+                while True:
+                    try:
+                        if os.waitpid(-1, os.WNOHANG)[0] == 0:
+                            break
+                    except ChildProcessError:
+                        break
+                for entry in os.scandir("/proc"):
+                    if entry.name.isdigit():
+                        try:
+                            with open(f"{entry.path}/stat") as file:
+                                stat = file.read()
+                            fields = stat[stat.rfind(")") + 2 :].split()
+                            if fields[0] != "Z":
+                                children.setdefault(int(fields[1]), []).append(int(entry.name))
+                        except (FileNotFoundError, PermissionError, ValueError, IndexError):
+                            pass
+                return walk_tree(children, roots)
+            for line in subprocess.check_output(["ps", "-axo", "pid=,ppid=,pgid="], text=True, errors="replace").splitlines():
+                parts = line.split()
+                if len(parts) == 3 and all(p.isdigit() for p in parts):
+                    pid, ppid, pgid = int(parts[0]), int(parts[1]), int(parts[2])
+                    children.setdefault(ppid, []).append(pid)
+                    if pgid == process_group:
+                        roots.add(pid)
+            marker = f"ULTRALYTICS_RETRY_TOKEN={token}"
+            for line in subprocess.check_output(["ps", "axeww", "-o", "pid=", "-o", "command="], text=True, errors="replace").splitlines():
+                if marker in line and (head := line.split(None, 1)[0]).isdigit():
+                    roots.add(int(head))
+            return walk_tree(children, roots)
 
         def send_signal(process_group, process_ids, sig):
             """Signal the process group and descendants that detached from it."""

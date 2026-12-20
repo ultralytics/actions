@@ -184,28 +184,41 @@ def get_review_model() -> str:
     return ANTHROPIC_REVIEW_MODEL_DEFAULT if _is_anthropic_model(_get_default_model()) else OPENAI_REVIEW_MODEL_DEFAULT
 
 
-def _anthropic_request(
+def _build_request(
     messages: list[dict], model: str, reasoning_effort: str | None = None, text_format: dict | None = None
-) -> tuple[dict, dict]:
-    """Build Messages API headers and payload from OpenAI-style messages, mirroring Responses API reasoning and JSON."""
-    assert ANTHROPIC_API_KEY, "Anthropic API key is required for Claude models."
-    headers = {"x-api-key": ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "Content-Type": "application/json"}
-    data = {
-        "model": model,
-        "max_tokens": 32000,  # large replies (reviews) exceed 8192; truncated schema output is unusable
-        "messages": [m for m in messages if m["role"] != "system"],
-    }
-    if system := "\n\n".join(m["content"] for m in messages if m["role"] == "system"):
-        data["system"] = system
-    if not model.startswith(("claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus-4-5")):  # adaptive needs 4.6+
-        data["thinking"] = {"type": "adaptive"}  # explicit: Opus 4.6-4.8 and Sonnet 4.6 do not think by default
-        data["output_config"] = {"effort": reasoning_effort or "medium"}
-    if text_format and text_format.get("format", {}).get("type") == "json_schema":
-        data.setdefault("output_config", {})["format"] = {
-            "type": "json_schema",
-            "schema": text_format["format"]["schema"],
+) -> tuple[bool, str, dict, dict]:
+    """Build provider flag, endpoint URL, headers, and base payload for OpenAI Responses or Anthropic Messages API."""
+    if _is_anthropic_model(model):
+        assert ANTHROPIC_API_KEY, "Anthropic API key is required for Claude models."
+        headers = {
+            "x-api-key": ANTHROPIC_API_KEY,
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
         }
-    return headers, data
+        data = {
+            "model": model,
+            "max_tokens": 32000,  # large replies (reviews) exceed 8192; truncated schema output is unusable
+            "messages": [m for m in messages if m["role"] != "system"],
+        }
+        if system := "\n\n".join(m["content"] for m in messages if m["role"] == "system"):
+            data["system"] = system
+        if not model.startswith(("claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus-4-5")):  # adaptive needs 4.6+
+            data["thinking"] = {"type": "adaptive"}  # explicit: Opus 4.6-4.8 and Sonnet 4.6 do not think by default
+            data["output_config"] = {"effort": reasoning_effort or "medium"}
+        if text_format and text_format.get("format", {}).get("type") == "json_schema":
+            data.setdefault("output_config", {})["format"] = {
+                "type": "json_schema",
+                "schema": text_format["format"]["schema"],
+            }
+        return True, "https://api.anthropic.com/v1/messages", headers, data
+    assert OPENAI_API_KEY, "OpenAI API key is required."
+    headers = {"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"}
+    data = {"model": model}
+    if any(x in model for x in ("gpt-5", "gpt-6")):
+        data["reasoning"] = {"effort": reasoning_effort or "medium"}
+    if text_format:
+        data["text"] = text_format
+    return False, "https://api.openai.com/v1/responses", headers, data
 
 
 def _poll_openai_response(response_json: dict, headers: dict, timeout: int = 900) -> dict:
@@ -258,10 +271,8 @@ def _thinking_tokens(usage: dict) -> int:
 
 def _add_openai_usage(total_usage: dict | None, response_json: dict) -> dict | None:
     """Add one Responses or Messages API usage block into a cumulative Responses-shaped usage block."""
-    usage = response_json.get("usage")
-    if not usage:
+    if not (usage := response_json.get("usage")):
         return total_usage
-
     total_usage = total_usage or {
         "input_tokens": 0,
         "output_tokens": 0,
@@ -321,22 +332,24 @@ def _print_openai_usage(
     response_json: dict, model: str, elapsed: float, metadata: str = "", billed_cost: float | None = None
 ) -> None:
     """Print token/cost telemetry: 'model: 136036→289 tokens (72% cached, 8% cache write), $0.69, 8.9s'."""
-    if usage := response_json.get("usage"):
-        input_tokens, cached_tokens, cache_write_tokens = _normalize_usage_tokens(usage)
-        output_tokens = usage.get("output_tokens", 0)  # includes thinking, noted in the parenthetical
-        thinking_tokens = _thinking_tokens(usage)
-        cost = _openai_usage_cost(usage, model) if billed_cost is None else billed_cost
-        notes = []
-        if cached_tokens:
-            notes.append(f"{round(100 * cached_tokens / input_tokens)}% cached")
-        if cache_write_tokens:
-            notes.append(f"{round(100 * cache_write_tokens / input_tokens)}% cache write")
-        if thinking_tokens:
-            notes.append(f"{thinking_tokens} thinking")
-        note_str = f" ({', '.join(notes)})" if notes else ""
-        metadata = f", {metadata}" if metadata else ""
-        cost_str = f"${cost:.2f}" if cost == 0 or cost >= 0.01 else f"${cost:.5f}"  # match ultralytics/automations
-        print(f"{model}: {input_tokens}→{output_tokens} tokens{note_str}, {cost_str}, {elapsed:.1f}s{metadata}")
+    if not (usage := response_json.get("usage")):
+        return
+    input_tokens, cached_tokens, cache_write_tokens = _normalize_usage_tokens(usage)
+    output_tokens, thinking_tokens = usage.get("output_tokens", 0), _thinking_tokens(usage)
+    cost = _openai_usage_cost(usage, model) if billed_cost is None else billed_cost
+    notes = [
+        *(
+            f"{round(100 * n / input_tokens)}% {label}"
+            for n, label in ((cached_tokens, "cached"), (cache_write_tokens, "cache write"))
+            if n
+        ),
+        *([f"{thinking_tokens} thinking"] if thinking_tokens else []),
+    ]
+    note_str = f" ({', '.join(notes)})" if notes else ""
+    cost_str = f"${cost:.2f}" if cost == 0 or cost >= 0.01 else f"${cost:.5f}"  # match ultralytics/automations
+    print(
+        f"{model}: {input_tokens}→{output_tokens} tokens{note_str}, {cost_str}, {elapsed:.1f}s{f', {metadata}' if metadata else ''}"
+    )
 
 
 def _post_response(
@@ -377,20 +390,36 @@ def _post_response(
             raise
 
 
+def json_schema_format(name: str, properties: dict) -> dict:
+    """Build a strict Responses API json_schema text_format for an object with all properties required."""
+    return {
+        "format": {
+            "type": "json_schema",
+            "name": name,
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": properties,
+                "required": list(properties),
+                "additionalProperties": False,
+            },
+        }
+    }
+
+
 def _check_structured_stop(response_json: dict, model: str, text_format: dict | None, allow_max_tokens: bool = False):
     """Fail clearly when a model refuses or truncates a schema-constrained reply."""
     if not text_format:
         return
     stop_reason = response_json.get("stop_reason")
-    if stop_reason == "refusal" or (stop_reason == "max_tokens" and not allow_max_tokens):
-        raise RuntimeError(f"{model} stopped with {stop_reason}; structured output is incomplete")
-    if any(
+    refused = any(
         c.get("type") == "refusal"
         for item in response_json.get("output", [])
         if item.get("type") == "message"
         for c in item.get("content", [])
-    ):
-        raise RuntimeError(f"{model} stopped with refusal; structured output is incomplete")
+    )
+    if refused or stop_reason == "refusal" or (stop_reason == "max_tokens" and not allow_max_tokens):
+        raise RuntimeError(f"{model} stopped with {stop_reason or 'refusal'}; structured output is incomplete")
 
 
 def _finalize_response_content(response_json: dict, text_format: dict | None) -> str | dict:
@@ -427,6 +456,14 @@ def _handle_function_call(call: dict, tool_handlers: dict[str, Callable]) -> dic
     return {"type": "function_call_output", "call_id": call.get("call_id"), "output": output}
 
 
+def _prepare_conversation(messages: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Copy messages and append Ultralytics system guidance when a system message is present."""
+    conversation = [m.copy() for m in messages]
+    if conversation and conversation[0].get("role") == "system":
+        conversation[0]["content"] += "\n\n" + SYSTEM_PROMPT_ADDITION
+    return conversation
+
+
 def get_agent_response(
     messages: list[dict[str, str]],
     tools: list[dict],
@@ -452,14 +489,9 @@ def get_agent_response(
     if max_cost and model not in MODEL_COSTS:
         print(f"WARNING ⚠️ {model} missing from MODEL_COSTS; max_cost budget disabled (max_turns still applies)")
         max_cost = 0.0
-    conversation = [m.copy() for m in messages]
-    if conversation and conversation[0].get("role") == "system":
-        conversation[0]["content"] += "\n\n" + SYSTEM_PROMPT_ADDITION
-
-    is_anthropic = _is_anthropic_model(model)
+    conversation = _prepare_conversation(messages)
+    is_anthropic, url, headers, base_data = _build_request(conversation, model, reasoning_effort, text_format)
     if is_anthropic:
-        url = "https://api.anthropic.com/v1/messages"
-        headers, base_data = _anthropic_request(conversation, model, reasoning_effort, text_format)
         history, next_input = [], base_data.pop("messages")  # stateless API: every turn resends the full history
         base_data["tools"] = [
             {"type": "web_search_20250305", "name": "web_search"}
@@ -474,25 +506,18 @@ def get_agent_response(
         ]
         base_data["cache_control"] = {"type": "ephemeral"}  # automatic caching re-reads the history each turn
     else:
-        assert OPENAI_API_KEY, "OpenAI API key is required."
-        url = "https://api.openai.com/v1/responses"
-        headers = {"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"}
         next_input = conversation
-        base_data = {
-            "model": model,
-            "service_tier": "default",
-            "store": True,
-            "tools": tools,
-            "parallel_tool_calls": True,  # batched tool calls share one turn, so the history is re-billed fewer times
-            "prompt_cache_key": f"agent-run:{uuid4().hex}",
-            # Overflow guard only: compaction collapses the run to a few thousand tokens and drops the evidence gathered
-            # so far, so it only fires at the long-context billing boundary (2x input above 272k tokens on gpt-5.6/6)
-            "context_management": [{"type": "compaction", "compact_threshold": 272_000}],
-        }
-        if any(x in model for x in ("gpt-5", "gpt-6")):
-            base_data["reasoning"] = {"effort": reasoning_effort or "medium"}
-        if text_format:
-            base_data["text"] = text_format
+        base_data.update(
+            {
+                "service_tier": "default",
+                "store": True,
+                "tools": tools,
+                "parallel_tool_calls": True,  # batched tool calls share one turn, so the history is re-billed fewer times
+                "prompt_cache_key": f"agent-run:{uuid4().hex}",
+                # Overflow guard only: compaction drops verbatim evidence, so fire only at the 272k billing boundary
+                "context_management": [{"type": "compaction", "compact_threshold": 272_000}],
+            }
+        )
 
     tool_calls = []
     total_elapsed = 0.0
@@ -618,31 +643,14 @@ def get_response(
 ) -> str | dict:
     """Generates a completion using OpenAI or Anthropic API with retry logic."""
     model = model or _get_default_model()
-    is_anthropic = _is_anthropic_model(model)
-
-    if messages and messages[0].get("role") == "system":  # append guidance without mutating the caller's messages
-        messages = [
-            {"role": "system", "content": messages[0]["content"] + "\n\n" + SYSTEM_PROMPT_ADDITION},
-            *messages[1:],
-        ]
-    if is_anthropic:
-        url = "https://api.anthropic.com/v1/messages"
-    else:
-        assert OPENAI_API_KEY, "OpenAI API key is required."
-        url = "https://api.openai.com/v1/responses"
-        headers = {"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"}
+    messages = _prepare_conversation(messages)
 
     for attempt in range(retries + 1):
-        if is_anthropic:
-            headers, data = _anthropic_request(messages, model, reasoning_effort, text_format)
-        else:
-            data = {"model": model, "input": messages, "store": False}
+        is_anthropic, url, headers, data = _build_request(messages, model, reasoning_effort, text_format)
+        if not is_anthropic:
+            data.update({"input": messages, "store": False})
             if model.startswith(("gpt-5.6-luna", "gpt-6-luna")):
                 data["prompt_cache_options"] = {"mode": "explicit"}  # disable costly implicit writes for one-shot calls
-            if any(x in model for x in ("gpt-5", "gpt-6")):
-                data["reasoning"] = {"effort": reasoning_effort or "medium"}
-            if text_format:
-                data["text"] = text_format
 
         response_json, elapsed = _post_response(url, data, headers, retries - attempt, (30, 900))
         _print_openai_usage(response_json, model, elapsed)
@@ -719,23 +727,19 @@ Generate 2 outputs in a single JSON response for the PR titled '{title}' with th
 --- SECOND JSON OUTPUT (PR LABELS) ---
 {label_instructions}"""
 
-    schema = {
-        "type": "object",
-        "properties": {
-            "summary": {"type": "string", "description": "PR summary with emoji sections"},
-            "labels": {"type": "array", "items": {"type": "string"}, "description": "Array of label names"},
-        },
-        "required": ["summary", "labels"],
-        "additionalProperties": False,
-    }
-
     messages = [
         {"role": "system", "content": "You are an Ultralytics AI assistant processing GitHub PRs."},
         {"role": "user", "content": prompt},
     ]
     result = get_response(
         messages,
-        text_format={"format": {"type": "json_schema", "name": "pr_open_response", "strict": True, "schema": schema}},
+        text_format=json_schema_format(
+            "pr_open_response",
+            {
+                "summary": {"type": "string", "description": "PR summary with emoji sections"},
+                "labels": {"type": "array", "items": {"type": "string"}, "description": "Array of label names"},
+            },
+        ),
     )
     available = {name.lower(): name for name in filtered_labels}  # never apply an excluded or unknown label
     result["labels"] = [available[label.lower()] for label in result.get("labels", []) if label.lower() in available]

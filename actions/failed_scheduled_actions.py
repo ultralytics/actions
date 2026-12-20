@@ -19,16 +19,13 @@ FAILED_CONCLUSIONS = {"failure", "timed_out", "action_required", "startup_failur
 
 def resolve_repo_visibility(repo_visibility=None, token=None):
     """Return the calling repository's visibility, querying GitHub when schedule events omit it."""
-    if repo_visibility:
-        return repo_visibility
-    if repo := os.getenv("GITHUB_REPOSITORY"):
-        try:
-            data = github_get(f"/repos/{repo}", token=token, allow_skip=True)
-            if isinstance(data, dict) and data.get("visibility"):
-                return data["visibility"]
-        except Exception:
-            pass
-    return "public"
+    if repo_visibility or not (repo := os.getenv("GITHUB_REPOSITORY")):
+        return repo_visibility or "public"
+    try:
+        data = github_get(f"/repos/{repo}", token=token, allow_skip=True)
+        return data.get("visibility") or "public" if isinstance(data, dict) else "public"
+    except Exception:
+        return "public"
 
 
 def parse_visibility(visibility_input, repo_visibility):
@@ -195,41 +192,26 @@ def format_report(failures, org="ultralytics"):
         "",
     ]
     if not failures:
-        lines.append("No failed default-branch workflow runs found.")
-        return "\n".join(lines) + "\n"
+        return "\n".join([*lines, "No failed default-branch workflow runs found."]) + "\n"
 
-    repo_count = len({failure["repo"] for failure in failures})
-    run_word = "run" if len(failures) == 1 else "runs"
-    repo_word = "repository" if repo_count == 1 else "repositories"
-    event_counts = Counter(failure.get("event") or "unknown" for failure in failures)
+    grouped = defaultdict(list)
+    for f in failures:
+        grouped[f["repo"]].append(f)
+    event_counts = Counter(f.get("event") or "unknown" for f in failures)
     lines.extend(
         [
-            f"**{len(failures)} failing default-branch workflow {run_word}** across **{repo_count} {repo_word}**.",
-            "**By Event:** " + " | ".join(f"`{event}` {event_counts[event]}" for event in sorted(event_counts)),
+            f"**{len(failures)} failing default-branch workflow {'run' if len(failures) == 1 else 'runs'}** across **{len(grouped)} {'repository' if len(grouped) == 1 else 'repositories'}**.",
+            "**By Event:** " + " | ".join(f"`{ev}` {event_counts[ev]}" for ev in sorted(event_counts)),
         ]
     )
-    grouped = defaultdict(list)
-    for failure in failures:
-        grouped[failure["repo"]].append(failure)
-
     for repo, repo_failures in grouped.items():
-        lines.extend(
-            [
-                "",
-                format_repo_heading(
-                    repo,
-                    repo_failures[0].get("repo_url") or f"https://github.com/{repo}",
-                ),
-            ]
-        )
-        for failure in repo_failures:
-            failed_at = failure["failed_at"].replace("T", " ").replace("Z", " UTC")
-            details = f" @ `{failure['sha']}`" if failure["sha"] else ""
-            details += f" - {failure['title']}" if failure["title"] else ""
+        lines.extend(["", format_repo_heading(repo, repo_failures[0].get("repo_url") or f"https://github.com/{repo}")])
+        for f in repo_failures:
+            failed_at = f["failed_at"].replace("T", " ").replace("Z", " UTC")
+            details = (f" @ `{f['sha']}`" if f["sha"] else "") + (f" - {f['title']}" if f["title"] else "")
             lines.append(
-                f"- **{failure['workflow']}** (`{failure.get('event') or 'unknown'}`) on `{failure['branch']}` "
-                f"failed at {failed_at}{details}. "
-                f"[Run #{failure['run_number']}]({failure['url']})"
+                f"- **{f['workflow']}** (`{f.get('event') or 'unknown'}`) on `{f['branch']}` "
+                f"failed at {failed_at}{details}. [Run #{f['run_number']}]({f['url']})"
             )
     return "\n".join(lines) + "\n"
 
