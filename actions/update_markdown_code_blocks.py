@@ -14,7 +14,7 @@ from actions.utils import COMMON_EXCLUDED_DIRS
 TABLE_ROW = re.compile(r"^( {4,})\|(.*)$")
 DIVIDER = re.compile(r"^:?-+:?$")
 FENCE = re.compile(r"^( *)(`{3,}|~{3,})")
-FENCE_PREFIX = re.compile(r"^((?:[ ]*(?:>[ ]?|(?:[-*+]|\d{1,9}[.)])[ ]+))*)( *)(`{3,}|~{3,})")
+FENCE_PREFIX = re.compile(r"^((?:[ ]*(?:>|(?:[-*+]|\d{1,9}[.)]) ))*)( *)(`{3,}|~{3,})")
 FENCE_CLOSE = re.compile(r"^( *)(`{3,}|~{3,})[ \t]*$")
 CONTAINER = re.compile(r"^(?:(?:!!!|\?\?\?\+?)\s+\S|===[+!]?\s+([\"']).+\1\s*$)")
 PY_LANG = re.compile(r"^(?:python|py|\{[ ]*\.py[ ]*\.annotate[ ]*\})$")
@@ -163,7 +163,7 @@ def _scan_code_blocks(markdown_content: str) -> dict[str, list[tuple[str, str, s
         while end < n:
             candidate = lines[end]
             if quotes:
-                stripped = re.sub(rf"^(?:[ ]*>[ ]?){{{quotes}}}", "", candidate)
+                stripped = re.sub(rf"^(?:[ ]*>){{{quotes}}}[ ]?", "", candidate)
                 if stripped == candidate:  # exited blockquote container before any closing fence
                     break
                 candidate = stripped
