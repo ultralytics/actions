@@ -10,7 +10,7 @@ import unicodedata
 from pathlib import Path
 
 from actions.utils import COMMON_EXCLUDED_DIRS
-from actions.utils.common_utils import is_fence_close, iter_markdown_fences, open_fence
+from actions.utils.common_utils import iter_markdown_fences, markdown_block_lines
 
 TABLE_ROW = re.compile(r"^( {4,})\|(.*)$")
 DIVIDER = re.compile(r"^:?-+:?$")
@@ -94,33 +94,32 @@ def _align_table(lines: list[str]) -> list[str]:
 def format_markdown_tables(content: str) -> str:
     """Align tables in MkDocs containers while leaving code blocks untouched."""
     lines = content.split("\n")
-    output, containers, fence = [], [], None
+    fenced, _, _ = markdown_block_lines(lines, max_indent=None)
+    output, containers = [], []
     i = 0
     while i < len(lines):
         line = lines[i]
-        if fence:
-            if is_fence_close(line, *fence):
-                fence = None
-            output.append(line)
-            i += 1
-            continue
-
         indent = len(line) - len(line.lstrip(" "))
         if line.strip():
             while containers and indent <= containers[-1]:
                 containers.pop()
+        if i in fenced:
+            output.append(line)
+            i += 1
+            continue
         marker = CONTAINER.match(line[indent:])
         if marker and (indent == 0 or (containers and indent == containers[-1] + 4)):
             containers.append(indent)
-        opened = open_fence(line, allow_indented=True)
-        base = containers[-1] + 4 if containers else 0
-        if opened and base <= len(opened[0]) <= base + 3:
-            fence = (opened[1][0], len(opened[1]), base + 3)
 
         row = TABLE_ROW.match(line)
         if row and containers and len(row.group(1)) == containers[-1] + 4:
             end = i + 1
-            while end < len(lines) and (next_row := TABLE_ROW.match(lines[end])) and next_row.group(1) == row.group(1):
+            while (
+                end < len(lines)
+                and end not in fenced
+                and (next_row := TABLE_ROW.match(lines[end]))
+                and next_row.group(1) == row.group(1)
+            ):
                 end += 1
             output.extend(_align_table(lines[i:end]))
             i = end

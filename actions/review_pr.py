@@ -512,7 +512,12 @@ def build_review_agent_tools(
             {"path_glob": _p(["string", "null"], "Optional glob, or null.")},
         ),
     ]
-    has_history = bool(review_history.get("reviews") or review_history.get("others") or review_history.get("replies"))
+    has_history = bool(
+        review_history.get("reviews")
+        or review_history.get("others")
+        or review_history.get("replies")
+        or review_history.get("total_reviews")
+    )
     active = [
         (fn, desc, props)
         for fn, desc, props in specs
