@@ -183,6 +183,7 @@ def emit_paragraphs(
     buf_indent = indent
     in_fence = in_doctest = False
     list_base: int | None = None
+    literal_base: int | None = None
     pre_indent = indent if block_indent is None else block_indent
 
     def flush():
@@ -203,6 +204,7 @@ def emit_paragraphs(
         if is_fence_line(s):
             flush()
             in_doctest = False
+            literal_base = None
             out.append(s.rstrip())
             in_fence = not in_fence
             continue
@@ -214,12 +216,20 @@ def emit_paragraphs(
             out.append(s.rstrip())
             continue
         lead = len(s) - len(s.lstrip(" "))
+        if literal_base is not None:
+            if lead > literal_base:
+                flush()
+                out.append(s.rstrip())
+                continue
+            literal_base = None
         if is_list_item(s) and (list_base is not None or not is_indented_block_line(s, pre_indent)):
             flush()
             list_base = lead if list_base is None else min(list_base, lead)
             out.append((" " * (list_indent + lead - list_base) + stripped) if list_indent is not None else s.rstrip())
+            if stripped.endswith("::"):
+                literal_base = lead
             continue
-        if is_indented_block_line(s, pre_indent):
+        if is_indented_block_line(s, pre_indent) or (not buf and list_base is None and lead >= pre_indent + 2):
             flush()
             out.append(s.rstrip())
             continue
@@ -232,6 +242,8 @@ def emit_paragraphs(
             flush()
         buf_indent = target
         buf.append(s)
+        if stripped.endswith("::"):
+            literal_base = lead
     flush()
     while out and out[-1] == "":
         out.pop()
