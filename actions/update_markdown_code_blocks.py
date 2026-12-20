@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import hashlib
+import itertools
 import re
 import subprocess
 import tempfile
@@ -241,14 +241,16 @@ def process_markdown_string(
         return temp_md.read_text(encoding="utf-8")
 
 
+_SNIPPET_COUNTER = itertools.count()
+
+
 def generate_temp_filename(file_path, index, code_type):
     """Creates unique temp filename capped well below OS filename limits."""
     stem = file_path.stem[:64]
     code_letter = code_type[0]  # 'p' for python, 'b' for bash
     path_part = str(file_path.parent).replace("/", "_").replace("\\", "_").replace(" ", "-")[-64:]
-    hash_val = hashlib.md5(f"{file_path}_{index}".encode()).hexdigest()[:6]
     ext = ".py" if code_type == "python" else ".sh"
-    filename = f"{stem}_{path_part}_{code_letter}{index}_{hash_val}{ext}"
+    filename = f"{stem}_{path_part}_{code_letter}{index}_{next(_SNIPPET_COUNTER)}{ext}"
     return re.sub(r"[^\w\-.]", "_", filename)
 
 

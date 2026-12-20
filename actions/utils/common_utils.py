@@ -200,9 +200,13 @@ QUOTE_BREAK = re.compile(
 )
 SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
 THEMATIC_BREAK = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
-LINK_REF_DEF = re.compile(
-    r"""^ {0,3}\[[ \t]*[^\s\]\r\n][^\]\r\n]*\]:[ \t]*(?:<[^<>\r\n]*>|[^\s<>]+)(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\)))?[ \t]*$"""
-)
+_LINK_LABEL = r"^ {0,3}\[[ \t]*[^\s\]\r\n][^\]\r\n]*\]:"
+_LINK_DEST = r"(?:<[^<>\r\n]*>|[^\s<>]+)"
+_LINK_TITLE = r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\))"""
+LINK_REF_LABEL = re.compile(rf"{_LINK_LABEL}[ \t]*$")
+LINK_REF_DEST = re.compile(rf"^[ \t]*{_LINK_DEST}(?:[ \t]+(?P<title>{_LINK_TITLE}))?[ \t]*$")
+LINK_REF_TITLE = re.compile(rf"^[ \t]*{_LINK_TITLE}[ \t]*$")
+LINK_REF_DEF = re.compile(rf"{_LINK_LABEL}[ \t]*{_LINK_DEST}(?:[ \t]+(?P<title>{_LINK_TITLE}))?[ \t]*$")
 HTML_RAW_OPEN = re.compile(r"^ {0,3}<(pre|script|style|textarea)(?:[ \t/>]|$)", re.IGNORECASE)
 HTML_RAW_TAGS = frozenset({"script", "style", "textarea"})
 HTML_BLOCK_MASK_TAGS = frozenset({"blockquote", "pre"})
@@ -344,15 +348,15 @@ def _html_block_close_end(line: str, closer: re.Pattern | str) -> int:
 
 
 def markdown_block_lines(lines: list[str], max_indent: int | None = None) -> tuple[set[int], set[int], set[int]]:
-    """Return `(fenced, tables, html)` 0-based line-index sets for Markdown blocks in `lines`."""
+    """Return `(fenced, tables, verbatim)` 0-based line-index sets for Markdown blocks (HTML and link ref defs)."""
     fences: list = []
     table_lines: set[int] = set()
-    html_lines: set[int] = set()
+    verbatim_lines: set[int] = set()
     state = _BlockState(max_indent=max_indent, fences=fences)
     for k, line in enumerate(lines):
-        state.step(line, k, None, table_lines, html_lines)
+        state.step(line, k, None, table_lines, verbatim_lines, ref_lines=verbatim_lines)
     state.flush(len(lines) - 1)
-    return {k for start, end, *_ in fences for k in range(start, end + 1)}, table_lines, html_lines
+    return {k for start, end, *_ in fences for k in range(start, end + 1)}, table_lines, verbatim_lines
 
 
 def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
@@ -488,6 +492,8 @@ class _BlockState:
         self.can_indent = True
         self.in_para = False
         self.in_link_def = False
+        self.link_def_wants_title = False
+        self.pending_link_label: int | None = None
         self.prev_pipe = False
         self.in_table = False
         self.fence: tuple[int, str, str, str, str, int, int] | None = None
@@ -514,6 +520,39 @@ class _BlockState:
             self.child_quote.flush(end)
             self.child_quote = None
 
+    def _consume_link_ref(
+        self,
+        rel: str,
+        k: int,
+        lines: list[str] | None,
+        ref_lines: set[int] | None,
+        *,
+        allow_start: bool,
+        allow_cont: bool = True,
+        pending_label: int | None = None,
+        wants_title: bool = False,
+    ) -> bool:
+        """Advance single- or multi-line link reference definition state on `rel`, returning True if consumed."""
+        matched: tuple[tuple[int, ...], bool, bool, int | None] | None = None
+        if allow_cont and pending_label is not None and (m := LINK_REF_DEST.match(rel)):
+            matched = ((pending_label, k), True, not bool(m.group("title")), None)
+        elif allow_cont and wants_title and LINK_REF_TITLE.match(rel):
+            matched = ((k,), True, False, None)
+        elif allow_start and (m := LINK_REF_DEF.match(rel)):
+            matched = ((k,), True, not bool(m.group("title")), None)
+        elif allow_start and LINK_REF_LABEL.match(rel):
+            matched = ((), False, False, k)
+        if matched is None:
+            return False
+        idxs, self.in_link_def, self.link_def_wants_title, self.pending_link_label = matched
+        for idx in idxs:
+            if lines is not None:
+                lines[idx] = " " * len(lines[idx])
+            if ref_lines is not None:
+                ref_lines.add(idx)
+        self.in_para, self.in_table = True, False
+        return True
+
     def step(
         self,
         line: str,
@@ -524,6 +563,7 @@ class _BlockState:
         para_cont_lines: set[int] | None = None,
         depth: int = 0,
         prefix: str = "",
+        ref_lines: set[int] | None = None,
     ) -> None:
         """Advance block state by one line, masking non-visible lines in `lines` and recording fences in `self.fences`."""
         raw = line.rstrip("\r")
@@ -595,14 +635,14 @@ class _BlockState:
             if self.empty_list and self.list_cols:
                 self.list_cols.pop()
             self._close_quote(k - 1)
-            self.can_indent, self.in_para, self.in_link_def, self.prev_pipe, self.in_table, self.empty_list = (
+            self.can_indent, self.in_para, self.in_link_def, self.link_def_wants_title, self.prev_pipe = (
                 True,
                 False,
                 False,
                 False,
                 False,
-                False,
             )
+            self.pending_link_label, self.in_table, self.empty_list = None, False, False
             return
 
         base = self.list_cols[-1] if self.list_cols else 0
@@ -623,20 +663,32 @@ class _BlockState:
                 and not _breaks_lazy(expanded, rel, rem_base)
                 and not (self.prev_pipe and _is_table_delim(rel))
             ):
-                if self.in_link_def and LINK_REF_DEF.match(rel):
-                    if lines is not None:
-                        lines[k] = " " * len(line)
+                if self._consume_link_ref(
+                    rel,
+                    k,
+                    lines,
+                    ref_lines,
+                    allow_start=self.in_link_def,
+                    pending_label=self.pending_link_label,
+                    wants_title=self.link_def_wants_title,
+                ):
                     return
                 if not self.in_link_def and para_cont_lines is not None:
                     para_cont_lines.add(k)
-                self.in_link_def = False
+                self.pending_link_label = None
+                self.in_link_def = self.link_def_wants_title = False
                 self.prev_pipe = "|" in rel
                 return
             while self.list_cols and lead < self.list_cols[-1]:
                 self.list_cols.pop()
             self.empty_list = False
             self._close_quote(k - 1)
-            self.can_indent, self.in_link_def = True, False
+            self.can_indent, self.in_link_def, self.link_def_wants_title, self.pending_link_label = (
+                True,
+                False,
+                False,
+                None,
+            )
             if not (self.prev_pipe and _is_table_delim(rel)):
                 self.in_para = self.prev_pipe = False
         base = self.list_cols[-1] if self.list_cols else 0
@@ -652,13 +704,16 @@ class _BlockState:
             self.in_para = self.prev_pipe = self.in_table = self.empty_list = False
             return
 
-        prev_can_indent, prev_in_para, prev_in_link_def, prev_pipe = (
+        prev_can_indent, prev_in_para, prev_in_link_def, prev_wants_title, prev_pending_label, prev_pipe = (
             self.can_indent,
             self.in_para,
             self.in_link_def,
+            self.link_def_wants_title,
+            self.pending_link_label,
             self.prev_pipe,
         )
-        self.can_indent = self.in_para = self.in_link_def = self.prev_pipe = False
+        self.can_indent = self.in_para = self.in_link_def = self.link_def_wants_title = self.prev_pipe = False
+        self.pending_link_label = None
 
         if not prev_can_indent and lead <= base + 3 and SETEXT_UNDERLINE.match(expanded[base:]):
             self._close_quote(k - 1)
@@ -753,14 +808,20 @@ class _BlockState:
             self.in_table = False
             return
 
-        if (prev_can_indent or prev_in_link_def or bool(off)) and content_lead <= 3 and LINK_REF_DEF.match(rel_content):
-            if lines is not None:
-                lines[k] = " " * len(line)
-            self.in_para, self.in_link_def, self.in_table = True, True, False
-            return
-
         if content_lead <= 3 and (ATX_HEADING.match(rel_content) or THEMATIC_BREAK.match(rel_content)):
             self.can_indent, self.in_table = True, False
+            return
+
+        if self._consume_link_ref(
+            rel_content,
+            k,
+            lines,
+            ref_lines,
+            allow_start=(prev_can_indent or prev_in_link_def or bool(off)) and content_lead <= 3,
+            allow_cont=not off,
+            pending_label=prev_pending_label,
+            wants_title=prev_wants_title,
+        ):
             return
 
         if prev_in_para and prev_pipe and not off and _is_table_delim(rel_content):

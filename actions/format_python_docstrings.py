@@ -13,7 +13,6 @@ from pathlib import Path
 from actions.utils import COMMON_EXCLUDED_DIRS
 from actions.utils.common_utils import (
     ATX_HEADING,
-    LINK_REF_DEF,
     SETEXT_UNDERLINE,
     THEMATIC_BREAK,
     close_code_span,
@@ -52,7 +51,10 @@ TABLE_RULE_RX = re.compile(r"^\s*[:\-\|\s]{3,}$")
 TREE_CHARS = ("└", "├", "│", "─")
 
 # Antipatterns for non-Google docstring styles
-RST_FIELD_RX = re.compile(r"^\s*:(param|type|return|rtype|raises)\b", re.MULTILINE)
+RST_FIELD_RX = re.compile(
+    r"^\s*:(?:param(?:eter)?|arg(?:ument)?|key(?:word)?|type|raises?|except(?:ion)?|[ic]?var|vartype|returns?|rtype|yields?|ytype)\b[^`\n]*:",
+    re.MULTILINE,
+)
 EPYDOC_RX = re.compile(r"^\s*@(?:param|type|return|rtype|raise)\b", re.MULTILINE)
 NUMPY_UNDERLINE_SECTION_RX = re.compile(
     r"^\s*(Parameters|Returns|Yields|Raises|Notes|Examples)\n[ \t]*-{3,}\s*$", re.MULTILINE
@@ -170,14 +172,13 @@ def _markdown_blocks(lines: list[str], indent: int = 0) -> tuple[set[int], set[i
 
 
 def _is_markdown_block(s: str) -> bool:
-    """Return True if `s` starts a Markdown heading, blockquote, rule, link ref, definition, or admonition line."""
+    """Return True if `s` starts a Markdown heading, blockquote, rule, definition, or admonition line."""
     st = s.strip()
     return bool(
         st.startswith((">", "!!! ", "??? ", "???+ ", '=== "', ": ", ":\t"))
         or ATX_HEADING.match(st)
         or THEMATIC_BREAK.match(st)
         or SETEXT_UNDERLINE.match(st)
-        or LINK_REF_DEF.match(st)
     )
 
 
