@@ -18,7 +18,7 @@ runs:
         SUDO=""
         [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null && SUDO="sudo"
         pids=()
-        if [ -d /opt/hostedtoolcache ]; then
+        if [ ! -L /opt/hostedtoolcache ] && [ -d /opt/hostedtoolcache ]; then
           # Clear contents while keeping /opt/hostedtoolcache itself writable for subsequent setup-* steps
           $SUDO rm -rf /opt/hostedtoolcache/* /opt/hostedtoolcache/.[!.]* /opt/hostedtoolcache/..?* &
           pids+=($!)

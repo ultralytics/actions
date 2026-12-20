@@ -353,10 +353,10 @@ def _print_openai_usage(
 
 
 def _post_response(
-    url: str, data: dict, headers: dict, retries: int, request_timeout: tuple[int, int]
-) -> tuple[dict, float]:
+    url: str, data: dict, headers: dict, retries: int, request_timeout: tuple[int, int], start_attempt: int = 0
+) -> tuple[dict, float, int]:
     """Post to the Responses or Messages API with transient retry and background polling."""
-    for attempt in range(retries + 1):
+    for attempt in range(start_attempt, retries + 1):
         try:
             started = time.time()
             r = requests.post(url, json=data, headers=headers, timeout=request_timeout)
@@ -380,7 +380,7 @@ def _post_response(
             if response_json.get("status"):  # only OpenAI Responses carry a status
                 response_json = _poll_openai_response(response_json, headers)
                 elapsed = time.time() - started
-            return response_json, elapsed
+            return response_json, elapsed, attempt
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, json.JSONDecodeError) as e:
             # Retry TLS/read timeouts too, accepting that a response timeout may repeat an already-billed request.
             if attempt < retries:
@@ -538,7 +538,7 @@ def get_agent_response(
             data = {**base_data, "input": next_input, "tool_choice": tool_choice}
             if previous_response_id:
                 data["previous_response_id"] = previous_response_id
-        response_json, elapsed = _post_response(
+        response_json, elapsed, _ = _post_response(
             url, data, headers, retries if tool_choice == "auto" else max(retries, 2), request_timeout
         )
         total_elapsed += elapsed
@@ -645,14 +645,15 @@ def get_response(
     model = model or _get_default_model()
     messages = _prepare_conversation(messages)
 
-    for attempt in range(retries + 1):
+    attempt = 0
+    while attempt <= retries:
         is_anthropic, url, headers, data = _build_request(messages, model, reasoning_effort, text_format)
         if not is_anthropic:
             data.update({"input": messages, "store": False})
             if model.startswith(("gpt-5.6-luna", "gpt-6-luna")):
                 data["prompt_cache_options"] = {"mode": "explicit"}  # disable costly implicit writes for one-shot calls
 
-        response_json, elapsed = _post_response(url, data, headers, retries - attempt, (30, 900))
+        response_json, elapsed, attempt = _post_response(url, data, headers, retries, (30, 900), attempt)
         _print_openai_usage(response_json, model, elapsed)
         _check_structured_stop(response_json, model, text_format)
         try:
@@ -661,6 +662,7 @@ def get_response(
             if attempt < retries:
                 print(f"Retrying {e.__class__.__name__} in {2**attempt}s (attempt {attempt + 1}/{retries + 1})...")
                 time.sleep(2**attempt)
+                attempt += 1
                 continue
             raise
         if isinstance(content, dict):
@@ -682,6 +684,7 @@ def get_response(
                     },
                 ]
                 messages = [*messages, *feedback]
+                attempt += 1
                 continue
             content = check_links_in_string(content, replace=True)  # final attempt: salvage via redirects/search
 

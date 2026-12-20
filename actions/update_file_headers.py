@@ -106,10 +106,18 @@ def update_file(file_path, prefix, block_start, block_end, base_header):
     start_idx = special_line_index + 1
     candidate_index = next((i for i in range(start_idx, min(start_idx + 5, len(lines))) if lines[i].strip()), -1)
     candidate = lines[candidate_index].strip() if candidate_index >= 0 else ""
-    comment_start = next((s.strip() for s in (prefix, block_start) if s and candidate.startswith(s.strip())), "")
-    header = candidate[len(comment_start) :].strip() if comment_start else ""
-    if block_end and comment_start == (block_start or "").strip() and header.endswith(block_end.strip()):
-        header = header[: -len(block_end.strip())].strip()
+    header = ""
+    if prefix and candidate.startswith(prefix.strip()):
+        header = candidate[len(prefix.strip()) :].strip()
+    elif (
+        block_start
+        and block_end
+        and candidate.startswith(block_start.strip())
+        and candidate.endswith(block_end.strip())
+    ):
+        inner = candidate[len(block_start.strip()) : -len(block_end.strip())]
+        if block_end.strip() not in inner:  # single-line complete block comment only; never split multiline or code
+            header = inner.strip()
     known_header = (
         header.startswith(("Ultralytics 🚀 AGPL-3.0 License", "Ultralytics Inc. 🚀 Copyright"))
         or (header.startswith("© 2014-") and " Ultralytics Inc." in header)

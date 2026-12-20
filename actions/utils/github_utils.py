@@ -299,16 +299,20 @@ class Action:
         description = split_pr_summary(description)[0].rstrip()  # replaces only the App's own trailing summary
         self.patch(url, json={"body": f"{description}\n\n{new_summary}" if description else new_summary})
 
-    def get_label_ids(self, labels: list[str]) -> list[str]:
-        """Retrieves GitHub label node IDs for a list of label names via paginated REST labels."""
-        all_labels = self.paginate(f"{GITHUB_API_URL}/repos/{self.repository}/labels")
+    def get_label_ids(self, labels: list[str], repo_labels: list[dict] | None = None) -> list[str]:
+        """Retrieves GitHub label node IDs for label names from `repo_labels` or paginated REST labels."""
+        all_labels = (
+            self.paginate(f"{GITHUB_API_URL}/repos/{self.repository}/labels") if repo_labels is None else repo_labels
+        )
         label_map = {label["name"].lower(): label["node_id"] for label in all_labels if label.get("node_id")}
         return [label_map[label.lower()] for label in labels if label.lower() in label_map]
 
-    def apply_labels(self, number: int, node_id: str, labels: list[str], issue_type: str):
+    def apply_labels(
+        self, number: int, node_id: str, labels: list[str], issue_type: str, repo_labels: list[dict] | None = None
+    ):
         """Applies specified labels to a GitHub issue, pull request, or discussion."""
         if issue_type == "discussion":
-            label_ids = self.get_label_ids(labels)
+            label_ids = self.get_label_ids(labels, repo_labels)
             if not label_ids:
                 print("No valid labels to apply.")
                 return

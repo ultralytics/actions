@@ -244,6 +244,12 @@ def run(
         or (source["run_attempt"] == 2 and (not rerun or (source.get("triggering_actor") or {}).get("type") != "Bot"))
     ):
         return
+    # A cancelled run alerts only when a job hit its timeout-minutes; verify outside best-effort analysis so errors retry
+    failed = None
+    if source and source["conclusion"] == "cancelled":
+        failed = get_failed_jobs(event, source)
+        if all(j["conclusion"] != "timed_out" for j in failed):
+            return
     if source:
         workflow_name = source["name"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("*", "∗")
         text = (
@@ -259,7 +265,6 @@ def run(
 
         previous_handler = signal.signal(signal.SIGALRM, expire_analysis)
         signal.alarm(analysis_timeout)
-    timeout_verified = False
     try:
         run_info = (
             source
@@ -269,21 +274,13 @@ def run(
             ).json()
         )
         always_rerun_first = bool(source and rerun == "always" and source["run_attempt"] == 1)
-        failed = (
-            None if always_rerun_first and source["conclusion"] != "cancelled" else get_failed_jobs(event, run_info)
-        )
-        # A cancelled run alerts only when a job hit its timeout-minutes, not on a manual or concurrency cancel
-        if source and source["conclusion"] == "cancelled":
-            if all(j["conclusion"] != "timed_out" for j in failed or []):
+        if not always_rerun_first:
+            failed = get_failed_jobs(event, run_info) if failed is None else failed
+            if repeats_previous_failure(event, run_info, failed, rerun=rerun):
+                print(f"Skipping alert for {run_info['html_url']}: the previous run failed the same way and alerted")
                 return
-            timeout_verified = True
-        if not always_rerun_first and repeats_previous_failure(event, run_info, failed, rerun=rerun):
-            print(f"Skipping alert for {run_info['html_url']}: the previous run failed the same way and alerted")
-            return
         analysis = "" if always_rerun_first else analyze_run(event, run_info, rerun, failed)
     except Exception as e:  # the alert matters more than its analysis
-        if source and source["conclusion"] == "cancelled" and not timeout_verified:
-            return  # unverified cancelled run must not alert as a job timeout
         print(f"::warning::Failure analysis skipped: {e}")
         analysis = ""
     finally:

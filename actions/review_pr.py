@@ -80,17 +80,23 @@ def _head_blobs(event: Action | None, head_sha: str | None, local_checkout: bool
 def _blob_size(
     event: Action | None, sha: str, path: str, blobs: dict[str, int], truncated: bool, limit: int
 ) -> int | None:
-    """Return byte size of `path` at `sha`, or None if absent (querying Contents API only when truncated)."""
+    """Return byte size of `path` at `sha`, or None if absent; raises if truncated size lookup fails."""
     if path in blobs:
         return blobs[path]
-    if not (truncated and event):
+    if not truncated:
         return None
+    if not event:
+        raise RuntimeError(f"cannot verify size of {path} without GitHub client")
     r = event.get(
         f"{GITHUB_API_URL}/repos/{event.repository}/contents/{quote(path)}?ref={sha}", expected_status=[200, 403, 404]
     )
     if r.status_code == 200 and isinstance(meta := r.json(), dict):
         return meta.get("size") or 0
-    return limit + 1 if r.status_code == 403 and "too_large" in (r.text or "") else None
+    if r.status_code == 404:
+        return None
+    if r.status_code == 403 and "too_large" in (r.text or ""):
+        return limit + 1
+    raise RuntimeError(f"contents lookup failed for {path}: HTTP {r.status_code}")
 
 
 def _clip(text: str, limit: int | None) -> str:
@@ -237,12 +243,14 @@ def _find_oversized_added_files(
     local_checkout: bool,
     blob_cache: list | None = None,
     limit: int = 1_000_000,
-) -> list[tuple[str, int]]:
-    """Return newly added files larger than `limit` bytes as `(path, size)` pairs."""
+) -> list[tuple[str, int]] | None:
+    """Return newly added files larger than `limit` bytes, or None when candidate sizes could not be verified."""
     added = {p for p, lines in diff_chunks.items() if any(line.startswith("new file mode") for line in lines[:4])}
     candidates = list(dict.fromkeys([*sorted(added), *skipped_files]))
-    if not candidates or not head_sha or (not local_checkout and not event):
+    if not candidates:
         return []
+    if not head_sha or (not local_checkout and not event):
+        return None
     try:
         blobs, truncated = _head_blobs(event, head_sha, local_checkout)
         if blob_cache is not None:
@@ -268,7 +276,7 @@ def _find_oversized_added_files(
                 pass
         return sorted(large.items())
     except Exception:
-        return []
+        return None
 
 
 def build_review_agent_tools(
@@ -902,7 +910,7 @@ def post_review_summary(event: Action, review_data: dict, review_number: int = 1
         or (bool(pr_author) and pr_author == event.get_username())
         or not summary
         or ERROR_MARKER in summary
-        or bool(review_data.get("oversized_added_files"))
+        or review_data.get("oversized_added_files", []) != []  # non-empty or None (unverified)
         or head_moved
         or not review_data.get("diff_files")
         or review_data.get("comments_before_filtering", 0) > 0

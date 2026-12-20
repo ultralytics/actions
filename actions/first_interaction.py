@@ -40,14 +40,16 @@ def get_pr_first_comment_template(repository: str, username: str) -> str:
 For more guidance, please refer to our [Contributing Guide](https://docs.ultralytics.com/help/contributing). Don't hesitate to leave a comment if you have any questions. Thank you for contributing to Ultralytics! 🚀"""
 
 
-def apply_and_check_labels(event, number, node_id, issue_type, username, labels) -> bool:
+def apply_and_check_labels(event, number, node_id, issue_type, username, labels, repo_labels=None) -> bool:
     """Applies repository labels offered to the model and handles an Alert label; returns True when flagged."""
     if not labels:
         print("No relevant labels found or applied.")
         return False
 
     print(f"Applying labels: {labels}")
-    event.apply_labels(number, node_id, labels, issue_type)
+    event.apply_labels(
+        number, node_id, labels, issue_type, **({"repo_labels": repo_labels} if repo_labels is not None else {})
+    )
     if any(label.lower() == "alert" for label in labels) and not event.is_org_member(username):
         event.handle_alert(number, node_id, issue_type, username, block=BLOCK_USER)
         return True
@@ -223,7 +225,9 @@ def main(*args, **kwargs):
                     body = f"{body.rstrip()}\n\n{summary}".lstrip()
 
             if AUTO_LABELS:
-                if apply_and_check_labels(event, number, node_id, issue_type, username, response.get("labels", [])):
+                if apply_and_check_labels(
+                    event, number, node_id, issue_type, username, response.get("labels", []), available_labels
+                ):
                     return  # flagged: no greeting or review on hidden content
                 if not event.is_org_member(username):  # team members need no contributor checklist
                     print("Adding first interaction comment...")
@@ -243,7 +247,9 @@ def main(*args, **kwargs):
     response = get_first_interaction_response(
         event, issue_type, title, body, username, label_descriptions, current_labels, repository_context
     )
-    if apply_and_check_labels(event, number, node_id, issue_type, username, response.get("labels", [])):
+    if apply_and_check_labels(
+        event, number, node_id, issue_type, username, response.get("labels", []), available_labels
+    ):
         return  # flagged: no greeting on hidden content
     if (custom_response := response.get("first_comment")) and not event.is_org_member(username):
         event.add_comment(number, node_id, custom_response, issue_type)  # team members need no "engineer will assist"

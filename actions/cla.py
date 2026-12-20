@@ -222,16 +222,29 @@ def _rerun_pr_check(action: Action, number: int) -> None:
     """Rerun the PR-head CLA workflow after a successful issue-comment signature."""
     if action.event_name != "issue_comment":
         return
-    sha = _request(action, "get", f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}").json()["head"]["sha"]
+    head = _request(action, "get", f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}").json()["head"]
+    head_repo = (head.get("repo") or {}).get("full_name")
     workflow = os.environ["GITHUB_WORKFLOW_REF"].rsplit("@", 1)[0].rsplit("/", 1)[-1]  # numeric id or bare filename
     url = f"{GITHUB_API_URL}/repos/{action.repository}/actions/workflows/{workflow}/runs"
     runs = _request(
-        action, "get", url, params={"head_sha": sha, "event": "pull_request_target", "per_page": 100}
+        action,
+        "get",
+        url,
+        params={"branch": head["ref"], "head_sha": head["sha"], "event": "pull_request_target", "per_page": 100},
     ).json()["workflow_runs"]
-    if not (run := next((item for item in runs if item["head_sha"] == sha), None)):
+
+    def _matches(item: dict) -> bool:
+        if item["head_sha"] != head["sha"] or (item.get("head_branch") and item["head_branch"] != head["ref"]):
+            return False
+        if prs := item.get("pull_requests"):
+            return any(p.get("number") == number for p in prs)
+        run_repo = (item.get("head_repository") or {}).get("full_name")
+        return not (head_repo and run_repo) or run_repo == head_repo
+
+    if not (run := next((item for item in runs if _matches(item)), None)):
         raise RuntimeError("Could not find the PR-head CLA workflow run")
     if run["conclusion"] not in (None, "success"):
-        _request(action, "post", f"{GITHUB_API_URL}/repos/{action.repository}/actions/runs/{run['id']}/rerun")
+        action.post(f"{GITHUB_API_URL}/repos/{action.repository}/actions/runs/{run['id']}/rerun", hard=True)
 
 
 def _signed_in_body(body: str) -> bool:
