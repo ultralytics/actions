@@ -180,6 +180,7 @@ def emit_paragraphs(
     """Wrap text while preserving lists, fenced code, tables, trees, and deeply-indented blocks."""
     out: list[str] = []
     buf: list[str] = []
+    buf_indent = indent
     in_fence = in_doctest = False
     list_base: int | None = None
     pre_indent = indent if block_indent is None else block_indent
@@ -188,7 +189,7 @@ def emit_paragraphs(
         """Flush buffered paragraph with wrapping."""
         nonlocal buf
         if buf:
-            out.extend(wrap_words(" ".join(buf).split(), width, indent, min_words_per_line=orphan_min))
+            out.extend(wrap_words(" ".join(buf).split(), width, buf_indent, min_words_per_line=orphan_min))
             buf = []
 
     for raw in src:
@@ -197,13 +198,11 @@ def emit_paragraphs(
         if not stripped:
             flush()
             in_doctest = False
-            list_base = None
             out.append("")
             continue
         if is_fence_line(s):
             flush()
             in_doctest = False
-            list_base = None
             out.append(s.rstrip())
             in_fence = not in_fence
             continue
@@ -212,21 +211,26 @@ def emit_paragraphs(
             in_doctest = True
         if in_fence or in_doctest or is_table_like(s) or is_tree_like(s):
             flush()
-            list_base = None
             out.append(s.rstrip())
             continue
+        lead = len(s) - len(s.lstrip(" "))
         if is_list_item(s) and (list_base is not None or not is_indented_block_line(s, pre_indent)):
             flush()
-            lead = len(s) - len(s.lstrip(" "))
             list_base = lead if list_base is None else min(list_base, lead)
             out.append((" " * (list_indent + lead - list_base) + stripped) if list_indent is not None else s.rstrip())
             continue
         if is_indented_block_line(s, pre_indent):
             flush()
-            list_base = None
             out.append(s.rstrip())
             continue
-        list_base = None
+        if list_base is not None and lead > list_base:
+            target = (list_indent + lead - list_base) if list_indent is not None else lead
+        else:
+            list_base = None
+            target = indent
+        if buf and target != buf_indent:
+            flush()
+        buf_indent = target
         buf.append(s)
     flush()
     while out and out[-1] == "":

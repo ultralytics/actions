@@ -194,6 +194,12 @@ QUOTE_PREFIX = re.compile(r"^(?:[ \t]*>)+[ \t]?")
 QUOTE_BREAK = re.compile(
     r"^(?:[ \t]*$| {0,3}(?:>|#{1,6}(?:[ \t]|$)|(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)))"
 )
+SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
+LINK_REF_DEF = re.compile(r"^ {0,3}\[[^\]]+\]:[ \t]*\S")
+HTML_BLOCK_OPEN = re.compile(
+    r"^ {0,3}(?:<\?|<![A-Z]|<!\[CDATA\[|</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(?:[ \t/>]|$))",
+    re.IGNORECASE,
+)
 ATX_HEADING = re.compile(r"^(?: {0,3}|[ ]*(?:[-*+]|\d{1,9}[.)]) {1,4})#{1,6}(?:[ \t]|$)")
 BLOCK_START = re.compile(
     r"^(?:[ \t]*$| {0,3}(?:>|#{1,6}(?:[ \t]|$)|(?:(?:=+|-{1,2})[ \t]*|(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$)|[ ]*(?:[-*+]|\d{1,9}[.)])[ ]+)"
@@ -389,8 +395,7 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
         for k in range(start, end + 1):
             lines[k] = " " * len(lines[k])
     # Resolve block HTML comments, blockquotes (including lazy continuations), and indented code in one pass
-    in_html = in_quote = quote_html = False
-    can_indent, list_cols = True, []
+    in_html, quote_block, can_indent, list_cols = False, "", True, []
     for k, line in enumerate(lines):
         if in_html:
             if (end := line.find("-->")) == -1:
@@ -409,31 +414,31 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
             while list_cols and flead < list_cols[-1]:
                 list_cols.pop()
             _consume_list_markers(fraw, list_cols)
-            in_quote = quote_html = False
-            can_indent = True
+            quote_block, can_indent = "", True
             continue
         raw = line.rstrip("\r")
         if not raw.strip():
-            in_quote = quote_html = False
-            can_indent = True
+            quote_block, can_indent = "", True
             continue
         expanded = raw.expandtabs(4)
         lead = len(expanded) - len(expanded.lstrip(" "))
         base = list_cols[-1] if list_cols else 0
         if not (blockquotes and lead <= base + 3 and expanded.lstrip(" ").startswith(">")):
-            quote_html = False
-            if in_quote:
+            if quote_block == "para":
                 rel = expanded[base:] if lead >= base else expanded
                 if (
                     QUOTE_BREAK.match(rel)
+                    or HTML_BLOCK_OPEN.match(rel)
                     or (lead <= base + 3 and expanded.lstrip(" ").startswith("<!--"))
                     or _list_content_col(expanded, base) is not None
                 ):
-                    in_quote = False
+                    quote_block = ""
                 else:
                     lines[k] = " " * len(line)
                     can_indent = False
                     continue
+            else:
+                quote_block = ""
         while list_cols and lead < list_cols[-1]:
             list_cols.pop()
         base = list_cols[-1] if list_cols else 0
@@ -451,26 +456,34 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
             lines[k] = " " * len(line)
             can_indent = True
             inner = QUOTE_PREFIX.sub("", content)
-            if quote_html:
+            if quote_block == "html":
                 if (end := inner.find("-->")) != -1 and _unclosed_html_comment(inner[end + 3 :]) == -1:
-                    quote_html = False
-                in_quote = False
+                    quote_block = ""
             else:
                 inner_cols: list[int] = []
                 ioff = _consume_list_markers(inner, inner_cols)
                 inner_body = inner[ioff:]
                 inner_lead = len(inner_body) - len(inner_body.lstrip(" "))
-                if inner_lead <= 3 and inner_body.lstrip(" ").startswith("<!--"):
-                    in_quote = False
-                    quote_html = _unclosed_html_comment(inner_body.lstrip(" ")) != -1
+                if not inner_body.strip():
+                    quote_block = ""
+                elif quote_block == "raw":
+                    pass
+                elif inner_lead <= 3 and inner_body.lstrip(" ").startswith("<!--"):
+                    quote_block = "html" if _unclosed_html_comment(inner_body.lstrip(" ")) != -1 else ""
+                elif quote_block == "para" and SETEXT_UNDERLINE.match(inner_body):
+                    quote_block = ""
                 elif (
-                    not inner_body.strip()
-                    or (not in_quote and not inner_cols and inner_lead >= 4)
+                    quote_block == "para" and "|" in inner_body and "-" in inner_body and not inner_body.strip(" \t|:-")
+                ) or HTML_BLOCK_OPEN.match(inner_body):
+                    quote_block = "raw"
+                elif (
+                    (quote_block != "para" and not inner_cols and inner_lead >= 4)
                     or QUOTE_BREAK.match(inner_body)
+                    or (quote_block != "para" and LINK_REF_DEF.match(inner_body))
                 ):
-                    in_quote = False
+                    quote_block = ""
                 else:
-                    in_quote = True
+                    quote_block = "para"
             continue
         # HTML block type 2 (`<!--` at block start within 3 spaces) can cross `>`, indented, and blank lines
         if content_lead <= 3 and content.lstrip(" ").startswith("<!--"):

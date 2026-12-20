@@ -47,9 +47,7 @@ def apply_and_check_labels(event, number, node_id, issue_type, username, labels,
         return False
 
     print(f"Applying labels: {labels}")
-    event.apply_labels(
-        number, node_id, labels, issue_type, **({"repo_labels": repo_labels} if repo_labels is not None else {})
-    )
+    event.apply_labels(number, node_id, labels, issue_type, repo_labels=repo_labels)
     if any(label.lower() == "alert" for label in labels) and not event.is_org_member(username):
         event.handle_alert(number, node_id, issue_type, username, block=BLOCK_USER)
         return True
