@@ -38,24 +38,26 @@ COMMON_EXCLUDED_DIRS = frozenset(
 )
 
 # Patterns for files that should be skipped in PR summaries and reviews (lock files, generated, minified, etc.)
-SKIP_PATTERNS = tuple(
-    re.compile(pattern, re.IGNORECASE)
-    for pattern in (
-        r"(?:\.lock|-lock\.(?:json|ya?ml))$",  # Lock files (uv.lock, yarn.lock, poetry.lock, package-lock.json, etc.)
-        r"\.(?:min|bundle)\.(?:js|css)$",  # Minified / bundled assets
-        r"(^|/)(?:dist|build|generated|vendor|node_modules|coverage)/",  # Generated/vendored/coverage directories
-        r"(?:\.pb|_pb2|_pb2_grpc)\.py$",  # Proto generated
-        r"\.(svg|png|jpe?g|gif|ico|webp|avif|heic|heif|tiff?|bmp|eps|raw|cr2|nef|arw|dng|psd|ai|xcf)$",  # Images
-        r"\.(woff2?|ttf|eot|otf)$",  # Fonts
-        r"\.(mp4|webm|mov|avi|mkv|wmv|flv|m4v|3gp|mpeg|mpg|ogv|mts)$",  # Videos
-        r"\.(mp3|wav|ogg|flac|aac|m4a|wma|opus|aiff?)$",  # Audio
-        r"\.(pdf|doc|docx|xls|xlsx|ppt|pptx|odt|ods|odp|rtf|epub)$",  # Documents
-        r"\.(zip|tar|gz|tgz|bz2|xz|rar|7z|cab|iso|dmg)$",  # Archives
-        r"\.(exe|dll|so|dylib|bin|o|a|lib|pyc|pyo|class|jar|war|whl|egg)$",  # Binaries
-        r"\.(db|sqlite|sqlite3|mdb|pkl|pickle|npy|npz|h5|hdf5|parquet|arrow|feather)$",  # Data/Database
-        r"\.(pt|pth|onnx|pb|tflite|mlmodel|safetensors|ckpt|weights|model)$",  # ML Models
-        r"\.generated\.",  # Common generated file pattern
-    )
+SKIP_PATTERNS = (
+    re.compile(r"(^|/)(?:dist|build|generated|vendor|node_modules|coverage)/"),  # Generated/vendored/coverage dirs
+    *(
+        re.compile(pattern, re.IGNORECASE)
+        for pattern in (
+            r"(?:\.lock|-lock\.(?:json|ya?ml))$",  # Lock files (uv.lock, yarn.lock, poetry.lock, package-lock.json)
+            r"\.(?:min|bundle)\.(?:js|css)$",  # Minified / bundled assets
+            r"(?:\.pb|_pb2|_pb2_grpc)\.py$",  # Proto generated
+            r"\.(svg|png|jpe?g|gif|ico|webp|avif|heic|heif|tiff?|bmp|eps|raw|cr2|nef|arw|dng|psd|ai|xcf)$",  # Images
+            r"\.(woff2?|ttf|eot|otf)$",  # Fonts
+            r"\.(mp4|webm|mov|avi|mkv|wmv|flv|m4v|3gp|mpeg|mpg|ogv|mts)$",  # Videos
+            r"\.(mp3|wav|ogg|flac|aac|m4a|wma|opus|aiff?)$",  # Audio
+            r"\.(pdf|doc|docx|xls|xlsx|ppt|pptx|odt|ods|odp|rtf|epub)$",  # Documents
+            r"\.(zip|tar|gz|tgz|bz2|xz|rar|7z|cab|iso|dmg)$",  # Archives
+            r"\.(exe|dll|so|dylib|bin|o|a|lib|pyc|pyo|class|jar|war|whl|egg)$",  # Binaries
+            r"\.(db|sqlite|sqlite3|mdb|pkl|pickle|npy|npz|h5|hdf5|parquet|arrow|feather)$",  # Data/Database
+            r"\.(pt|pth|onnx|pb|tflite|mlmodel|safetensors|ckpt|weights|model)$",  # ML Models
+            r"\.generated\.",  # Common generated file pattern
+        )
+    ),
 )
 
 # Regex to extract file path from git diff header (handles quoted paths with spaces/renames)
@@ -200,12 +202,17 @@ THEMATIC_BREAK = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \
 BARE_LIST = re.compile(r"^([ ]*)(?:[-*+]|\d{1,9}[.)])[ \t]*$")
 LINK_REF_DEF = re.compile(r"^ {0,3}\[[^\]]+\]:[ \t]*\S")
 HTML_RAW_OPEN = re.compile(r"^ {0,3}<(pre|script|style|textarea)(?:[ \t/>]|$)", re.IGNORECASE)
-HTML_BLOCK_QUOTE = re.compile(r"^ {0,3}<blockquote(?:[ \t/>]|$)", re.IGNORECASE)
+HTML_RAW_TAGS = frozenset({"script", "style", "textarea"})
+HTML_BLOCK_MASK_TAGS = frozenset({"blockquote", "pre"})
 HTML_BLOCK_OPEN = re.compile(
     r"^ {0,3}(?:<\?|<![A-Z]|<!\[CDATA\[|</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(?:[ \t/>]|$))",
     re.IGNORECASE,
 )
-HTML_TAG_NAME = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?=[ \t\r\n/>])")
+HTML_TAG_NAME = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)(?=[ \t\r\n/>])")
+HTML_MASKED_CLOSE = {
+    tag: re.compile(rf"</{tag}[ \t\r\n]*>", re.IGNORECASE)
+    for tag in ("pre", "code", "blockquote", "del", "script", "style", "textarea")
+}
 AUTOLINK = re.compile(r"<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>")
 INLINE_LINK_DEST = re.compile(
     r"\]\((?:<[^<>\r\n]*>|(?:[^\s()<>]|\([^\s()<>]*\))+)(?:[ \t]+(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|\([^()\r\n]*\)))?\)"
@@ -264,7 +271,7 @@ def _consume_list_markers(raw: str, list_cols: list[int]) -> int:
 def _html_block_closer(s: str) -> re.Pattern | str | None:
     """Return closing pattern/token for a CommonMark HTML block (types 1, 3-6), `""` for blank-ended, or None."""
     if m := HTML_RAW_OPEN.match(s):
-        return re.compile(rf"</{m.group(1)}>", re.IGNORECASE)
+        return HTML_MASKED_CLOSE[m.group(1).lower()]
     stripped = s.lstrip(" ")
     if stripped.startswith("<?"):
         return "?>"
@@ -396,12 +403,12 @@ def _is_table_delim(s: str) -> bool:
     return "|" in s and "-" in s and not s.strip(" \t|:-") and not LIST_MARKER.match(s)
 
 
-def _html_tag_end(text: str, i: int, limit: int) -> int:
-    """If `text[i]` starts an inline HTML tag or autolink before `limit`, return its exclusive end index, else 0."""
+def _html_tag_end(text: str, i: int, limit: int) -> tuple[int, str]:
+    """Return `(end_index, open_tag_name)` for an HTML tag/autolink at `i` before `limit`, or `(0, "")`."""
     if m := AUTOLINK.match(text, i, limit):
-        return m.end()
+        return m.end(), ""
     if not (m := HTML_TAG_NAME.match(text, i, limit)):
-        return 0
+        return 0, ""
     j, quote = m.end(), ""
     while j < limit:
         ch = text[j]
@@ -411,11 +418,40 @@ def _html_tag_end(text: str, i: int, limit: int) -> int:
         elif ch in {'"', "'"}:
             quote = ch
         elif ch == ">":
-            return j + 1
+            open_name = "" if m.group(1) or text[i:j].rstrip().endswith("/") else m.group(2).lower()
+            return j + 1, open_name
         elif ch == "<":
-            return 0
+            return 0, ""
         j += 1
-    return 0
+    return 0, ""
+
+
+def _html_container_end(text: str, start: int, tag: str, limit: int) -> int:
+    """Return exclusive end index of a masked HTML container (`tag`) opened at `start`, up to `limit`."""
+    close_rx = HTML_MASKED_CLOSE[tag]
+    if tag in HTML_RAW_TAGS:
+        m = close_rx.search(text, start, limit)
+        return m.end() if m else limit
+    pos, depth = start, 1
+    while pos < limit and (lt := text.find("<", pos, limit)) != -1:
+        if text.startswith("<!--", lt):
+            end = text.find("-->", lt + 4, limit)
+            pos = end + 3 if end != -1 else limit
+            continue
+        if cm := close_rx.match(text, lt, limit):
+            depth -= 1
+            pos = cm.end()
+            if depth == 0:
+                return pos
+            continue
+        tag_end, open_name = _html_tag_end(text, lt, limit)
+        if tag_end:
+            if open_name == tag:
+                depth += 1
+            pos = tag_end
+        else:
+            pos = lt + 1
+    return limit
 
 
 def _inline_block_end(
@@ -483,7 +519,7 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
         for k in range(start, end + 1):
             lines[k] = " " * len(lines[k])
     # Resolve block HTML comments/raw blocks, blockquotes (with lazy continuations), link defs, tables, indented code
-    in_html = in_table = html_blank = False
+    in_html = in_table = False
     html_closer: re.Pattern | str | None = None
     quote_block, can_indent, list_cols, table_lines, raw_html_lines = "", True, [], set(), set()
     for k, line in enumerate(lines):
@@ -506,10 +542,7 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                     html_closer = None
                     can_indent = True
                     continue
-                if html_blank:
-                    lines[k] = " " * len(line)
-                else:
-                    raw_html_lines.add(k)
+                raw_html_lines.add(k)
                 continue
             if (end := _html_block_close_end(line, html_closer)) == -1:
                 lines[k] = " " * len(line)
@@ -612,11 +645,7 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
         if content_lead <= 3 and (closer := _html_block_closer(rel_content)) is not None:
             in_table = False
             if closer == "":
-                html_blank = bool(HTML_BLOCK_QUOTE.match(rel_content))
-                if html_blank:
-                    lines[k] = " " * len(line)
-                else:
-                    raw_html_lines.add(k)
+                raw_html_lines.add(k)
                 html_closer = ""
             elif (end := _html_block_close_end(line, closer)) != -1:
                 lines[k] = " " * end + line[end:]
@@ -625,7 +654,7 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                 can_indent = True
             else:
                 lines[k] = " " * len(line)
-                html_closer, html_blank = closer, True
+                html_closer = closer
             continue
         if prev_can_indent and content_lead <= 3 and LINK_REF_DEF.match(rel_content):
             lines[k] = " " * len(line)
@@ -675,11 +704,13 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
             continue
         if chars[i] == "`":
             if _in_raw_html(i):
-                i += 1
-                continue
-            if i >= block_limit:
-                block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines)
-            nxt, matched_end = _close_code_span(joined, i, block_limit)
+                nl = joined.find("\n", i)
+                span_limit = nl if nl != -1 else n
+            else:
+                if i >= block_limit:
+                    block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines)
+                span_limit = block_limit
+            nxt, matched_end = _close_code_span(joined, i, span_limit)
             if inline_code and matched_end:
                 _blank(i, matched_end)
             i = nxt
@@ -687,16 +718,29 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
         if joined.startswith("<!--", i):
             if i >= block_limit:
                 block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines)
-            if (end := joined.find("-->", i + 4, block_limit)) != -1:
+            in_raw = _in_raw_html(i)
+            if (end := joined.find("-->", i + 4, n if in_raw else block_limit)) != -1:
                 _blank(i, end + 3)
                 i = end + 3
+            elif in_raw:
+                _blank(i, n)
+                i = n
             else:
                 i += 4
             continue
         if chars[i] == "<":
             if i >= block_limit:
                 block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines)
-            if tag_end := _html_tag_end(joined, i, block_limit):
+            tag_end, open_tag = _html_tag_end(joined, i, block_limit)
+            if tag_end:
+                if open_tag in HTML_MASKED_CLOSE:
+                    container_limit = (
+                        n if open_tag in HTML_RAW_TAGS or open_tag in HTML_BLOCK_MASK_TAGS else block_limit
+                    )
+                    end = _html_container_end(joined, tag_end, open_tag, container_limit)
+                    _blank(i, end)
+                    i = end
+                    continue
                 if inline_code:  # preserve HTML tags when inline_code=False so markup like <del> never creates a match
                     _blank(i, tag_end)
                 i = tag_end

@@ -145,7 +145,12 @@ def _build_review_history(
         body = (review.get("body") or "").strip()
         if body and (not bot_username or login != bot_username):
             assoc = review.get("author_association") or "NONE"
-            others.append(f"- review ({review.get('state') or 'COMMENTED'}) @{login or 'ghost'} ({assoc}): {body}")
+            others.append(
+                (
+                    review.get("submitted_at") or "",
+                    f"- review ({review.get('state') or 'COMMENTED'}) @{login or 'ghost'} ({assoc}): {body}",
+                )
+            )
     for comment in comments:
         login = (comment.get("user") or {}).get("login")
         if bot_username and login == bot_username:
@@ -157,8 +162,9 @@ def _build_review_history(
         if parent.get("pull_request_review_id") in owned_ids:  # a reply to one of our own findings
             replies.append(f'{entry} on "{_clip((parent.get("body") or "").strip(), 120)}": {body}')
         else:
-            others.append(f"{entry}: {body}")
-    return {"reviews": prior, "replies": replies, "others": others, "total_reviews": len(reviews)}
+            others.append((comment.get("created_at") or "", f"{entry}: {body}"))
+    ordered_others = [entry for _, entry in sorted(others, key=lambda item: item[0])]
+    return {"reviews": prior, "replies": replies, "others": ordered_others, "total_reviews": len(reviews)}
 
 
 def _fit(entries: list[str], budget: int | None, separator: int = 1) -> tuple[list[str], int]:

@@ -210,9 +210,12 @@ def _rerun_pr_check(action: Action, number: int) -> None:
 
 
 def _signed_in_body(body: str) -> bool:
-    """Return whether a comment/review body contains the exact CLA signature outside fenced code and HTML comments."""
+    """Return whether a comment/review body contains the exact CLA signature outside code, quotes, and HTML comments."""
     cleaned = mask_markdown(body, inline_code=False)
-    return any(line.strip(SIGN_STRIP).casefold() == SIGN_TEXT for line in cleaned.splitlines())
+    return any(
+        o == c and c.rstrip("\r").strip(SIGN_STRIP).casefold() == SIGN_TEXT
+        for o, c in zip(body.split("\n"), cleaned.split("\n"))
+    )
 
 
 def run(action: Action, ledger_action: Action) -> None:
