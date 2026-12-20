@@ -175,6 +175,12 @@ def is_doctest_prompt(s: str) -> bool:
     return st == ">>>" or st.startswith(">>> ")
 
 
+def _has_hard_break(s: str) -> bool:
+    """Return True if s ends with an unescaped Markdown backslash hard break."""
+    s = s.rstrip("\r\n")
+    return (len(s) - len(s.rstrip("\\"))) % 2 == 1
+
+
 def header_name(line: str) -> str | None:
     """Return canonical section header or None."""
     s = line.strip()
@@ -274,6 +280,8 @@ def emit_paragraphs(
         buf.append(s)
         if stripped.endswith("::"):
             literal_base = lead
+        elif _has_hard_break(s):
+            flush()
     flush()
     while out and out[-1] == "":
         out.pop()
@@ -359,6 +367,7 @@ def format_structured_block(lines: list[str], width: int, base: int) -> list[str
             line = item[i].strip()
             if (
                 not line
+                or _has_hard_break(item[i - 1])
                 or is_list_item(item[i])
                 or (i - 1) in protected
                 or is_table_like(item[i])
