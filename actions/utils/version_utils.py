@@ -19,11 +19,11 @@ _SEMVER_RE = re.compile(
 
 def should_publish(local_version, remote_version, *, semver: bool = False):
     """Determine if version should be published based on semver rules."""
-    if not (local_m := _LOCAL_VERSION_RE.fullmatch(local_version.strip())):
-        return False
     if not remote_version:
         return True  # possible first release
-    local_ver = tuple(int(g) for g in local_m.groups())
+    local_ver = (
+        local_version if isinstance(local_version, tuple) else tuple(int(x) for x in local_version.strip().split("."))
+    )
     if semver:
         if not (m := _SEMVER_RE.fullmatch(remote_version.strip())):
             raise ValueError(f"Unsupported remote version format: {remote_version!r}")
@@ -40,7 +40,7 @@ def should_publish(local_version, remote_version, *, semver: bool = False):
             return False  # epoch-0 local version is older than any positive epoch
         parts = rv.release
         remote_ver = (parts[0], parts[1] if len(parts) > 1 else 0, parts[2] if len(parts) > 2 else 0)
-        remote_pre = rv < Version(local_version)
+        remote_pre = rv < Version(".".join(map(str, local_ver)))
     major_diff, minor_diff, patch_diff = [a - b for a, b in zip(local_ver, remote_ver)]
     return (
         (remote_pre and local_ver == remote_ver)  # final release replacing a pre-release
@@ -54,9 +54,10 @@ def _compare_registry_version(
     local_version: str, registry: str, url: str, key_path: tuple[str, ...], *, semver: bool = False
 ):
     """Compare local semver version against a package registry JSON endpoint."""
-    if not _LOCAL_VERSION_RE.fullmatch(local_version):
+    if not (m := _LOCAL_VERSION_RE.fullmatch(local_version)):
         print(f"WARNING: Incorrect version pattern: {local_version}")
         return local_version, None, False
+    local_ver = tuple(int(g) for g in m.groups())
     response = requests.get(url, timeout=30)
     remote_version = None
     if response.status_code != 404:  # only "not found" means a first release; outages must not trigger a publish
@@ -67,7 +68,7 @@ def _compare_registry_version(
         if not (remote_version := data):
             raise ValueError(f"{registry} returned an empty version")
     print(f"Local: {local_version}, {registry}: {remote_version or 'Not Found'}")
-    return local_version, remote_version, should_publish(local_version, remote_version, semver=semver)
+    return local_version, remote_version, should_publish(local_ver, remote_version, semver=semver)
 
 
 def check_pypi_version(pyproject_toml="pyproject.toml"):

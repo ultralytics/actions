@@ -60,7 +60,7 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
     max_errors = max(1, chars // 4000)
     tail_cap = max(chars * 2, 65536)
     tail, tail_len, pos = deque(), 0, 0
-    substantive, generic, saved = [], [], None  # each error entry is (start_pos, end_pos, excerpt)
+    substantive, generic = [], []  # each error entry is (start_pos, end_pos, excerpt)
 
     def _strip(m: re.Match) -> str:
         nonlocal prev
@@ -78,20 +78,19 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
             return marker
         return ""
 
-    def _consume(raw_line: str) -> None:
-        nonlocal tail_len, pos, saved
-        if POST_CLEANUP.match(raw_line) and saved is None:
-            saved = ("".join(tail), list(substantive), list(generic), pos)
+    def _consume(raw_line: str) -> bool:
+        nonlocal tail_len, pos
+        if POST_CLEANUP.match(raw_line):
+            return True  # stop before post-job cleanup so cleanup noise/errors never hide the primary failure
         cleaned = LOG_NOISE.sub(_strip, raw_line)
         if not cleaned:
-            return
+            return False
         tail.append(cleaned)
         tail_len += len(cleaned)
         pos += len(cleaned)
         while len(tail) > 1 and tail_len - len(tail[0]) >= tail_cap:
             tail_len -= len(tail.popleft())
         if err_match := re.search(r"##\[error\][^\n]*", cleaned):
-            saved = None  # a post step itself emitted an error, so retain up through it
             target = generic if any(g in err_match.group(0) for g in GENERIC_ERRORS) else substantive
             if len(target) < max_errors:
                 snap = "".join(tail)
@@ -99,9 +98,10 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
                 err_end = pos - (len(cleaned) - err_match.end())
                 excerpt = snap[: len(snap) - (pos - err_end)][-max(1, chars // 2) :]
                 target.append((err_start, err_end, excerpt))
+        return False
 
-    # Stream line-by-line with bounded tail & error snapshots so multi-MB logs or verbose cleanup cannot OOM or hide errors
-    carry = b""
+    # Stream line-by-line with bounded tail & error snapshots so multi-MB logs cannot OOM or hide earlier errors
+    carry, stopped = b"", False
     try:
         for chunk in r.iter_content(chunk_size=65536):
             if not chunk:
@@ -109,18 +109,22 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
             parts = (carry + chunk).split(b"\n")
             carry = parts.pop()
             for part in parts:
-                _consume(part.decode(errors="replace") + "\n")
+                if _consume(part.decode(errors="replace") + "\n"):
+                    stopped = True
+                    break
+            if stopped:
+                break
             if len(carry) >= tail_cap:  # guard against a multi-MB single line without newlines
-                _consume(carry.decode(errors="replace"))
+                if _consume(carry.decode(errors="replace")):
+                    stopped = True
+                    break
                 carry = b""
-        if carry:
+        if not stopped and carry:
             _consume(carry.decode(errors="replace"))
     finally:
         r.close()
 
-    tail_text, substantive, generic, end_pos = (
-        saved if saved is not None else ("".join(tail), substantive, generic, pos)
-    )
+    tail_text, end_pos = "".join(tail), pos
     half = chars // 2
     cutoff = end_pos - half
     pre_tail = tail_text[-2 * half : -half]

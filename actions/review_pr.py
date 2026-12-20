@@ -892,7 +892,7 @@ def clear_previous_review(event: Action) -> tuple[dict, list[tuple[str, str | No
 
 
 def post_review_summary(
-    event: Action, review_data: dict, review_number: int = 1, same_head_dismiss: list[tuple[str, str]] | tuple = ()
+    event: Action, review_data: dict, review_number: int = 1, same_head_dismiss: list[str] | tuple = ()
 ) -> None:
     """Post overall review summary and inline comments as a single PR review, superseding prior same-head reviews."""
     pr_number = event.pr["number"]
@@ -923,8 +923,8 @@ def post_review_summary(
     event_type = "COMMENT" if block_approve else "APPROVE"
 
     def _dismiss_same_head() -> None:
-        for durl, commit_id in same_head_dismiss:
-            if not errored or not live_head or commit_id != live_head:  # dismiss if review succeeded or head moved
+        if not errored or head_moved:  # dismiss if review succeeded or head moved (or live_head unknown)
+            for durl in same_head_dismiss:
                 event.put(durl, json={"message": "Superseded by new review"}, hard=True)
 
     # Dismiss prior same-head approvals before POST when the new review cannot approve, so a failed POST cannot keep one
@@ -1004,7 +1004,7 @@ def run_review(event: Action, pr_title: str | None = None, pr_description: str |
         if commit_id != head_sha:
             event.put(url, json={"message": "Superseded by new review"}, hard=True)
         else:
-            same_head_dismiss.append((url, commit_id))
+            same_head_dismiss.append(url)
     review = generate_pr_review(event.repository, diff, title, description, event, head_sha, history)
     review_number = history.get("total_reviews", len(history["reviews"])) + 1
     post_review_summary(event, review, review_number=review_number, same_head_dismiss=same_head_dismiss)
