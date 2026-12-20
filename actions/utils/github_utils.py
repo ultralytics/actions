@@ -40,6 +40,8 @@ GRAPHQL_ADD_LABELS_TO_DISCUSSION = "mutation($labelableId: ID!, $labelIds: [ID!]
 class Action:
     """Handles GitHub Actions API interactions and event processing."""
 
+    TRANSIENT_STATUS = (429, 500, 502, 503, 504)
+
     def __init__(
         self,
         token: str | None = None,
@@ -66,7 +68,7 @@ class Action:
         retry = Retry(
             total=5,
             backoff_factor=2,
-            status_forcelist=[429, 500, 502, 503, 504],
+            status_forcelist=self.TRANSIENT_STATUS,
             allowed_methods=["GET", "PUT", "DELETE"],
             raise_on_status=False,
         )

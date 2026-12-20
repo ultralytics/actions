@@ -30,7 +30,6 @@ BOT_LOGIN = "github-actions[bot]"
 ALLOWLIST = frozenset(
     ("copilot", "dependabot[bot]", "github-actions[bot]", "pre-commit-ci[bot]", "ultralyticsassistant")
 )
-TRANSIENT_STATUS = (429, 500, 502, 503, 504)
 
 
 def _allowed(login: str) -> bool:
@@ -174,7 +173,7 @@ def _update_comment(action: Action, number: int, comments: list[dict], body: str
     if existing[0].get("body") != body:
         action.patch(
             f"{GITHUB_API_URL}/repos/{action.repository}/issues/comments/{existing[0]['id']}",
-            retry_statuses=TRANSIENT_STATUS,
+            retry_statuses=Action.TRANSIENT_STATUS,
             hard=True,
             json={"body": body},
         )

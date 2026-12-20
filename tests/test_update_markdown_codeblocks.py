@@ -122,9 +122,7 @@ def test():
 
     assert markdown_content is not None
     assert len(temp_files) == 1
-    assert temp_files[0][0] == 0
-    assert temp_files[0][1].suffix == ".py"
-    assert temp_files[0][2] == (4, 6)
+    assert temp_files[0][1] == "def test():\n    return True"
     mock_file.assert_called_once()
     mock_file().write.assert_called_once_with("def test():\n    return True\n")
 
