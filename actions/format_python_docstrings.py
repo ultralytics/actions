@@ -383,12 +383,7 @@ def format_docstring(
         if out and out[-1] not in ".!?":
             out += "."
         return f"{prefix}{quotes}{out}{quotes}"
-    raw_lines = content.splitlines()
-    while raw_lines and not raw_lines[0].strip():
-        raw_lines.pop(0)
-    while raw_lines and not raw_lines[-1].strip():
-        raw_lines.pop()
-    return format_google("\n".join(raw_lines), indent, width, quotes, prefix, start_newline)
+    return format_google(content, indent, width, quotes, prefix, start_newline)
 
 
 class Visitor(ast.NodeVisitor):

@@ -81,6 +81,10 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
     def _consume(raw_line: str) -> bool:
         nonlocal tail_len, pos
         if POST_CLEANUP.match(raw_line):
+            if marker := LOG_NOISE.sub(_strip, raw_line.split("Post job cleanup.", 1)[0]):
+                tail.append(marker)
+                tail_len += len(marker)
+                pos += len(marker)
             return True  # stop before post-job cleanup so cleanup noise/errors never hide the primary failure
         cleaned = LOG_NOISE.sub(_strip, raw_line)
         if not cleaned:

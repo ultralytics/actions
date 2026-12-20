@@ -80,12 +80,14 @@ def check_pypi_version(pyproject_toml="pyproject.toml"):
         module_path, attr_name = pyproject["tool"]["setuptools"]["dynamic"]["version"]["attr"].rsplit(".", 1)
         rel = Path(pyproject_toml).parent / module_path.replace(".", "/")
         source_file = rel / "__init__.py" if (rel / "__init__.py").is_file() else rel.with_suffix(".py")
-        pattern = re.compile(rf"^{re.escape(attr_name)}(?:\s*:[^=]+)?\s*=")
+        pattern = re.compile(
+            rf"^{re.escape(attr_name)}(?:\s*:[^=]+)?\s*=\s*(?P<q>\"\"\"|'''|\"|')(?P<v>.*?)(?P=q)[ \t]*(?:#.*)?$"
+        )
         local_version = next(
             (
-                line.split("=", 1)[1].split("#", 1)[0].strip().strip("'\"")
+                m.group("v")
                 for line in source_file.read_text(encoding="utf-8").splitlines()
-                if pattern.match(line)
+                if (m := pattern.match(line))
             ),
             None,
         )

@@ -8,6 +8,7 @@ import re
 import subprocess
 import threading
 from fnmatch import translate as glob_to_regex
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
@@ -49,13 +50,18 @@ def _clip_tool_output(text: str, limit: int = MAX_TOOL_OUTPUT_CHARS) -> str:
     return text if len(text) <= limit else f"{text[:limit].rstrip()}\n... (truncated)"
 
 
+@lru_cache(maxsize=256)
+def _compile_glob(pattern: str) -> re.Pattern:
+    """Compile a repo-relative glob pattern (including recursive `**/`) into a regex once."""
+    pat = (pattern[2:] if pattern.startswith("./") else pattern) + ("*" if pattern.endswith("/") else "")
+    return re.compile(
+        "(?:.*/)?".join(re.sub(r"\\[Zz]$", "", glob_to_regex(p)) for p in re.split(r"(?:^|(?<=/))\*\*/", pat))
+    )
+
+
 def _match_glob(path: str, pattern: str | None) -> bool:
     """Match a repo-relative path against a glob pattern."""
-    if not pattern:
-        return True
-    pat = (pattern[2:] if pattern.startswith("./") else pattern) + ("*" if pattern.endswith("/") else "")
-    regex = "(?:.*/)?".join(re.sub(r"\\[Zz]$", "", glob_to_regex(p)) for p in re.split(r"(?:^|(?<=/))\*\*/", pat))
-    return bool(re.fullmatch(regex, path))
+    return not pattern or bool(_compile_glob(pattern).fullmatch(path))
 
 
 def _head_blobs(event: Action | None, head_sha: str | None, local_checkout: bool) -> tuple[dict[str, int | None], bool]:
