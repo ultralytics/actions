@@ -388,9 +388,35 @@ def close_code_span(text: str, i: int, limit: int) -> tuple[int, int]:
     return j, 0
 
 
-def _is_table_delim(s: str) -> bool:
-    """Return True if `s` is a GFM table delimiter row (contains `|` and `-` with only table delimiter chars)."""
-    return "|" in s and "-" in s and not s.strip(" \t|:-") and not LIST_MARKER.match(s)
+TABLE_DELIM_CELL = re.compile(r"^[ \t]*:?-+:?[ \t]*$")
+
+
+def _table_row_cols(s: str) -> int:
+    """Return the GFM table cell count for header row `s` (unescaped `|` delimiters, optional outer pipes)."""
+    st = s.strip(" \t")
+    if not st or st == "|":
+        return 0
+    pipes = [i for i, ch in enumerate(st) if ch == "|" and (i == 0 or st[i - 1] != "\\")]
+    if not pipes:
+        return 1
+    lo = 1 if pipes[0] == 0 else 0
+    hi = len(pipes) - 1 if len(pipes) > lo and pipes[-1] == len(st) - 1 else len(pipes)
+    return hi - lo + 1
+
+
+def _table_delim_cols(s: str) -> int:
+    """Return the GFM table column count if `s` is a valid delimiter row (<=3 spaces indent), else 0."""
+    if len(s) - len(s.lstrip(" ")) > 3:
+        return 0
+    st = s.strip(" \t")
+    if "|" not in st or "-" not in st or LIST_MARKER.match(s):
+        return 0
+    if st.startswith("|"):
+        st = st[1:]
+    if st.endswith("|"):
+        st = st[:-1]
+    cells = st.split("|")
+    return len(cells) if cells and all(TABLE_DELIM_CELL.match(c) for c in cells) else 0
 
 
 def _html_tag_end(text: str, i: int, limit: int) -> tuple[int, str]:
@@ -494,7 +520,7 @@ class _BlockState:
         self.in_link_def = False
         self.link_def_wants_title = False
         self.pending_link_label: int | None = None
-        self.prev_pipe = False
+        self.prev_table_cols = 0
         self.in_table = False
         self.fence: tuple[int, str, str, str, str, int, int] | None = None
         self.html_closer: re.Pattern | str | None = None
@@ -550,7 +576,7 @@ class _BlockState:
                 lines[idx] = " " * len(lines[idx])
             if ref_lines is not None:
                 ref_lines.add(idx)
-        self.in_para, self.in_table = True, False
+        self.in_para, self.in_table, self.prev_table_cols = True, False, _table_row_cols(rel)
         return True
 
     def step(
@@ -586,7 +612,8 @@ class _BlockState:
                         self.fences.append((start, k, fprefix, findent, marker, tag, close))
                     self.fence = None
                     self.can_indent = True
-                self.in_para = self.prev_pipe = self.in_table = self.empty_list = False
+                self.in_para = self.in_table = self.empty_list = False
+                self.prev_table_cols = 0
                 return
 
         if self.html_closer is not None:
@@ -596,10 +623,12 @@ class _BlockState:
             elif self.html_closer == "":
                 if raw_html_lines is not None:
                     raw_html_lines.add(k)
-                self.in_para = self.prev_pipe = self.in_table = False
+                self.in_para = self.in_table = False
+                self.prev_table_cols = 0
                 return
             elif self.html_closer == "<!--":
-                self.in_para = self.prev_pipe = self.in_table = False
+                self.in_para = self.in_table = False
+                self.prev_table_cols = 0
                 if lines is None and raw_html_lines is not None:
                     raw_html_lines.add(k)
                 if (pos := line.find("-->")) == -1:
@@ -617,7 +646,8 @@ class _BlockState:
                 self.can_indent = True
                 return
             else:
-                self.in_para = self.prev_pipe = self.in_table = False
+                self.in_para = self.in_table = False
+                self.prev_table_cols = 0
                 if lines is None and raw_html_lines is not None:
                     raw_html_lines.add(k)
                 if (pos := _html_block_close_end(line, self.html_closer)) != -1:
@@ -635,14 +665,8 @@ class _BlockState:
             if self.empty_list and self.list_cols:
                 self.list_cols.pop()
             self._close_quote(k - 1)
-            self.can_indent, self.in_para, self.in_link_def, self.link_def_wants_title, self.prev_pipe = (
-                True,
-                False,
-                False,
-                False,
-                False,
-            )
-            self.pending_link_label, self.in_table, self.empty_list = None, False, False
+            self.can_indent, self.in_para, self.in_link_def, self.link_def_wants_title = True, False, False, False
+            self.pending_link_label, self.prev_table_cols, self.in_table, self.empty_list = None, 0, False, False
             return
 
         base = self.list_cols[-1] if self.list_cols else 0
@@ -651,18 +675,15 @@ class _BlockState:
             if self.child_quote.ends_in_para() and not _breaks_lazy(expanded, rel, base):
                 if lines is not None:
                     lines[k] = " " * len(line)
-                self.can_indent = self.in_table = self.prev_pipe = False
+                self.can_indent = self.in_table = False
+                self.prev_table_cols = 0
                 return
             self._close_quote(k - 1)
 
         if self.list_cols and lead < self.list_cols[-1]:
             rem_base = next((col for col in reversed(self.list_cols) if col <= lead), 0)
             rel = expanded[rem_base:]
-            if (
-                self.in_para
-                and not _breaks_lazy(expanded, rel, rem_base)
-                and not (self.prev_pipe and _is_table_delim(rel))
-            ):
+            if self.in_para and not _breaks_lazy(expanded, rel, rem_base):
                 if self._consume_link_ref(
                     rel,
                     k,
@@ -677,7 +698,7 @@ class _BlockState:
                     para_cont_lines.add(k)
                 self.pending_link_label = None
                 self.in_link_def = self.link_def_wants_title = False
-                self.prev_pipe = "|" in rel
+                self.prev_table_cols = _table_row_cols(rel)
                 return
             while self.list_cols and lead < self.list_cols[-1]:
                 self.list_cols.pop()
@@ -689,8 +710,7 @@ class _BlockState:
                 False,
                 None,
             )
-            if not (self.prev_pipe and _is_table_delim(rel)):
-                self.in_para = self.prev_pipe = False
+            self.in_para, self.prev_table_cols = False, 0
         base = self.list_cols[-1] if self.list_cols else 0
 
         if (
@@ -701,19 +721,20 @@ class _BlockState:
             if lines is not None:
                 lines[k] = " " * len(line)
             self._close_quote(k - 1)
-            self.in_para = self.prev_pipe = self.in_table = self.empty_list = False
+            self.in_para = self.in_table = self.empty_list = False
+            self.prev_table_cols = 0
             return
 
-        prev_can_indent, prev_in_para, prev_in_link_def, prev_wants_title, prev_pending_label, prev_pipe = (
+        prev_can_indent, prev_in_para, prev_in_link_def, prev_wants_title, prev_pending_label, prev_table_cols = (
             self.can_indent,
             self.in_para,
             self.in_link_def,
             self.link_def_wants_title,
             self.pending_link_label,
-            self.prev_pipe,
+            self.prev_table_cols,
         )
-        self.can_indent = self.in_para = self.in_link_def = self.link_def_wants_title = self.prev_pipe = False
-        self.pending_link_label = None
+        self.can_indent = self.in_para = self.in_link_def = self.link_def_wants_title = False
+        self.pending_link_label, self.prev_table_cols = None, 0
 
         if not prev_can_indent and lead <= base + 3 and SETEXT_UNDERLINE.match(expanded[base:]):
             self._close_quote(k - 1)
@@ -824,7 +845,7 @@ class _BlockState:
         ):
             return
 
-        if prev_in_para and prev_pipe and not off and _is_table_delim(rel_content):
+        if prev_in_para and prev_table_cols and not off and _table_delim_cols(rel_content) == prev_table_cols:
             if table_lines is not None:
                 table_lines.add(k - 1)
                 table_lines.add(k)
@@ -840,7 +861,7 @@ class _BlockState:
         if prev_in_para and not prev_in_link_def and not off and para_cont_lines is not None:
             para_cont_lines.add(k)
         self.in_para = True
-        self.prev_pipe = "|" in rel_content
+        self.prev_table_cols = _table_row_cols(rel_content)
 
 
 def mask_markdown(text: str, *, inline_code: bool = True) -> str:

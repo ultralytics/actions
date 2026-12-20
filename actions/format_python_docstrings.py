@@ -52,7 +52,7 @@ TREE_CHARS = ("└", "├", "│", "─")
 
 # Antipatterns for non-Google docstring styles
 RST_FIELD_RX = re.compile(
-    r"^\s*:(?:param(?:eter)?|arg(?:ument)?|key(?:word)?|type|raises?|except(?:ion)?|[ic]?var|vartype|returns?|rtype|yields?|ytype)\b[^`\n]*:",
+    r"^\s*:(?:param(?:eter)?|arg(?:ument)?|key(?:word)?|type|raises?|except(?:ion)?|[ic]?var|vartype|returns?|rtype|yields?|ytype)(?::(?!`)|\s+[^\n]*:)",
     re.MULTILINE,
 )
 EPYDOC_RX = re.compile(r"^\s*@(?:param|type|return|rtype|raise)\b", re.MULTILINE)
