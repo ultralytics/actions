@@ -59,19 +59,6 @@ def _request(action: Action, method: str, url: str, retry_statuses=(), **kwargs)
     response.raise_for_status()
 
 
-def _paginate(action: Action, url: str, key=None, retry_statuses=()) -> list[dict]:
-    """Fetch every page from a GitHub REST collection."""
-    items = []
-    for page in range(1, 102):  # one page past 10,000 so an exact 10,000-item collection finishes cleanly
-        response = _request(action, "get", url, retry_statuses=retry_statuses, params={"per_page": 100, "page": page})
-        payload = response.json()
-        page_items = payload[key] if key else payload
-        items.extend(page_items)
-        if len(page_items) < 100:
-            return items
-    raise RuntimeError(f"GitHub collection exceeded 10,000 items: {url}")
-
-
 def _contributors(action: Action, number: int) -> list[dict]:
     """Return the PR opener and every unique commit author."""
     contributors = {}
@@ -88,7 +75,7 @@ def _contributors(action: Action, number: int) -> list[dict]:
             raise RuntimeError("GitHub returned commits for a different PR head")
     else:  # Paginate immutable SHAs: a push cannot mix pages; retry brief 404 while a fork commit propagates.
         url = f"{GITHUB_API_URL}/repos/{action.repository}/compare/{pr['base']['sha']}...{head}"
-        commits = _paginate(action, url, "commits", retry_statuses=(404,))
+        commits = action.paginate(url, key="commits", retry_statuses=(404,), hard=True)
     if len(commits) != pr["commits"]:
         raise RuntimeError(f"GitHub returned {len(commits)} of {pr['commits']} PR commits")
     for commit in commits:
@@ -119,7 +106,7 @@ def _ledger(action: Action) -> tuple[dict, str]:
 
 def _comments(action: Action, number: int) -> list[dict]:
     """Return every PR comment."""
-    return _paginate(action, f"{GITHUB_API_URL}/repos/{action.repository}/issues/{number}/comments")
+    return action.paginate(f"{GITHUB_API_URL}/repos/{action.repository}/issues/{number}/comments", hard=True)
 
 
 def _record(comment: dict, action: Action, number: int) -> dict:
@@ -263,7 +250,7 @@ def run(action: Action, ledger_action: Action) -> None:
         comments
         + [
             dict(r, created_at=r.get("submitted_at"))
-            for r in _paginate(action, f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}/reviews")
+            for r in action.paginate(f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}/reviews", hard=True)
         ]
         if unsigned_ids
         else comments

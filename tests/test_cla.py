@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from actions import cla
+from actions.utils import Action
 
 
 def response(status=200, data=None, headers=None):
@@ -26,6 +27,7 @@ def action(event_name="pull_request_target"):
         "repository": {"id": 123, "full_name": result.repository},
         "pull_request": {"number": 7},
     }
+    result.paginate.side_effect = lambda *a, **kw: Action.paginate(result, *a, **kw)
     return result
 
 
@@ -395,7 +397,7 @@ def test_read_paginate_and_ledger_guards(monkeypatch):
 
     source.get.return_value = response(data=[{}] * 100)
     with pytest.raises(RuntimeError, match="exceeded 10,000 items"):
-        cla._paginate(source, "url")
+        source.paginate("url", hard=True)
 
     source.get.return_value = ledger_response({})
     with pytest.raises(TypeError, match="invalid schema"):

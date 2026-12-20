@@ -26,6 +26,7 @@ from .utils import (
     sanitize_ai_text,
     should_skip_file,
 )
+from .utils.common_utils import is_added_diff_header
 
 REVIEW_MARKER = "## 🔍 PR Review"
 ERROR_MARKER = "⚠️ Review generation encountered an error"
@@ -247,14 +248,7 @@ def _find_oversized_added_files(
     limit: int = 1_000_000,
 ) -> list[tuple[str, int]] | None:
     """Return newly added files larger than `limit` bytes, or None when candidate sizes could not be verified."""
-    added = {
-        p
-        for p, lines in diff_chunks.items()
-        if any(
-            line.startswith(("new file mode", "copy to")) and not line.startswith("new file mode 160000")
-            for line in lines[:4]
-        )
-    }
+    added = {p for p, lines in diff_chunks.items() if is_added_diff_header(lines[1:])}
     added_skipped = getattr(event, "_added_skipped_files", None)
     candidates = sorted(added | set(added_skipped if isinstance(added_skipped, (list, set)) else skipped_files))
     if not candidates:

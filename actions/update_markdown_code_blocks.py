@@ -131,9 +131,9 @@ def format_markdown_tables(content: str) -> str:
     return "\n".join(output)
 
 
-def _scan_code_blocks(markdown_content: str) -> dict[str, list[tuple[str, str, str]]]:
+def _scan_code_blocks(markdown_content: str) -> dict[str, list[tuple[str, str, tuple[int, int]]]]:
     """Scan Markdown fences cleanly (respecting container/outer fences and anchored closers) for Python/Bash blocks."""
-    blocks: dict[str, list[tuple[str, str, str]]] = {"python": [], "bash": []}
+    blocks: dict[str, list[tuple[str, str, tuple[int, int]]]] = {"python": [], "bash": []}
     lines = markdown_content.split("\n")
     for start, end, prefix, indent, marker, tag, close in iter_markdown_fences(lines, max_indent=None):
         if (
@@ -146,9 +146,9 @@ def _scan_code_blocks(markdown_content: str) -> dict[str, list[tuple[str, str, s
         ):
             body = "\n".join(lines[start + 1 : end])
             if PY_LANG.fullmatch(tag):
-                blocks["python"].append((indent, body, tag))
+                blocks["python"].append((indent, body, (start + 1, end)))
             elif BASH_LANG.fullmatch(tag):
-                blocks["bash"].append((indent, body, tag))
+                blocks["bash"].append((indent, body, (start + 1, end)))
     return blocks
 
 
@@ -260,14 +260,14 @@ def process_markdown_file(file_path, temp_dir, process_python=True, process_bash
         for code_type, offset in [
             (t, o) for t, o, on in (("python", 0, process_python), ("bash", 1000, process_bash)) if on
         ]:
-            for i, (spaces, code_block, lang_tag) in enumerate(code_blocks_by_type[code_type]):
+            for i, (spaces, code_block, line_range) in enumerate(code_blocks_by_type[code_type]):
                 if verbose:
                     print(f"Extracting {code_type} code block {i} from {file_path}")
                 num_spaces = len(spaces)
                 temp_file_path = temp_dir / generate_temp_filename(file_path, i + offset, code_type)
                 with open(temp_file_path, "w", encoding="utf-8") as temp_file:
                     temp_file.write(f"{remove_indentation(code_block, num_spaces)}\n")
-                temp_files.append((num_spaces, code_block, temp_file_path, lang_tag))
+                temp_files.append((num_spaces, code_block, temp_file_path, line_range))
         return markdown_content, temp_files
     except Exception as e:
         print(f"Error processing file {file_path}: {e}")
@@ -275,21 +275,18 @@ def process_markdown_file(file_path, temp_dir, process_python=True, process_bash
 
 
 def update_markdown_file(file_path, markdown_content, temp_files):
-    """Updates a Markdown file with formatted code blocks."""
-    for num_spaces, original_code_block, temp_file_path, lang in temp_files:
+    """Updates a Markdown file with formatted code blocks by replacing each scanned body range."""
+    lines = markdown_content.split("\n")
+    for num_spaces, _, temp_file_path, (body_start, body_end) in sorted(
+        temp_files, key=lambda item: item[3][0], reverse=True
+    ):
         try:
             with open(temp_file_path, encoding="utf-8") as temp_file:
                 formatted_code = temp_file.read().rstrip("\n")  # Strip trailing newlines
-            formatted_code_with_indentation = add_indentation(formatted_code, num_spaces)
-
-            # Replace the code block with the formatted version using its recorded fence tag
-            fence = f"{' ' * num_spaces}```"
-            markdown_content = markdown_content.replace(
-                f"{fence}{lang}\n{original_code_block}\n{fence}",
-                f"{fence}{lang}\n{formatted_code_with_indentation}\n{fence}",
-            )
+            lines[body_start:body_end] = add_indentation(formatted_code, num_spaces).split("\n")
         except Exception as e:
             print(f"Error updating code block in file {file_path}: {e}")
+    markdown_content = "\n".join(lines)
 
     try:
         with open(file_path, "w", encoding="utf-8") as file:

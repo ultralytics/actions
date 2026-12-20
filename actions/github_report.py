@@ -170,7 +170,7 @@ def ci_passed(org, repo, head, require_ci=True):
         return False
     newest = {}
     for run in workflow_runs:  # GitHub returns newest first
-        newest.setdefault(run.get("workflow_id") or run["name"], run)
+        newest.setdefault((run.get("workflow_id") or run["name"], run.get("event")), run)
     if any(
         r.get("conclusion") in {"failure", "startup_failure", "timed_out", "action_required"} for r in newest.values()
     ):

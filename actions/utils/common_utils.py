@@ -238,9 +238,14 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
         if max_indent is not None and fence_indent > max_indent:
             i += 1
             continue
-        col, quotes = opened.start(3), prefix.count(">")
+        _col, quotes = opened.start(3), prefix.count(">")
         quote_rx = re.compile(rf"^(?:[ \t]*>){{{quotes}}}[ \t]?") if quotes else None
-        close_max = (len(quote_rx.sub("", raw[:col])) if quote_rx else col) + 3
+        container_col = (
+            (len(indent) // 4) * 4
+            if not prefix and max_indent is None
+            else (len(quote_rx.sub("", prefix)) if quote_rx else len(prefix))
+        )
+        close_max = container_col + 3
         end, close = i + 1, None
         while end < n:
             candidate = lines[end].rstrip("\r")
@@ -359,27 +364,45 @@ def parse_diff_path(line: str) -> str | None:
     return match.group(1).rstrip('"') if (match := DIFF_FILE_PATTERN.search(line)) else None
 
 
+def is_added_diff_header(lines) -> bool:
+    """Return True if a diff chunk's header lines indicate a newly added or copied blob (not a submodule)."""
+    added = False
+    for line in lines:
+        if line.startswith(("--- ", "+++ ", "@@ ", "Binary files ")):
+            break
+        if line.startswith(("new file mode 160000", "new mode 160000")):
+            return False
+        if line.startswith(("new file mode", "copy to ")):
+            added = True
+    return added
+
+
 def filter_diff_text(diff_text: str, return_added: bool = False):
     """Filter diff text to exclude lock files and other generated files, returning (filtered_diff, skipped_files)."""
     if not diff_text or diff_text.startswith("ERROR"):
         return (diff_text, [], []) if return_added else (diff_text, [])
     filtered_lines, skipped_files, added_skipped = [], set(), set()
-    current, skip_current, header_lines = None, False, 0
+    current, skip_current, skipped_chunk = None, False, []
+
+    def flush_skipped():
+        if skip_current and current and is_added_diff_header(skipped_chunk):
+            added_skipped.add(current)
+
     for line in diff_text.split("\n"):
         if line.startswith("diff --git"):
+            flush_skipped()
             current = parse_diff_path(line)
             skip_current = bool(current and should_skip_file(current))
-            header_lines = 0
+            skipped_chunk = []
             if skip_current:
                 skipped_files.add(current)
             else:
                 filtered_lines.append(line)
         elif not skip_current:
             filtered_lines.append(line)
-        elif header_lines < 3:
-            header_lines += 1
-            if line.startswith("new file mode") and not line.startswith("new file mode 160000"):
-                added_skipped.add(current)
+        elif len(skipped_chunk) < 10:  # diff headers precede ---/Binary/@@ within a few lines
+            skipped_chunk.append(line)
+    flush_skipped()
     result = ("\n".join(filtered_lines), sorted(skipped_files))
     return (*result, sorted(added_skipped)) if return_added else result
 

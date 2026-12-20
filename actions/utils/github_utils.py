@@ -113,15 +113,23 @@ class Action:
         """Performs GET request with error handling."""
         return self._request("get", url, **kwargs)
 
-    def paginate(self, url, params=None, key=None, **kwargs) -> list:
-        """Collect REST pages, reading wrapped arrays from `key` and keeping completed pages on soft HTTP errors."""
+    def paginate(self, url, params=None, key=None, retry_statuses=(), **kwargs) -> list:
+        """Collect REST pages, reading wrapped arrays from `key` and optionally retrying caller-specific statuses."""
+        hard = kwargs.pop("hard", False)
         items = []
         for page in range(1, 102):  # one page past the cap, so an exactly-10,000-item collection still completes
-            response = self.get(url, params={**(params or {}), "per_page": 100, "page": page}, **kwargs)
-            if response.status_code != 200 and not kwargs.get("hard"):
+            page_params = {**(params or {}), "per_page": 100, "page": page}
+            for attempt in range(4 if retry_statuses else 1):
+                response = self.get(url, params=page_params, **kwargs)
+                if response.status_code not in retry_statuses or attempt == 3:
+                    break
+                time.sleep(2**attempt)
+            if response.status_code != 200:
+                if hard:
+                    response.raise_for_status()
                 return items
             data = response.json()
-            page_items = (data.get(key) or []) if key else data
+            page_items = data[key] if (key and hard) else (data.get(key) or []) if key else data
             items.extend(page_items)
             if len(page_items) < 100:
                 return items
