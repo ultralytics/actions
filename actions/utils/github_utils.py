@@ -7,6 +7,7 @@ import json
 import os
 import re
 import time
+from itertools import count
 from pathlib import Path
 
 import requests
@@ -128,16 +129,17 @@ class Action:
     def paginate(self, url, params=None, key=None, **kwargs) -> list:
         """Collect REST pages, reading wrapped arrays from `key` and keeping completed pages on soft HTTP errors."""
         items = []
-        for page in range(1, 102):  # one page past the cap, so an exactly-10,000-item collection still completes
+        for page in count(1):
             response = self.get(url, params={**(params or {}), "per_page": 100, "page": page}, **kwargs)
             if response.status_code != 200:
                 return [] if kwargs.get("hard") else items
             data = response.json()
             page_items = data[key] if (key and kwargs.get("hard")) else (data.get(key) or []) if key else data
             items.extend(page_items)
+            if len(items) > 10_000:
+                raise RuntimeError(f"GitHub collection exceeded 10,000 items: {url}")
             if len(page_items) < 100:
                 return items
-        raise RuntimeError(f"GitHub collection exceeded 10,000 items: {url}")
 
     def post(self, url, **kwargs):
         """Performs POST request with error handling."""

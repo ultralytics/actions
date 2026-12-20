@@ -800,16 +800,15 @@ def generate_pr_review(
                 print(f"Filtered out {file_path}:{line_num} (side={side})")
                 continue
             hunk_map = diff_files[file_path].get("_HUNK", {}).get(side, {})
-            if c.get("suggestion") and (side == "LEFT" or start_line):  # GitHub rejects LEFT; single-line fixes only
-                c.pop("suggestion", None)
-                if side != "LEFT":
-                    c.pop("start_line", None)
-            if (start_line := c.get("start_line")) and (
+            if start_line and (
                 start_line >= line_num
+                or (side == "RIGHT" and c.get("suggestion"))
                 or start_line not in side_map
                 or hunk_map.get(start_line) != hunk_map.get(line_num)
             ):
                 c.pop("start_line", None)
+            if side == "LEFT" or (start_line and start_line != line_num):
+                c.pop("suggestion", None)
             key = f"{file_path}:{side}:{line_num}"
             if key not in unique_comments or SEVERITY_RANK.get(c.get("severity"), 5) < SEVERITY_RANK.get(
                 unique_comments[key].get("severity"), 5

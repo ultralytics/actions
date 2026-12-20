@@ -73,11 +73,8 @@ def get_latest_release(action, client, cache):
             sha = obj.get("sha")
 
     # Check if the major-only tag exists (e.g., 'v8' for release 'v8.0.0')
-    major_match = re.match(r"^(v?\d+)", tag)
-    major_tag = major_match.group(1) if major_match else None
-    has_major = major_tag == tag or (
-        bool(major_tag) and client.get(f"{GITHUB_API_URL}/repos/{repo}/git/ref/tags/{major_tag}").status_code == 200
-    )
+    major_tag = tag.split(".", 1)[0]
+    has_major = client.get(f"{GITHUB_API_URL}/repos/{repo}/git/ref/tags/{major_tag}").status_code == 200
     cache[repo] = {"tag": tag, "sha": sha, "major_tag": major_tag if has_major else None}
     print(f"  Cached {repo}: {tag} ({sha[:8]})" if sha else f"  Cached {repo}: {tag}")
     return cache[repo]

@@ -292,15 +292,22 @@ def test_collect_repos_filters_single_visibility(monkeypatch):
     assert repos == {"public-repo": "https://github.com/ultralytics/public-repo"}
 
 
-def test_github_report_runs_enabled_sections(monkeypatch):
-    """The shared report driver runs PR and failed Actions sections by default."""
+def test_github_report_runs_enabled_sections(monkeypatch, capsys):
+    """Both sections share one visibility lookup and warning when a public repo requests private data."""
     calls = []
-    monkeypatch.setattr(github_report, "run_pr_report", lambda *_: calls.append("prs"))
-    monkeypatch.setattr(github_report.failed_scheduled_actions, "run", lambda *_: calls.append("actions"))
+    monkeypatch.setenv("VISIBILITY", "all,invalid")
+    monkeypatch.delenv("REPO_VISIBILITY", raising=False)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "org/repo")
+    monkeypatch.setattr(
+        failed_scheduled_actions, "github_get", lambda path, **kw: calls.append(path) or {"visibility": "public"}
+    )
+    monkeypatch.setattr(github_report, "_write_pr_report", lambda allowed, label: calls.append(("prs", allowed, label)))
+    monkeypatch.setattr(failed_scheduled_actions, "_write_report", lambda allowed: calls.append(("actions", allowed)))
 
     github_report.run()
 
-    assert calls == ["prs", "actions"]
+    assert calls == ["/repos/org/repo", ("prs", {"public"}, "public"), ("actions", {"public"})]
+    assert capsys.readouterr().out.count("⚠️") == 1
 
 
 def test_github_report_keeps_failed_scheduled_actions_alias(monkeypatch):
@@ -308,8 +315,8 @@ def test_github_report_keeps_failed_scheduled_actions_alias(monkeypatch):
     calls = []
     monkeypatch.setenv("REPORT_PRS", "false")
     monkeypatch.setenv("REPORT_FAILED_SCHEDULED_ACTIONS", "false")
-    monkeypatch.setattr(github_report, "run_pr_report", lambda *_: calls.append("prs"))
-    monkeypatch.setattr(github_report.failed_scheduled_actions, "run", lambda *_: calls.append("actions"))
+    monkeypatch.setattr(github_report, "_write_pr_report", lambda *_: calls.append("prs"))
+    monkeypatch.setattr(failed_scheduled_actions, "_write_report", lambda *_: calls.append("actions"))
 
     github_report.run()
 
@@ -532,7 +539,7 @@ def test_failed_scheduled_actions_summary_appends_section_break(tmp_path, monkey
     summary = tmp_path / "summary.md"
     summary.write_text("**Summary:** Found 0 | Merged 0 | Skipped 0\n")
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    monkeypatch.setattr(failed_scheduled_actions, "collect_failed_actions", lambda *args, **kwargs: [])
+    monkeypatch.setattr(failed_scheduled_actions, "paginate", lambda *args, **kwargs: [])
 
     failed_scheduled_actions.run()
 
@@ -565,12 +572,12 @@ def test_run_pr_report_writes_step_summary(tmp_path, monkeypatch):
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     monkeypatch.setenv("AUTO_MERGE_ACTIONS_PRS", "false")
-    monkeypatch.setattr(github_report, "collect_repos", lambda *args: ({}, "public"))
+    monkeypatch.setattr(github_report, "_collect_repos", lambda *args: {})
     github_report.run_pr_report()
     assert "Auto-merge disabled" in summary.read_text()
 
     monkeypatch.setenv("AUTO_MERGE_ACTIONS_PRS", "true")
-    monkeypatch.setattr(github_report, "collect_repos", lambda *args: ({"repo": "url"}, "public"))
+    monkeypatch.setattr(github_report, "_collect_repos", lambda *args: {"repo": "url"})
     monkeypatch.setattr(github_report, "collect_open_prs", lambda *args: [])
     monkeypatch.setattr(github_report, "auto_merge_actions_prs", lambda *args: "merged\n")
     github_report.run_pr_report()

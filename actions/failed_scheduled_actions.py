@@ -18,49 +18,39 @@ FAILED_CONCLUSIONS = {"failure", "timed_out", "action_required", "startup_failur
 VALID_VISIBILITIES = {"public", "private", "internal", "all"}
 
 
-def resolve_repo_visibility(visibility_input, repo_visibility=None, token=None):
-    """Return lowercased repository visibility, querying GitHub when omitted for non-public scans."""
-    if repo_visibility := (repo_visibility or "").lower():
-        return repo_visibility
-    requested = {v.strip().lower() for v in visibility_input.split(",") if v.strip()} & VALID_VISIBILITIES
-    if not requested or requested == {"public"}:
-        return ""
-    if not (repo := os.getenv("GITHUB_REPOSITORY")):
-        raise RuntimeError("REPO_VISIBILITY or GITHUB_REPOSITORY is required for non-public visibility")
-    data = github_get(f"/repos/{repo}", token=token)
-    if not isinstance(data, dict) or not (repo_visibility := (data.get("visibility") or "").lower()):
-        raise RuntimeError(f"Could not resolve repository visibility for {repo}")
-    return repo_visibility
-
-
 def parse_visibility(visibility_input, repo_visibility, token=None):
-    """Parse and validate repository visibility settings."""
-    stripped = [v.strip() for v in visibility_input.lower().split(",") if v.strip()]
+    """Validate requested visibility against the repository receiving the report."""
+    values = dict.fromkeys(v.strip() for v in visibility_input.lower().split(",") if v.strip())
+    allowed = [v for v in values if v in VALID_VISIBILITIES]
+    warnings = []
+    if invalid := [v for v in values if v not in VALID_VISIBILITIES]:
+        warnings.append(f"Invalid visibility values: {', '.join(invalid)} - ignoring")
+    if not allowed:
+        warnings.append("No valid visibility values, defaulting to 'public'")
+    elif allowed != ["public"]:
+        if not repo_visibility:  # Scheduled events can omit repository visibility
+            if not (repo := os.getenv("GITHUB_REPOSITORY")):
+                raise RuntimeError("REPO_VISIBILITY or GITHUB_REPOSITORY is required for non-public visibility")
+            data = github_get(f"/repos/{repo}", token=token)
+            if not isinstance(data, dict) or not (repo_visibility := data.get("visibility")):
+                raise RuntimeError(f"Could not resolve repository visibility for {repo}")
+        if repo_visibility.lower() not in {"private", "internal"}:
+            warnings.append("Security: Public repo cannot inspect non-public repos. Restricting to public only.")
+            allowed = []
+    if warnings:
+        print("⚠️  " + " ".join(warnings))
+    return allowed or ["public"]
 
-    if invalid := [v for v in stripped if v not in VALID_VISIBILITIES]:
-        print(f"⚠️  Invalid visibility values: {', '.join(invalid)} - ignoring")
 
-    visibility_list = list(dict.fromkeys(v for v in stripped if v in VALID_VISIBILITIES))
-    if not visibility_list:
-        print("⚠️  No valid visibility values, defaulting to 'public'")
-        return ["public"]
-
-    if visibility_list != ["public"] and resolve_repo_visibility(
-        visibility_input, repo_visibility, token=token
-    ) not in {
-        "private",
-        "internal",
-    }:
-        print("⚠️  Security: Public repo cannot inspect non-public repos. Restricting to public only.")
-        return ["public"]
-
-    return visibility_list
-
-
-def get_repo_filter(visibility_list):
-    """Return filtering strategy for repository visibility."""
-    filter_set = {"public", "private", "internal"} if "all" in visibility_list else set(visibility_list)
-    return {"filter": filter_set, "str": "all" if "all" in visibility_list else ", ".join(sorted(visibility_list))}
+def get_repo_filter(visibility=None, repo_visibility=None, token=None):
+    """Return allowed repository visibilities and their display label for a report or standalone scan."""
+    if visibility is None and repo_visibility is None:
+        visibility = os.getenv("VISIBILITY", "public")
+        repo_visibility = os.getenv("REPO_VISIBILITY")
+    values = parse_visibility(visibility, repo_visibility, token)
+    if "all" in values:
+        return VALID_VISIBILITIES - {"all"}, "all"
+    return set(values), ", ".join(sorted(values))
 
 
 def format_repo_heading(repo_name, repo_url):
@@ -126,12 +116,17 @@ def collect_failed_actions(
     """Collect each workflow's newest failed run, per trigger, on a non-archived repo's default branch unless a later
     run of the same workflow and trigger passed.
     """
+    allowed, _ = get_repo_filter(visibility, repo_visibility, token)
+    return _collect_failed_actions(org, allowed, max_run_pages, days, token)
+
+
+def _collect_failed_actions(org, allowed, max_run_pages, days, token=None):
+    """Scan default branches in the authorized repositories."""
     window = {"created": f">={datetime.now(timezone.utc) - timedelta(days=days):%Y-%m-%dT%H:%M:%SZ}"} if days else {}
-    filter_config = get_repo_filter(parse_visibility(visibility, repo_visibility, token=token))
     repos = [
         r
         for r in paginate(f"/orgs/{org}/repos", {"type": "all"}, token=token)
-        if not r.get("archived") and (not filter_config["filter"] or r["visibility"].lower() in filter_config["filter"])
+        if not r.get("archived") and r["visibility"].lower() in allowed
     ]
     failures = []
     for repo in repos:
@@ -221,21 +216,18 @@ def format_report(failures, org="ultralytics"):
     return "\n".join(lines) + "\n"
 
 
-def run(repo_visibility=None):
+def run():
+    """Run the standalone failed Actions report."""
+    allowed, _ = get_repo_filter()
+    _write_report(allowed)
+
+
+def _write_report(allowed):
     """Write failed Actions report to stdout and the GitHub step summary."""
     org = os.getenv("ORG", "ultralytics")
     max_run_pages = int(os.getenv("MAX_RUN_PAGES", "3"))
     days = int(os.getenv("REPORT_DAYS", "1"))
-    report = format_report(
-        collect_failed_actions(
-            org,
-            visibility=os.getenv("VISIBILITY", "public"),
-            repo_visibility=os.getenv("REPO_VISIBILITY") if repo_visibility is None else repo_visibility,
-            max_run_pages=max_run_pages,
-            days=days,
-        ),
-        org,
-    )
+    report = format_report(_collect_failed_actions(org, allowed, max_run_pages, days), org)
     print(report)
     if summary_file := os.getenv("GITHUB_STEP_SUMMARY"):
         with open(summary_file, "a", encoding="utf-8") as f:

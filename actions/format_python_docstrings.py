@@ -481,13 +481,13 @@ def iter_py_files(paths: list[Path]) -> list[Path]:
     """Expand input paths to unique *.py files, pruning common env/build/cache dirs."""
     out: list[Path] = []
     for p in paths:
-        if p.is_file() and p.suffix == ".py":
-            out.append(p)
-        elif p.is_dir():
+        if p.is_dir() and not p.is_symlink():
             for root, dirs, files in os.walk(p, followlinks=False):
                 dirs[:] = [d for d in dirs if d not in COMMON_EXCLUDED_DIRS and not d.endswith(".egg-info")]
-                out.extend(Path(root) / f for f in files if f.endswith(".py") and (Path(root) / f).is_file())
-    return list(dict.fromkeys(sorted(out)))
+                out.extend(Path(root) / f for f in files if f.endswith(".py"))
+        elif p.suffix == ".py":
+            out.append(p)
+    return [p for p in sorted(set(out)) if not p.is_symlink() and p.is_file()]
 
 
 def _process_file_worker(path: Path, width: int, check: bool, start_newline: bool) -> tuple[str, int, str]:
