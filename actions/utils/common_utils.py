@@ -191,7 +191,7 @@ REDIRECT_END_REJECT_PATTERNS = (  # (destination pattern, reject only when the s
 )
 CODE_PATTERN = re.compile(r"^[ \t>]*(`{3,}|~{3,}).*?^[ \t>]*\1|`[^`\n]+`", re.DOTALL | re.MULTILINE)  # fenced, inline
 FENCE_CLOSE = re.compile(r"^( *)(`{3,}|~{3,})[ \t\r]*$")
-LIST_MARKER = re.compile(r"([ ]*)(?:[-*+]|\d{1,9}[.)])([ ]+|$)")
+LIST_MARKER = re.compile(r"([ ]*)([-*+]|\d{1,9}[.)])([ ]+|$)")
 SINGLE_QUOTE = re.compile(r"^ {0,3}> ?")
 BARE_FENCE = re.compile(r"^( {0,3})(`{3,}|~{3,})")
 INDENTED_FENCE = re.compile(r"^( *)(`{3,}|~{3,})")
@@ -282,11 +282,11 @@ def _list_content_col(
         return None
     if off >= tb_floor and raw.count(tb_ch, off, end_pos) >= 3:
         return None
-    if not allow_empty and m.end() >= end_pos:
+    if not allow_empty and (m.end() >= end_pos or (m.group(2)[0].isdigit() and int(m.group(2)[:-1]) != 1)):
         return None
-    if not m.group(2):
+    if not m.group(3):
         return m.end() - off + 1  # bare marker at EOL reserves 1 space for its CommonMark content column
-    return m.end() - off - len(m.group(2)) + 1 if m.end() >= end_pos or len(m.group(2)) > 4 else m.end() - off
+    return m.end() - off - len(m.group(3)) + 1 if m.end() >= end_pos or len(m.group(3)) > 4 else m.end() - off
 
 
 def _consume_list_markers(raw: str, list_cols: list[int], *, allow_empty: bool = True) -> int:

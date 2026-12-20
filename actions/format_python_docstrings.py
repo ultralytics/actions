@@ -261,15 +261,24 @@ def emit_paragraphs(
     return out
 
 
-def parse_sections(text: str) -> dict[str, list[str]]:
+def parse_sections(text: str, indent: int = 0) -> dict[str, list[str]]:
     """Parse Google-style docstring into sections."""
     parts = {k: [] for k in ("summary", "description", *SECTIONS)}
     cur = "summary"
     lines = text.splitlines()
-    fenced = _fenced_lines(lines)
+    scan_lines = (
+        [" " * indent + lines[0], *lines[1:]]
+        if indent and lines and lines[0] and not lines[0].startswith(" ")
+        else lines
+    )
+    fenced = _fenced_lines(scan_lines)
+    if 0 in fenced and scan_lines is not lines:
+        lines[0] = scan_lines[0]
     for idx, raw in enumerate(lines):
         line = raw.rstrip("\n")
         in_fence = idx in fenced
+        if in_fence and cur == "summary":
+            cur = "description"
         if not in_fence and (h := header_name(line)):
             cur = h
             continue
@@ -359,7 +368,7 @@ def detect_opener(original_literal: str) -> tuple[str, str]:
 
 def format_google(text: str, indent: int, width: int, quotes: str, prefix: str, start_newline: bool) -> str:
     """Format multi-line Google-style docstring with start_newline controlling summary placement."""
-    p = parse_sections(text)
+    p = parse_sections(text, indent)
     opener = prefix + quotes
     out: list[str] = []
 
@@ -382,7 +391,8 @@ def format_google(text: str, indent: int, width: int, quotes: str, prefix: str, 
         out.append(opener)
 
     if any(x.strip() for x in p["description"]):
-        out.append("")
+        if p["summary"]:
+            out.append("")
         out.extend(emit_paragraphs(p["description"], width, indent, list_indent=indent, orphan_min=1))
 
     has_content = bool(p["summary"]) or any(x.strip() for x in p["description"])
@@ -434,7 +444,12 @@ def format_docstring(
         if out and out[-1] not in ".!?":
             out += "."
         return f"{prefix}{quotes}{out}{quotes}"
-    return format_google(text, indent, width, quotes, prefix, start_newline)
+    raw_lines = content.splitlines()
+    while raw_lines and not raw_lines[0].strip():
+        raw_lines.pop(0)
+    while raw_lines and not raw_lines[-1].strip():
+        raw_lines.pop()
+    return format_google("\n".join(raw_lines), indent, width, quotes, prefix, start_newline)
 
 
 class Visitor(ast.NodeVisitor):
