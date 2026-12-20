@@ -189,6 +189,7 @@ REDIRECT_END_REJECT_PATTERNS = (  # (destination pattern, reject only when the s
 CODE_PATTERN = re.compile(r"^[ \t>]*(`{3,}|~{3,}).*?^[ \t>]*\1|`[^`\n]+`", re.DOTALL | re.MULTILINE)  # fenced, inline
 FENCE_OPEN = re.compile(r"^((?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]))*)( *)(`{3,}|~{3,})")
 FENCE_CLOSE = re.compile(r"^( *)(`{3,}|~{3,})[ \t\r]*$")
+LIST_MARKER = re.compile(r"^([ ]*)(?:[-*+]|\d{1,9}[.)])([ ]+)")
 ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 URL_PATTERN = re.compile(
     r"\[(?P<md_text>[^]]+)]\((?P<md_url>[^)\s]+)(?:\s+\"[^\"]*\")?\)"  # Markdown links [text](url "title")
@@ -219,11 +220,23 @@ def is_fence_close(line: str, char: str, length: int, max_indent: int):
     )
 
 
+def _list_content_col(raw: str, base: int) -> int | None:
+    """Return the CommonMark content column if `raw` opens a list item within 3 spaces of `base`, else None."""
+    if (m := LIST_MARKER.match(raw)) and len(m.group(1)) <= base + 3:
+        rest = raw[m.end() :]
+        return m.end() - len(m.group(2)) + 1 if not rest.strip() or len(m.group(2)) > 4 else m.end()
+    return None
+
+
 def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
     """Yield `(start, end, prefix, indent, marker, tag, close)` for each fenced block in `lines`."""
-    i, n = 0, len(lines)
+    i, n, list_cols = 0, len(lines), []
     while i < n:
         raw = lines[i].rstrip("\r")
+        if raw.strip():
+            lead = len(raw) - len(raw.lstrip(" "))
+            while list_cols and lead < list_cols[-1]:
+                list_cols.pop()
         if raw.lstrip(" \t").startswith("<!--") and (len(raw) - len(raw.lstrip(" "))) <= 3:
             while i < n and "-->" not in lines[i]:
                 i += 1
@@ -231,21 +244,26 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
             continue
         opened = FENCE_OPEN.match(raw)
         if not opened or (opened.group(3)[0] == "`" and "`" in raw[opened.end() :]):
+            if (col := _list_content_col(raw, list_cols[-1] if list_cols else 0)) is not None:
+                list_cols.append(col)
             i += 1
             continue
         prefix, indent, marker, tag = opened.group(1), opened.group(2), opened.group(3), raw[opened.end() :].strip()
-        fence_indent = len(indent) - (1 if prefix.endswith(">") and indent.startswith(" ") else 0)
+        base = list_cols[-1] if (list_cols and not prefix) else 0
+        fence_indent = len(indent) - base - (1 if prefix.endswith(">") and indent.startswith(" ") else 0)
         if max_indent is not None and fence_indent > max_indent:
             i += 1
             continue
-        _col, quotes = opened.start(3), prefix.count(">")
+        quotes = prefix.count(">")
         quote_rx = re.compile(rf"^(?:[ \t]*>){{{quotes}}}[ \t]?") if quotes else None
-        container_col = (
-            (len(indent) // 4) * 4
-            if not prefix and max_indent is None
-            else (len(quote_rx.sub("", prefix)) if quote_rx else len(prefix))
-        )
+        if prefix:
+            container_col = len(quote_rx.sub("", prefix)) if quote_rx else len(prefix)
+        elif max_indent is None:
+            container_col = max(base, (len(indent) // 4) * 4)
+        else:
+            container_col = base
         close_max = container_col + 3
+        list_min = container_col if (not quotes and (prefix or base)) else 0
         end, close = i + 1, None
         while end < n:
             candidate = lines[end].rstrip("\r")
@@ -256,18 +274,13 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
                 candidate = stripped
             if close := is_fence_close(candidate, marker[0], len(marker), close_max):
                 break
-            if (
-                prefix
-                and not quotes
-                and candidate.strip()
-                and len(candidate) - len(candidate.lstrip(" \t")) < len(prefix)
-            ):
+            if list_min and candidate.strip() and len(candidate) - len(candidate.lstrip(" \t")) < list_min:
                 break  # exited list container before any closing fence
             end += 1
         if close:
             yield i, end, prefix, indent, marker, tag, close
             i = end + 1
-        elif prefix and end < n:
+        elif (quotes or list_min) and end < n:
             yield i, end - 1, prefix, indent, marker, tag, None
             i = end
         else:
@@ -287,6 +300,26 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
         for k, line in enumerate(lines):
             if line.lstrip(" \t").startswith(">"):
                 lines[k] = " " * len(line)
+    if (
+        inline_code
+    ):  # mask CommonMark indented code blocks (4+ spaces past enclosing list) so stray backticks never leak
+        can_indent, list_cols = True, []
+        for k, line in enumerate(lines):
+            raw = line.rstrip("\r")
+            if not raw.strip():
+                can_indent = True
+                continue
+            expanded = raw.expandtabs(4)
+            lead = len(expanded) - len(expanded.lstrip(" "))
+            while list_cols and lead < list_cols[-1]:
+                list_cols.pop()
+            base = list_cols[-1] if list_cols else 0
+            if can_indent and lead >= base + 4:
+                lines[k] = " " * len(line)
+            else:
+                can_indent = False
+                if (col := _list_content_col(raw, base)) is not None:
+                    list_cols.append(col)
     joined = "\n".join(lines)
     chars, i, n = list(joined), 0, len(joined)
     while i < n:

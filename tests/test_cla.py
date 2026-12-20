@@ -108,6 +108,7 @@ def test_ledger_preserves_existing_schema_and_never_creates_missing_file():
     store.get.assert_called_once_with(
         "https://api.github.com/repos/ultralytics/cla/contents/signatures/version1/cla.json",
         params={"ref": "cla-signatures"},
+        hard=True,
     )
 
 
@@ -163,18 +164,20 @@ def test_persist_rereads_and_merges_after_conflict():
 
 
 def test_persist_honors_retry_after_for_transient_patch(monkeypatch):
-    """Back off using Retry-After on transient comment PATCH updates not retried by Action's session."""
-    source = action()
-    source.patch.side_effect = [response(429, headers={"Retry-After": "3"}), response(200)]
+    """Back off using Retry-After on transient comment PATCH updates via Action's shared retry owner."""
+    source = Action(token="t", event_data={"repository": {"full_name": "ultralytics/example"}}, verbose=False)
     sleep = MagicMock()
-    monkeypatch.setattr("actions.cla.time.sleep", sleep)
+    monkeypatch.setattr("actions.utils.github_utils.time.sleep", sleep)
+    monkeypatch.setattr(
+        source.session, "patch", MagicMock(side_effect=[response(429, headers={"Retry-After": "3"}), response(200)])
+    )
 
     cla._update_comment(
         source, 7, [{"id": 40, "body": cla.COMMENT_MARKER, "user": {"login": cla.BOT_LOGIN}}], "updated"
     )
 
     sleep.assert_called_once_with(3.0)
-    assert source.patch.call_count == 2
+    assert source.session.patch.call_count == 2
 
 
 @pytest.mark.parametrize(
@@ -341,13 +344,13 @@ def test_update_comment_ignores_marker_from_another_bot():
 
 
 def test_read_retries_caller_specific_statuses(monkeypatch):
-    """Retry only caller-specific statuses like compare 404 propagation without duplicating session GET retries."""
-    source = action()
-    source.get.side_effect = [response(404), response(200, {"ok": True})]
-    monkeypatch.setattr("actions.cla.time.sleep", MagicMock())
+    """Retry only caller-specific statuses like compare 404 propagation in Action._request."""
+    source = Action(token="t", event_data={"repository": {"full_name": "ultralytics/example"}}, verbose=False)
+    monkeypatch.setattr("actions.utils.github_utils.time.sleep", MagicMock())
+    monkeypatch.setattr(source.session, "get", MagicMock(side_effect=[response(404), response(200, {"ok": True})]))
 
-    assert cla._request(source, "get", "url", retry_statuses=(404,)).json() == {"ok": True}
-    assert source.get.call_count == 2
+    assert source.get("url", retry_statuses=(404,), hard=True).json() == {"ok": True}
+    assert source.session.get.call_count == 2
 
 
 def test_rerun_uses_exact_pr_head(monkeypatch):
@@ -387,14 +390,16 @@ def test_rerun_leaves_queued_exact_head_to_complete(monkeypatch):
 
 def test_read_paginate_and_ledger_guards(monkeypatch):
     """Surface exhausted retries, oversized collections, and invalid ledger schemas."""
-    source = action()
-    monkeypatch.setattr("actions.cla.time.sleep", MagicMock())
-    source.get.return_value = response(404)
-    source.get.return_value.raise_for_status.side_effect = RuntimeError("404")
+    real = Action(token="t", event_data={"repository": {"full_name": "ultralytics/example"}}, verbose=False)
+    monkeypatch.setattr("actions.utils.github_utils.time.sleep", MagicMock())
+    err = response(404)
+    err.raise_for_status.side_effect = RuntimeError("404")
+    monkeypatch.setattr(real.session, "get", MagicMock(return_value=err))
     with pytest.raises(RuntimeError, match="404"):
-        cla._request(source, "get", "url", retry_statuses=(404,))
-    assert source.get.call_count == 4
+        real.get("url", retry_statuses=(404,), hard=True)
+    assert real.session.get.call_count == 4
 
+    source = action()
     source.get.return_value = response(data=[{}] * 100)
     with pytest.raises(RuntimeError, match="exceeded 10,000 items"):
         source.paginate("url", hard=True)

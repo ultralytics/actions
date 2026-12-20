@@ -7,6 +7,8 @@ import re
 import subprocess
 import time
 
+import requests
+
 from .utils import (
     GITHUB_API_URL,
     Action,
@@ -31,7 +33,11 @@ def get_release_diff(event, previous_tag: str, latest_tag: str) -> tuple[str, li
 def get_prs_between_tags(event, previous_tag: str, latest_tag: str) -> list:
     """Retrieves and processes pull requests merged between two specified tags in a GitHub repository."""
     repo_url = f"{GITHUB_API_URL}/repos/{event.repository}"
-    commits = event.paginate(f"{repo_url}/compare/{previous_tag}...{latest_tag}", key="commits")
+    try:
+        commits = event.paginate(f"{repo_url}/compare/{previous_tag}...{latest_tag}", key="commits", hard=True)
+    except (requests.RequestException, KeyError, RuntimeError) as e:
+        print(f"Failed to compare {previous_tag}...{latest_tag}: {e}")
+        return []
     if not commits:
         print(f"No commits found in comparison between {previous_tag} and {latest_tag}")
         return []

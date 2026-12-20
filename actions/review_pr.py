@@ -57,7 +57,7 @@ def _match_glob(path: str, pattern: str | None) -> bool:
     return fnmatch(path, pat) or ("**/" in pat and fnmatch(path, pat.replace("**/", "")))
 
 
-def _head_blobs(event: Action | None, head_sha: str | None, local_checkout: bool) -> tuple[dict[str, int], bool]:
+def _head_blobs(event: Action | None, head_sha: str | None, local_checkout: bool) -> tuple[dict[str, int | None], bool]:
     """Return `({path: size}, truncated)` for every blob at `head_sha` from local Git objects or the GitHub tree API."""
     if local_checkout:
         result = subprocess.run(["git", "ls-tree", "-rlz", head_sha], capture_output=True, check=True)
@@ -71,18 +71,20 @@ def _head_blobs(event: Action | None, head_sha: str | None, local_checkout: bool
     if response.status_code != 200:
         raise RuntimeError(f"list_files failed: HTTP {response.status_code}")
     payload = response.json()
-    return {t["path"]: t.get("size") or 0 for t in payload.get("tree", []) if t.get("type") == "blob"}, bool(
-        payload.get("truncated")
-    )
+    return {
+        t["path"]: t["size"] if isinstance(t.get("size"), int) else None
+        for t in payload.get("tree", [])
+        if t.get("type") == "blob"
+    }, bool(payload.get("truncated"))
 
 
 def _blob_size(
-    event: Action | None, sha: str, path: str, blobs: dict[str, int], truncated: bool, limit: int
+    event: Action | None, sha: str, path: str, blobs: dict[str, int | None], truncated: bool, limit: int
 ) -> int | None:
-    """Return byte size of `path` at `sha`, or None if absent; raises if truncated size lookup fails."""
-    if path in blobs:
-        return blobs[path]
-    if not truncated:
+    """Return byte size of `path` at `sha`, or None if absent/unverifiable; raises if lookup fails."""
+    if (size := blobs.get(path)) is not None:
+        return size
+    if path not in blobs and not truncated:
         return None
     if not event:
         raise RuntimeError(f"cannot verify size of {path} without GitHub client")
@@ -90,7 +92,7 @@ def _blob_size(
         f"{GITHUB_API_URL}/repos/{event.repository}/contents/{quote(path)}?ref={sha}", expected_status=[200, 403, 404]
     )
     if r.status_code == 200 and isinstance(meta := r.json(), dict):
-        return meta.get("size") or 0
+        return meta["size"] if isinstance(meta.get("size"), int) else None
     if r.status_code == 404:
         return None
     if r.status_code == 403 and "too_large" in (r.text or ""):
@@ -346,7 +348,7 @@ def build_review_agent_tools(
         if not query:
             return "query is required."
         entries, _ = _reviewable_blobs(path_glob)
-        files = [path for path, size in entries if size <= 500_000]
+        files = [path for path, size in entries if size is not None and size <= 500_000]
         matches = []
         for start in range(0, len(files), 1000):
             with subprocess.Popen(

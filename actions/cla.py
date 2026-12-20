@@ -39,37 +39,17 @@ def _allowed(login: str) -> bool:
     return login.casefold() in ALLOWLIST
 
 
-def _retry_delay(response, attempt: int) -> float:
-    """Return backoff seconds from Retry-After when numeric, else exponential backoff."""
-    try:
-        return float(response.headers["Retry-After"])
-    except (KeyError, TypeError, ValueError):
-        return float(2**attempt)
-
-
-def _request(action: Action, method: str, url: str, retry_statuses=(), **kwargs):
-    """Send a GitHub request, retrying only caller-specific statuses beyond Action's session retries."""
-    for attempt in range(4):
-        response = getattr(action, method)(url, **kwargs)
-        if response.status_code not in retry_statuses:
-            response.raise_for_status()
-            return response
-        if attempt < 3:
-            time.sleep(_retry_delay(response, attempt))
-    response.raise_for_status()
-
-
 def _contributors(action: Action, number: int) -> list[dict]:
     """Return the PR opener and every unique commit author."""
     contributors = {}
-    pr = _request(action, "get", f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}").json()
+    pr = action.get(f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}", hard=True).json()
     opener = pr["user"]
     if not _allowed(opener["login"]):
         contributors[opener["id"]] = {"id": opener["id"], "name": opener["login"]}
 
     head = pr["head"]["sha"]
     if pr["commits"] <= 100:  # One snapshot, readable with the workflow's pull-requests permission.
-        page = _request(action, "get", pr["commits_url"], params={"per_page": 100})
+        page = action.get(pr["commits_url"], params={"per_page": 100}, hard=True)
         commits = page.json()
         if "next" in page.links or (commits and commits[-1]["sha"] != head):
             raise RuntimeError("GitHub returned commits for a different PR head")
@@ -92,10 +72,10 @@ def _contributors(action: Action, number: int) -> list[dict]:
 def _ledger(action: Action) -> tuple[dict, str]:
     """Read and validate the existing central signature ledger, falling back to the Git Blobs API above 1 MB."""
     url = f"{GITHUB_API_URL}/repos/{CLA_REPOSITORY}/contents/{CLA_PATH}"
-    payload = _request(action, "get", url, params={"ref": CLA_BRANCH}).json()
+    payload = action.get(url, params={"ref": CLA_BRANCH}, hard=True).json()
     encoded = payload.get("content")
     if not encoded or payload.get("encoding") == "none":  # Contents API omits >1 MB; Blobs API serves 100 MB
-        encoded = _request(action, "get", f"{GITHUB_API_URL}/repos/{CLA_REPOSITORY}/git/blobs/{payload['sha']}").json()[
+        encoded = action.get(f"{GITHUB_API_URL}/repos/{CLA_REPOSITORY}/git/blobs/{payload['sha']}", hard=True).json()[
             "content"
         ]
     content = json.loads(base64.b64decode(encoded))
@@ -193,11 +173,10 @@ def _update_comment(action: Action, number: int, comments: list[dict], body: str
             response.raise_for_status()
             raise RuntimeError("GitHub did not return the created CLA status comment")
     if existing[0].get("body") != body:
-        _request(
-            action,
-            "patch",
+        action.patch(
             f"{GITHUB_API_URL}/repos/{action.repository}/issues/comments/{existing[0]['id']}",
             retry_statuses=TRANSIENT_STATUS,
+            hard=True,
             json={"body": body},
         )
 
@@ -206,15 +185,14 @@ def _rerun_pr_check(action: Action, number: int) -> None:
     """Rerun the PR-head CLA workflow after a successful issue-comment signature."""
     if action.event_name != "issue_comment":
         return
-    head = _request(action, "get", f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}").json()["head"]
+    head = action.get(f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}", hard=True).json()["head"]
     head_repo = (head.get("repo") or {}).get("full_name")
     workflow = os.environ["GITHUB_WORKFLOW_REF"].rsplit("@", 1)[0].rsplit("/", 1)[-1]  # numeric id or bare filename
     url = f"{GITHUB_API_URL}/repos/{action.repository}/actions/workflows/{workflow}/runs"
-    runs = _request(
-        action,
-        "get",
+    runs = action.get(
         url,
         params={"branch": head["ref"], "head_sha": head["sha"], "event": "pull_request_target", "per_page": 100},
+        hard=True,
     ).json()["workflow_runs"]
 
     def _matches(item: dict) -> bool:

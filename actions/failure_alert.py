@@ -87,9 +87,11 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
     finally:
         r.close()
     raw = b"".join(buf)[-MAX_RAW_LOG_BYTES:].decode(errors="replace")
-    # Only strip from the last anchored Post job cleanup line, and keep post-step logs if a post step itself failed
-    if (cleanups := list(POST_CLEANUP.finditer(raw))) and "##[error]" not in raw[cleanups[-1].start() :]:
-        raw = raw[: cleanups[-1].start()]
+    # Cut before the first anchored Post job cleanup block with no subsequent error (retains failed post steps)
+    if (
+        cutoff := next((m.start() for m in POST_CLEANUP.finditer(raw) if "##[error]" not in raw[m.start() :]), None)
+    ) is not None:
+        raw = raw[:cutoff]
     log = LOG_NOISE.sub(_strip, raw)
     errors = [m.end() for m in re.finditer(r"##\[error\].*", log[: -chars // 2])][-max(1, chars // 4000) :]
     if len(log) > chars and errors:  # a long log's tail misses failures annotated earlier, such as pytest's
