@@ -190,8 +190,9 @@ CODE_PATTERN = re.compile(r"^[ \t>]*(`{3,}|~{3,}).*?^[ \t>]*\1|`[^`\n]+`", re.DO
 FENCE_OPEN = re.compile(r"^((?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]))*)( *)(`{3,}|~{3,})")
 FENCE_CLOSE = re.compile(r"^( *)(`{3,}|~{3,})[ \t\r]*$")
 LIST_MARKER = re.compile(r"^([ ]*)(?:[-*+]|\d{1,9}[.)])([ ]+)")
+ATX_HEADING = re.compile(r"^(?: {0,3}|[ ]*(?:[-*+]|\d{1,9}[.)]) {1,4})#{1,6}(?:[ \t]|$)")
 BLOCK_START = re.compile(
-    r"^(?:[ \t]*$| {0,3}(?:>|#{1,6}(?:[ \t]|$)|(?:\*(?:[ \t]*\*){2,}|-(?:[ \t]*-){2,}|_(?:[ \t]*_){2,})[ \t]*$)|[ ]*(?:[-*+]|\d{1,9}[.)])[ ]+)"
+    r"^(?:[ \t]*$| {0,3}(?:>|#{1,6}(?:[ \t]|$)|(?:(?:=+|-{1,2})[ \t]*|(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$)|[ ]*(?:[-*+]|\d{1,9}[.)])[ ]+)"
 )
 ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 URL_PATTERN = re.compile(
@@ -240,14 +241,25 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
             lead = len(raw) - len(raw.lstrip(" "))
             while list_cols and lead < list_cols[-1]:
                 list_cols.pop()
-        if raw.lstrip(" \t").startswith("<!--") and (len(raw) - len(raw.lstrip(" "))) <= 3:
-            while i < n and "-->" not in lines[i]:
+        else:
+            lead = 0
+        base = list_cols[-1] if list_cols else 0
+        col = _list_content_col(raw, base)
+        html_start = col if col is not None else lead
+        if (col is not None or lead <= base + 3) and raw[html_start:].startswith("<!--"):
+            if col is not None:
+                list_cols.append(col)
+            if _unclosed_html_comment(raw[html_start:]) != -1:
                 i += 1
+                while i < n:
+                    if (end := lines[i].find("-->")) != -1 and _unclosed_html_comment(lines[i][end + 3 :]) == -1:
+                        break
+                    i += 1
             i += 1
             continue
         opened = FENCE_OPEN.match(raw)
         if not opened or (opened.group(3)[0] == "`" and "`" in raw[opened.end() :]):
-            if (col := _list_content_col(raw, list_cols[-1] if list_cols else 0)) is not None:
+            if col is not None:
                 list_cols.append(col)
             i += 1
             continue
@@ -291,6 +303,59 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
             break
 
 
+def _close_code_span(text: str, i: int, limit: int) -> tuple[int, int]:
+    """Given `text[i] == '`'`, return `(next_pos, matched_end)` where `matched_end == 0` if unclosed."""
+    j = i
+    while j < limit and text[j] == "`":
+        j += 1
+    ticks, k = j - i, j
+    while k < limit:
+        if text[k] == "`":
+            e = k
+            while e < limit and text[e] == "`":
+                e += 1
+            if e - k == ticks:
+                return e, e
+            k = e
+        else:
+            k += 1
+    return j, 0
+
+
+def _inline_block_end(text: str, pos: int) -> int:
+    """Return exclusive end index of the CommonMark inline block (heading or paragraph) containing `pos`."""
+    n = len(text)
+    ls = text.rfind("\n", 0, pos) + 1
+    nl = text.find("\n", pos)
+    le = nl if nl != -1 else n
+    if ATX_HEADING.match(text[ls:le].rstrip("\r")):
+        return le
+    while nl != -1:
+        next_nl = text.find("\n", nl + 1)
+        end = next_nl if next_nl != -1 else n
+        if BLOCK_START.match(text[nl + 1 : end].rstrip("\r")):
+            return nl
+        nl = next_nl
+    return n
+
+
+def _unclosed_html_comment(line: str) -> int:
+    """Return index of an unclosed HTML comment opener on `line` (outside escapes/inline code), or -1."""
+    i, n = 0, len(line)
+    while i < n:
+        if line[i] == "\\" and i + 1 < n and line[i + 1] in ASCII_PUNCT:
+            i += 2
+        elif line[i] == "`":
+            i, _ = _close_code_span(line, i, n)
+        elif line.startswith("<!--", i):
+            if (end := line.find("-->", i + 4)) == -1:
+                return i
+            i = end + 3
+        else:
+            i += 1
+    return -1
+
+
 def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = True) -> str:
     """Replace Markdown fenced blocks, HTML comments, and optional blockquotes/inline code with equal-length spaces."""
     if not text:
@@ -299,72 +364,75 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
     for start, end, *_ in iter_markdown_fences(lines, max_indent=3):
         for k in range(start, end + 1):
             lines[k] = " " * len(lines[k])
-    if blockquotes:
-        for k, line in enumerate(lines):
-            if line.lstrip(" \t").startswith(">"):
+    # Resolve multi-line HTML comments alongside blockquotes & indented code so a closing `-->` is never erased first
+    in_html, can_indent, list_cols = False, True, []
+    for k, line in enumerate(lines):
+        if in_html:
+            if (end := line.find("-->")) == -1:
                 lines[k] = " " * len(line)
-    if (
-        inline_code
-    ):  # mask CommonMark indented code blocks (4+ spaces past enclosing list) so stray backticks never leak
-        can_indent, list_cols = True, []
-        for k, line in enumerate(lines):
-            raw = line.rstrip("\r")
-            if not raw.strip():
-                can_indent = True
                 continue
-            expanded = raw.expandtabs(4)
-            lead = len(expanded) - len(expanded.lstrip(" "))
-            while list_cols and lead < list_cols[-1]:
-                list_cols.pop()
-            base = list_cols[-1] if list_cols else 0
-            if can_indent and lead >= base + 4:
-                lines[k] = " " * len(line)
-            else:
-                can_indent = False
-                if (col := _list_content_col(raw, base)) is not None:
-                    list_cols.append(col)
+            line = lines[k] = " " * (end + 3) + line[end + 3 :]
+            in_html = False
+            if (open_idx := _unclosed_html_comment(line)) != -1:
+                lines[k] = line[:open_idx] + " " * (len(line) - open_idx)
+                in_html = True
+            can_indent = not line.strip()
+            continue
+        if blockquotes and line.lstrip(" \t").startswith(">"):
+            lines[k] = " " * len(line)
+            can_indent = True
+            continue
+        raw = line.rstrip("\r")
+        if not raw.strip():
+            can_indent = True
+            continue
+        expanded = raw.expandtabs(4)
+        lead = len(expanded) - len(expanded.lstrip(" "))
+        while list_cols and lead < list_cols[-1]:
+            list_cols.pop()
+        base = list_cols[-1] if list_cols else 0
+        if inline_code and can_indent and lead >= base + 4:
+            lines[k] = " " * len(line)
+            continue
+        can_indent = False
+        col = _list_content_col(raw, base)
+        if col is not None:
+            list_cols.append(col)
+        # HTML block type 2 (`<!--` at block start within 3 spaces) can cross `>`, indented, and blank lines
+        html_start = col if col is not None else len(raw) - len(raw.lstrip(" \t"))
+        if (
+            (col is not None or lead <= base + 3)
+            and raw[html_start:].startswith("<!--")
+            and (open_idx := _unclosed_html_comment(line[html_start:])) != -1
+        ):
+            lines[k] = line[: html_start + open_idx] + " " * (len(line) - html_start - open_idx)
+            in_html = True
     joined = "\n".join(lines)
-    chars, i, n = list(joined), 0, len(joined)
+    chars, i, n, block_limit = list(joined), 0, len(joined), -1
     while i < n:
         if chars[i] == "\\" and i + 1 < n and chars[i + 1] in ASCII_PUNCT:
             i += 2  # CommonMark backslash escape never starts a code span or HTML comment
             continue
         if chars[i] == "`":
-            j = i
-            while j < n and chars[j] == "`":
-                j += 1
-            ticks, k = j - i, j
-            while k < n:
-                if (
-                    chars[k] == "\n"
-                ):  # inline code spans cannot cross a block boundary (blank line, list, heading, etc.)
-                    nl = joined.find("\n", k + 1)
-                    if BLOCK_START.match(joined[k + 1 : nl if nl != -1 else n].rstrip("\r")):
-                        break
-                    k += 1
-                elif chars[k] == "`":
-                    e = k
-                    while e < n and chars[e] == "`":
-                        e += 1
-                    if e - k == ticks:
-                        if inline_code:
-                            for p in range(i, e):
-                                if chars[p] != "\n":
-                                    chars[p] = " "
-                        j = e
-                        break
-                    k = e
-                else:
-                    k += 1
-            i = j
+            if i >= block_limit:
+                block_limit = _inline_block_end(joined, i)
+            nxt, matched_end = _close_code_span(joined, i, block_limit)
+            if inline_code and matched_end:
+                for p in range(i, matched_end):
+                    if chars[p] != "\n":
+                        chars[p] = " "
+            i = nxt
             continue
         if joined.startswith("<!--", i):
-            end = joined.find("-->", i + 4)
-            stop = end + 3 if end != -1 else n
-            for p in range(i, stop):
-                if chars[p] != "\n":
-                    chars[p] = " "
-            i = stop
+            if i >= block_limit:
+                block_limit = _inline_block_end(joined, i)
+            if (end := joined.find("-->", i + 4, block_limit)) != -1:
+                for p in range(i, end + 3):
+                    if chars[p] != "\n":
+                        chars[p] = " "
+                i = end + 3
+            else:
+                i += 4
             continue
         i += 1
     return "".join(chars)

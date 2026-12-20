@@ -53,7 +53,8 @@ def get_latest_release(action, client, cache):
     r = client.get(f"{GITHUB_API_URL}/repos/{repo}/releases/latest")
     if r.status_code != 200:
         print(f"  Could not resolve latest version for {repo}")
-        cache[repo] = None
+        if r.status_code in {404, 410}:  # only cache definitive missing-release responses, not transient outages
+            cache[repo] = None
         return None
 
     tag = r.json().get("tag_name", "")

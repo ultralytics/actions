@@ -121,7 +121,7 @@ def trigger_and_get_workflow_info(
     return results
 
 
-def update_comment(event, comment_body: str, command: str, triggered_actions: list[dict]):
+def update_comment(event, comment_body: str, command: str, triggered_actions: list[dict], index: int | None = None):
     """Updates the comment with workflow information."""
     if not triggered_actions:
         return
@@ -155,11 +155,10 @@ Commands: `{RUN_ALL_KEYWORD}`, `{RUN_CI_KEYWORD}`, `{RUN_DOCKER_KEYWORD}`.
             run_info = f" run {action['run_number']}" if action["run_number"] else ""
             summary += f"* ✅ [{action['name']}]({action['url']}): `{action['file']}`{run_info}\n"
 
-    idx = mask_markdown(comment_body).find(command)
     new_body = (
-        comment_body[:idx] + summary + comment_body[idx + len(command) :]
-        if idx != -1
-        else f"{comment_body.rstrip()}{summary}"
+        comment_body.replace(command, summary, 1)
+        if index is None
+        else comment_body[:index] + summary + comment_body[index + len(command) :]
     ).strip()
     comment_id = event.event_data["comment"]["id"]
     event.patch(f"{GITHUB_API_URL}/repos/{event.repository}/issues/comments/{comment_id}", json={"body": new_body})
@@ -182,7 +181,7 @@ def main(*args, **kwargs):
     username = (event.event_data["comment"].get("user") or {}).get("login") or ""
     masked = mask_markdown(comment_body)
 
-    command = next((keyword for keyword in WORKFLOW_FILES if keyword in masked), None)
+    command, idx = next(((kw, pos) for kw in WORKFLOW_FILES if (pos := masked.find(kw)) != -1), (None, -1))
     if not command or not event.is_org_member(username, live=True):
         return
 
@@ -192,7 +191,7 @@ def main(*args, **kwargs):
         branch, temp_branch = get_pr_branch(event)
         print(f"Triggering workflows on branch: {branch}" + (" (temp)" if temp_branch else ""))
         triggered_actions = trigger_and_get_workflow_info(event, branch, WORKFLOW_FILES[command], temp_branch)
-        update_comment(event, comment_body, command, triggered_actions)
+        update_comment(event, comment_body, command, triggered_actions, idx)
     finally:
         event.toggle_eyes_reaction(False)
 
