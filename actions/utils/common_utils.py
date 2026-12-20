@@ -189,8 +189,8 @@ REDIRECT_END_REJECT_PATTERNS = (  # (destination pattern, reject only when the s
     (re.compile(r"^https?://[^/?#]+/[^/?#]*(?:/[^/?#]*)*?/([^/?#]+)/\1(?=[/?#]|$)"), True),  # duplicated segment
 )
 CODE_PATTERN = re.compile(r"^[ \t>]*(`{3,}|~{3,}).*?^[ \t>]*\1|`[^`\n]+`", re.DOTALL | re.MULTILINE)  # fenced, inline
-FENCE_OPEN = re.compile(r"^( *)((?:[-*+]|\d{1,9}[.)])[ ]+)?(`{3,}|~{3,})(.*)$")
-FENCE_CLOSE = re.compile(r"^( *)(`{3,}|~{3,})[ \t\r]*$")
+FENCE_OPEN = re.compile(r"^([ \t]*)((?:[-*+]|\d{1,9}[.)])[ ]+)?(`{3,}|~{3,})(.*)$")
+FENCE_CLOSE = re.compile(r"^([ \t]*)(`{3,}|~{3,})[ \t\r]*$")
 URL_PATTERN = re.compile(
     r"\[(?P<md_text>[^]]+)]\((?P<md_url>[^)\s]+)(?:\s+\"[^\"]*\")?\)"  # Markdown links [text](url "title")
     r"|"
@@ -215,15 +215,16 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
     fence = None
     for k, line in enumerate(lines):
         if fence is None:
-            if (m := FENCE_OPEN.match(line)) and (max_indent is None or len(m.group(1)) <= max_indent):
+            if (m := FENCE_OPEN.match(line)) and (max_indent is None or len(m.group(1).expandtabs(4)) <= max_indent):
                 indent, prefix, marker, rest = m.group(1), m.group(2) or "", m.group(3), m.group(4)
                 if marker[0] != "`" or "`" not in rest:
-                    fence = (k, None if prefix else indent, marker, rest.strip(), len(indent) + len(prefix) + 3)
+                    col = len(indent.expandtabs(4)) + len(prefix)
+                    fence = (k, None if prefix or "\t" in indent else indent, marker, rest.strip(), col + 3)
         elif (
             (close := FENCE_CLOSE.match(line))
             and close.group(2)[0] == fence[2][0]
             and len(close.group(2)) >= len(fence[2])
-            and len(close.group(1)) <= fence[4]
+            and len(close.group(1).expandtabs(4)) <= fence[4]
         ):
             start, indent, marker, tag, _ = fence
             yield start, k, indent, marker, tag, close
