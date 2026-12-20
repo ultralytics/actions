@@ -487,6 +487,7 @@ class _BlockState:
         self.empty_list = False
         self.can_indent = True
         self.in_para = False
+        self.in_link_def = False
         self.prev_pipe = False
         self.in_table = False
         self.fence: tuple[int, str, str, str, str, int, int] | None = None
@@ -594,8 +595,9 @@ class _BlockState:
             if self.empty_list and self.list_cols:
                 self.list_cols.pop()
             self._close_quote(k - 1)
-            self.can_indent, self.in_para, self.prev_pipe, self.in_table, self.empty_list = (
+            self.can_indent, self.in_para, self.in_link_def, self.prev_pipe, self.in_table, self.empty_list = (
                 True,
+                False,
                 False,
                 False,
                 False,
@@ -621,15 +623,20 @@ class _BlockState:
                 and not _breaks_lazy(expanded, rel, rem_base)
                 and not (self.prev_pipe and _is_table_delim(rel))
             ):
-                if para_cont_lines is not None:
+                if self.in_link_def and LINK_REF_DEF.match(rel):
+                    if lines is not None:
+                        lines[k] = " " * len(line)
+                    return
+                if not self.in_link_def and para_cont_lines is not None:
                     para_cont_lines.add(k)
+                self.in_link_def = False
                 self.prev_pipe = "|" in rel
                 return
             while self.list_cols and lead < self.list_cols[-1]:
                 self.list_cols.pop()
             self.empty_list = False
             self._close_quote(k - 1)
-            self.can_indent = True
+            self.can_indent, self.in_link_def = True, False
             if not (self.prev_pipe and _is_table_delim(rel)):
                 self.in_para = self.prev_pipe = False
         base = self.list_cols[-1] if self.list_cols else 0
@@ -645,12 +652,20 @@ class _BlockState:
             self.in_para = self.prev_pipe = self.in_table = self.empty_list = False
             return
 
-        prev_can_indent, prev_in_para, prev_pipe = self.can_indent, self.in_para, self.prev_pipe
-        self.can_indent = self.in_para = self.prev_pipe = False
+        prev_can_indent, prev_in_para, prev_in_link_def, prev_pipe = (
+            self.can_indent,
+            self.in_para,
+            self.in_link_def,
+            self.prev_pipe,
+        )
+        self.can_indent = self.in_para = self.in_link_def = self.prev_pipe = False
 
         if not prev_can_indent and lead <= base + 3 and SETEXT_UNDERLINE.match(expanded[base:]):
             self._close_quote(k - 1)
-            self.can_indent, self.in_table, self.empty_list = True, False, False
+            if prev_in_link_def:
+                self.in_para = True  # ref-def-only paragraph turns a setext underline into literal paragraph text
+            else:
+                self.can_indent, self.in_table, self.empty_list = True, False, False
             return
 
         off = _consume_list_markers(expanded, self.list_cols, allow_empty=prev_can_indent)
@@ -738,10 +753,10 @@ class _BlockState:
             self.in_table = False
             return
 
-        if prev_can_indent and content_lead <= 3 and LINK_REF_DEF.match(rel_content):
+        if (prev_can_indent or prev_in_link_def or bool(off)) and content_lead <= 3 and LINK_REF_DEF.match(rel_content):
             if lines is not None:
                 lines[k] = " " * len(line)
-            self.can_indent, self.in_table = True, False
+            self.in_para, self.in_link_def, self.in_table = True, True, False
             return
 
         if content_lead <= 3 and (ATX_HEADING.match(rel_content) or THEMATIC_BREAK.match(rel_content)):
@@ -761,7 +776,7 @@ class _BlockState:
             self.can_indent = True
             return
 
-        if prev_in_para and not off and para_cont_lines is not None:
+        if prev_in_para and not prev_in_link_def and not off and para_cont_lines is not None:
             para_cont_lines.add(k)
         self.in_para = True
         self.prev_pipe = "|" in rel_content

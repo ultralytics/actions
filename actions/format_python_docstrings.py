@@ -170,10 +170,10 @@ def _markdown_blocks(lines: list[str], indent: int = 0) -> tuple[set[int], set[i
 
 
 def _is_markdown_block(s: str) -> bool:
-    """Return True if `s` starts a Markdown heading, blockquote, rule, link ref definition, or admonition line."""
+    """Return True if `s` starts a Markdown heading, blockquote, rule, link ref, definition, or admonition line."""
     st = s.strip()
     return bool(
-        st.startswith((">", "!!! ", "??? ", "???+ ", '=== "'))
+        st.startswith((">", "!!! ", "??? ", "???+ ", '=== "', ": ", ":\t"))
         or ATX_HEADING.match(st)
         or THEMATIC_BREAK.match(st)
         or SETEXT_UNDERLINE.match(st)
@@ -272,7 +272,11 @@ def emit_paragraphs(
             flush()
             in_doctest = True
         if in_doctest or idx in tables or idx in html or is_table_like(s) or is_tree_like(s) or _is_markdown_block(s):
-            flush()
+            if stripped.startswith((": ", ":\t")) and buf:
+                out.extend(x.rstrip() for x in buf)  # keep preceding definition-list term lines intact
+                buf = []
+            else:
+                flush()
             out.append(s.rstrip())
             continue
         lead = len(s) - len(s.lstrip(" "))
@@ -401,6 +405,7 @@ def format_structured_block(lines: list[str], width: int, base: int) -> list[str
                 or is_table_like(item[i])
                 or is_doctest_prompt(item[i])
                 or _is_markdown_block(item[i])
+                or (i + 1 < len(item) and item[i + 1].strip().startswith((": ", ":\t")))
             ):
                 tail = item[i:]
                 break
