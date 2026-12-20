@@ -220,9 +220,6 @@ HTML_MASKED_CLOSE = {
     for tag in ("pre", "code", "blockquote", "del", "script", "style", "textarea")
 }
 AUTOLINK = re.compile(r"<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>")
-INLINE_LINK_DEST = re.compile(
-    r"\]\((?:<[^<>\r\n]*>|(?:[^\s()<>]|\([^\s()<>]*\))+)(?:[ \t]+(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|\([^()\r\n]*\)))?\)"
-)
 ATX_HEADING = re.compile(r"^(?: {0,3}|[ ]*(?:[-*+]|\d{1,9}[.)]) {1,4})#{1,6}(?:[ \t]|$)")
 ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 URL_PATTERN = re.compile(
@@ -348,7 +345,7 @@ def _html_block_close_end(line: str, closer: re.Pattern | str) -> int:
 
 
 def markdown_block_lines(lines: list[str], max_indent: int | None = None) -> tuple[set[int], set[int], set[int]]:
-    """Return `(fenced, tables, verbatim)` 0-based line-index sets for Markdown blocks (HTML and link ref defs)."""
+    """Return `(fenced, tables, verbatim)` 0-based line-index sets for Markdown blocks (HTML, math, link ref defs)."""
     fences: list = []
     table_lines: set[int] = set()
     verbatim_lines: set[int] = set()
@@ -356,7 +353,22 @@ def markdown_block_lines(lines: list[str], max_indent: int | None = None) -> tup
     for k, line in enumerate(lines):
         state.step(line, k, None, table_lines, verbatim_lines, ref_lines=verbatim_lines)
     state.flush(len(lines) - 1)
-    return {k for start, end, *_ in fences for k in range(start, end + 1)}, table_lines, verbatim_lines
+    fenced = {k for start, end, *_ in fences for k in range(start, end + 1)}
+    math_start: int | None = None
+    for k, line in enumerate(lines):
+        if k in fenced:
+            continue
+        st = line.strip()
+        if math_start is not None:
+            if st.endswith("$$"):
+                verbatim_lines.update(range(math_start, k + 1))
+                math_start = None
+        elif st.startswith("$$"):
+            if len(st) >= 4 and st.endswith("$$"):
+                verbatim_lines.add(k)
+            else:
+                math_start = k
+    return fenced, table_lines, verbatim_lines
 
 
 def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
@@ -417,6 +429,71 @@ def _table_delim_cols(s: str) -> int:
         st = st[:-1]
     cells = st.split("|")
     return len(cells) if cells and all(TABLE_DELIM_CELL.match(c) for c in cells) else 0
+
+
+def _inline_link_dest_end(text: str, i: int, limit: int) -> int:
+    """Given `text[i] == ']'`, return exclusive end index of a CommonMark `(...)` inline link destination/title, else 0."""
+    if i + 1 >= limit or text[i + 1] != "(":
+        return 0
+    j = i + 2
+    while j < limit and text[j] in " \t\r\n":
+        j += 1
+    if j >= limit:
+        return 0
+    if text[j] == ")":
+        return j + 1
+    if text[j] == "<":
+        j += 1
+        while j < limit and text[j] not in "<>\r\n":
+            j += 2 if text[j] == "\\" and j + 1 < limit and text[j + 1] in ASCII_PUNCT else 1
+        if j >= limit or text[j] != ">":
+            return 0
+        j += 1
+    else:
+        depth = 0
+        while j < limit and text[j] not in " \t\r\n":
+            ch = text[j]
+            if ch == "\\" and j + 1 < limit and text[j + 1] in ASCII_PUNCT:
+                j += 2
+                continue
+            if ch == "(":
+                depth += 1
+                if depth > 32:
+                    return 0
+            elif ch == ")":
+                if depth == 0:
+                    return j + 1
+                depth -= 1
+            j += 1
+        if depth:
+            return 0
+    ws_start = j
+    while j < limit and text[j] in " \t\r\n":
+        j += 1
+    if j >= limit:
+        return 0
+    if text[j] == ")":
+        return j + 1
+    if j == ws_start or text[j] not in {'"', "'", "("}:
+        return 0
+    close = ")" if text[j] == "(" else text[j]
+    j += 1
+    while j < limit:
+        ch = text[j]
+        if ch == "\\" and j + 1 < limit and text[j + 1] in ASCII_PUNCT:
+            j += 2
+            continue
+        if close == ")" and ch == "(":
+            return 0
+        if ch == close:
+            j += 1
+            break
+        j += 1
+    else:
+        return 0
+    while j < limit and text[j] in " \t\r\n":
+        j += 1
+    return j + 1 if j < limit and text[j] == ")" else 0
 
 
 def _html_tag_end(text: str, i: int, limit: int) -> tuple[int, str]:
@@ -969,10 +1046,10 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                 continue
             if i >= block_limit:
                 block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines, para_cont_lines)
-            if m := INLINE_LINK_DEST.match(joined, i, block_limit):
+            if end := _inline_link_dest_end(joined, i, block_limit):
                 if inline_code:
-                    _blank(i + 1, m.end())
-                i = m.end()
+                    _blank(i + 1, end)
+                i = end
                 continue
         i += 1
     container_spans.extend((start_pos, fallback) for _, start_pos, fallback in open_containers)
