@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import re
 from datetime import datetime, timezone
 
 from .utils import ACTIONS_CREDIT, GITHUB_API_URL, Action
-from .utils.common_utils import CODE_PATTERN
 
 # Configuration
 RUN_CI_KEYWORD = "@ultralytics/run-ci"
@@ -89,7 +87,7 @@ def trigger_and_get_workflow_info(
     return results
 
 
-def update_comment(event, comment_body: str, command: str, triggered_actions: list[dict], index: int):
+def update_comment(event, comment_body: str, command: str, triggered_actions: list[dict]):
     """Updates the comment with workflow information."""
     if not triggered_actions:
         return
@@ -123,7 +121,7 @@ Commands: `{RUN_ALL_KEYWORD}`, `{RUN_CI_KEYWORD}`, `{RUN_DOCKER_KEYWORD}`.
             run_info = f" run {action['run_number']}" if action["run_number"] else ""
             summary += f"* ✅ [{action['name']}]({action['url']}): `{action['file']}`{run_info}\n"
 
-    new_body = (comment_body[:index] + summary + comment_body[index + len(command) :]).strip()
+    new_body = comment_body.replace(command, summary).strip()
     comment_id = event.event_data["comment"]["id"]
     event.patch(f"{GITHUB_API_URL}/repos/{event.repository}/issues/comments/{comment_id}", json={"body": new_body})
 
@@ -142,15 +140,13 @@ def main(*args, **kwargs):
 
     comment_body = event.event_data["comment"].get("body") or ""
     username = (event.event_data["comment"].get("user") or {}).get("login") or ""
-    code = [m.span() for m in CODE_PATTERN.finditer(comment_body)]
-    command, idx = next(
+    command = next(
         (
-            (kw, m.start())
-            for kw in WORKFLOW_FILES
-            for m in re.finditer(re.escape(kw), comment_body)
-            if not any(start <= m.start() < end for start, end in code)
+            keyword
+            for keyword in WORKFLOW_FILES
+            if keyword in comment_body and comment_body.count(keyword) > comment_body.count(f"`{keyword}`")
         ),
-        (None, -1),
+        None,
     )
     if not command or not event.is_org_member(username, live=True):
         return
@@ -161,7 +157,7 @@ def main(*args, **kwargs):
         branch, temp_branch = get_pr_branch(event)
         print(f"Triggering workflows on branch: {branch}" + (" (temp)" if temp_branch else ""))
         triggered_actions = trigger_and_get_workflow_info(event, branch, WORKFLOW_FILES[command], temp_branch)
-        update_comment(event, comment_body, command, triggered_actions, idx)
+        update_comment(event, comment_body, command, triggered_actions)
     finally:
         event.toggle_eyes_reaction(False)
 

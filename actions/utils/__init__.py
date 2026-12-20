@@ -31,6 +31,7 @@ from .openai_utils import (
     get_review_model,
     json_schema_format,
     sanitize_ai_text,
+    strict_object_schema,
 )
 from .version_utils import check_pubdev_version, check_pypi_version
 
@@ -67,5 +68,6 @@ __all__ = (
     "sanitize_ai_text",
     "should_skip_file",
     "split_pr_summary",
+    "strict_object_schema",
     "ultralytics_actions_info",
 )

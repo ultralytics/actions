@@ -384,21 +384,19 @@ def _post_response(
             raise
 
 
+def strict_object_schema(properties: dict) -> dict:
+    """Build a strict JSON object schema with every supplied property required and no additional properties."""
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
 def json_schema_format(name: str, properties: dict) -> dict:
     """Build a strict Responses API json_schema text_format for an object with all properties required."""
-    return {
-        "format": {
-            "type": "json_schema",
-            "name": name,
-            "strict": True,
-            "schema": {
-                "type": "object",
-                "properties": properties,
-                "required": list(properties),
-                "additionalProperties": False,
-            },
-        }
-    }
+    return {"format": {"type": "json_schema", "name": name, "strict": True, "schema": strict_object_schema(properties)}}
 
 
 def _check_structured_stop(response_json: dict, model: str, text_format: dict | None, allow_max_tokens: bool = False):

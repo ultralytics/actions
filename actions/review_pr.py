@@ -28,6 +28,7 @@ from .utils import (
     remove_html_comments,
     sanitize_ai_text,
     should_skip_file,
+    strict_object_schema,
 )
 
 REVIEW_MARKER = "## 🔍 PR Review"
@@ -443,12 +444,7 @@ def build_review_agent_tools(
             "type": "function",
             "name": name,
             "description": description,
-            "parameters": {
-                "type": "object",
-                "properties": props,
-                "required": list(props),
-                "additionalProperties": False,
-            },
+            "parameters": strict_object_schema(props),
             "strict": True,
         }
 
@@ -757,15 +753,7 @@ def generate_pr_review(
         text_format = json_schema_format(
             "pr_review",
             {
-                "comments": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": comment_props,
-                        "required": list(comment_props),
-                        "additionalProperties": False,
-                    },
-                },
+                "comments": {"type": "array", "items": strict_object_schema(comment_props)},
                 "summary": {"type": "string"},
             },
         )
