@@ -478,7 +478,7 @@ def iter_py_files(paths: list[Path]) -> list[Path]:
     for p in paths:
         if p.is_dir() and not p.is_symlink():
             for root, dirs, files in os.walk(
-                p, followlinks=False, onerror=lambda e: print(f"Failed to inspect {e.filename or p}: {e}")
+                p, followlinks=False, onerror=lambda e, p=p: print(f"Failed to inspect {e.filename or p}: {e}")
             ):
                 dirs[:] = [d for d in dirs if d not in COMMON_EXCLUDED_DIRS and not d.endswith(".egg-info")]
                 out.extend(Path(root) / f for f in files if f.endswith(".py"))
