@@ -203,7 +203,9 @@ HTML_BLOCK_OPEN = re.compile(
 )
 HTML_TAG_NAME = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?=[ \t\r\n/>])")
 AUTOLINK = re.compile(r"<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>")
-INLINE_LINK_DEST = re.compile(r"\]\((?:<[^<>\r\n]*>|[^\s()<>]+)(?:[ \t]+(?:\"[^\"\r\n]*\"|'[^'\r\n]*'))?\)")
+INLINE_LINK_DEST = re.compile(
+    r"\]\((?:<[^<>\r\n]*>|(?:[^\s()<>]|\([^\s()<>]*\))+)(?:[ \t]+(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|\([^()\r\n]*\)))?\)"
+)
 ATX_HEADING = re.compile(r"^(?: {0,3}|[ ]*(?:[-*+]|\d{1,9}[.)]) {1,4})#{1,6}(?:[ \t]|$)")
 BLOCK_START = re.compile(
     r"^(?:[ \t]*$| {0,3}(?:>|#{1,6}(?:[ \t]|$)|(?:(?:=+|-{1,2})[ \t]*|(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$)|[ ]*(?:[-*+]|\d{1,9}[.)])[ ]+)"
@@ -559,6 +561,12 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
             line_starts.append(pos)
             pos += len(line) + 1
     chars, i, n, block_limit = list(joined), 0, len(joined), -1
+
+    def _blank(start: int, stop: int) -> None:
+        for p in range(start, stop):
+            if chars[p] != "\n":
+                chars[p] = " "
+
     while i < n:
         if chars[i] == "\\" and i + 1 < n and chars[i + 1] in ASCII_PUNCT:
             i += 2  # CommonMark backslash escape never starts a code span or HTML comment
@@ -568,18 +576,14 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
                 block_limit = _inline_block_end(joined, i, line_starts, table_lines)
             nxt, matched_end = _close_code_span(joined, i, block_limit)
             if inline_code and matched_end:
-                for p in range(i, matched_end):
-                    if chars[p] != "\n":
-                        chars[p] = " "
+                _blank(i, matched_end)
             i = nxt
             continue
         if joined.startswith("<!--", i):
             if i >= block_limit:
                 block_limit = _inline_block_end(joined, i, line_starts, table_lines)
             if (end := joined.find("-->", i + 4, block_limit)) != -1:
-                for p in range(i, end + 3):
-                    if chars[p] != "\n":
-                        chars[p] = " "
+                _blank(i, end + 3)
                 i = end + 3
             else:
                 i += 4
@@ -588,12 +592,14 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
             if i >= block_limit:
                 block_limit = _inline_block_end(joined, i, line_starts, table_lines)
             if tag_end := _html_tag_end(joined, i, block_limit):
+                _blank(i, tag_end)
                 i = tag_end
                 continue
         if chars[i] == "]":
             if i >= block_limit:
                 block_limit = _inline_block_end(joined, i, line_starts, table_lines)
             if m := INLINE_LINK_DEST.match(joined, i, block_limit):
+                _blank(i + 1, m.end())
                 i = m.end()
                 continue
         i += 1

@@ -175,19 +175,17 @@ def ci_passed(org, repo, head, require_ci=True):
         or not all(r["status"] == "completed" for r in workflow_runs)
     ):
         return False
-    newest_by_trigger, newest_by_workflow = {}, {}
+    newest_by_trigger = {}
     for run in workflow_runs:  # GitHub returns newest first
         wf = run.get("workflow_id") or run["name"]
         newest_by_trigger.setdefault((wf, run.get("event")), run)
-        newest_by_workflow.setdefault(wf, run)
     if any(
         r.get("conclusion") in {"failure", "startup_failure", "timed_out", "action_required"}
         for r in newest_by_trigger.values()
     ):
         return False
-    return not require_ci or any(
-        r["name"] == "CI" and r["conclusion"] == "success" for r in newest_by_workflow.values()
-    )
+    ci_run = next((r for r in workflow_runs if r["name"] == "CI"), None)
+    return not require_ci or (ci_run is not None and ci_run.get("conclusion") == "success")
 
 
 def auto_merge_actions_prs(org, repos):

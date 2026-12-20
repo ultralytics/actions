@@ -30,17 +30,19 @@ PRETTIER = (
 [ "$(shfmt --version 2>/dev/null)" = "v3.13.1" ] || {
   curl -fsSL "https://github.com/mvdan/sh/releases/download/v3.13.1/shfmt_v3.13.1_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')" -o "$(npm prefix -g)/bin/shfmt" && chmod +x "$(npm prefix -g)/bin/shfmt"
 }
-ultralytics-actions-update-markdown-code-blocks || true
+status=0
+ultralytics-actions-update-markdown-code-blocks || status=1
 extensions="css,less,scss,yml,yaml,html,vue,svelte"
 [ "${INPUTS_BIOME:-false}" = "true" ] && { [ -f "biome.json" ] || [ -f "biome.jsonc" ]; } || extensions="js,jsx,ts,tsx,json,$extensions"
-prettier --no-error-on-unmatched-pattern --write --list-different --print-width 120 "**/*.{$extensions}" '!**/*lock.{json,yaml,yml}' '!**/*.lock' '!**/model.json' '!**/*.min.js' '!**/*.min.css' || true
+prettier --no-error-on-unmatched-pattern --write --list-different --print-width 120 "**/*.{$extensions}" '!**/*lock.{json,yaml,yml}' '!**/*.lock' '!**/model.json' '!**/*.min.js' '!**/*.min.css' || status=1
 # Handle Markdown separately (only top-level ./docs uses 4-space MkDocs tabs; keep nested docs formatted too)
-find . -name "*.md" -type f ! -path "./docs/*" ! -path "*/.git/*" ! -path "*/node_modules/*" ! -path "*/.venv/*" ! -path "*/venv/*" ! -path "*/build/*" ! -path "*/dist/*" -exec prettier --no-error-on-unmatched-pattern --write --list-different --print-width 120 {} + || true
+find . -name "*.md" -type f ! -path "./docs/*" ! -path "*/.git/*" ! -path "*/node_modules/*" ! -path "*/.venv/*" ! -path "*/venv/*" ! -path "*/build/*" ! -path "*/dist/*" -exec prettier --no-error-on-unmatched-pattern --write --list-different --print-width 120 {} + || status=1
 if [ -d "./docs" ]; then
-    find ./docs -name "*.md" -type f ! -path "*/reference/*" -exec prettier --no-error-on-unmatched-pattern --tab-width 4 --print-width 120 --write --list-different {} + || true
+    find ./docs -name "*.md" -type f ! -path "*/reference/*" -exec prettier --no-error-on-unmatched-pattern --tab-width 4 --print-width 120 --write --list-different {} + || status=1
 fi
 # Bash last: a script that fails to parse would otherwise skip the formatting above
-find . -name "*.sh" -type f -not -path "*/node_modules/*" -not -path "*/.git/*" -not -path "*/.venv/*" -exec shfmt -i 2 -sr -bn -ci -l -w {} + || true
+find . -name "*.sh" -type f -not -path "*/node_modules/*" -not -path "*/.git/*" -not -path "*/.venv/*" -exec shfmt -i 2 -sr -bn -ci -l -w {} + || status=1
+exit "$status"
 """
 )
 CODESPELL = [
