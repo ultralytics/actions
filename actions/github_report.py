@@ -59,18 +59,15 @@ def gh_json(args, check=True):
     return json.loads(result.stdout or "[]") if result.returncode == 0 else None
 
 
-def collect_repos(org, visibility="public", repo_visibility="public"):
+def collect_repos(org, visibility="public", repo_visibility="public", repo_filter=None):
     """Collect non-archived repositories matching the requested visibility."""
-    allowed, label = failed_scheduled_actions.get_repo_filter(visibility, repo_visibility)
-    return _collect_repos(org, allowed), label
-
-
-def _collect_repos(org, allowed):
-    """List active repositories in the authorized visibility set."""
+    allowed, label = (
+        failed_scheduled_actions.get_repo_filter(visibility, repo_visibility) if repo_filter is None else repo_filter
+    )
     repos = gh_json(["repo", "list", org, "--limit", "1000", "--json", "name,url,isArchived,visibility"])
     return {
         repo["name"]: repo["url"] for repo in repos if not repo["isArchived"] and repo["visibility"].lower() in allowed
-    }
+    }, label
 
 
 def collect_open_prs(org, repos):
@@ -337,15 +334,12 @@ def auto_merge_actions_prs(org, repos):
     return "\n".join(lines) + "\n"
 
 
-def run_pr_report():
-    """Run the standalone PR report."""
-    _write_pr_report(*failed_scheduled_actions.get_repo_filter())
-
-
-def _write_pr_report(allowed, visibility):
+def run_pr_report(repo_filter=None):
     """Write open PR and optional auto-merge reports to stdout and the GitHub step summary."""
     org = os.getenv("ORG", "ultralytics")
-    repos = _collect_repos(org, allowed)
+    repos, visibility = collect_repos(
+        org, os.getenv("VISIBILITY", "public"), os.getenv("REPO_VISIBILITY"), repo_filter=repo_filter
+    )
     print(f"🔍 Scanning {visibility} repositories in {org} organization...")
     report = format_pr_report(collect_open_prs(org, repos) if repos else [], repos, visibility, org)
 
@@ -366,11 +360,11 @@ def run():
     report_failed = enabled_any(os.getenv("REPORT_FAILED_ACTIONS"), os.getenv("REPORT_FAILED_SCHEDULED_ACTIONS"))
     if not (report_prs or report_failed):
         return
-    allowed, visibility = failed_scheduled_actions.get_repo_filter()
+    repo_filter = failed_scheduled_actions.get_repo_filter()
     if report_prs:
-        _write_pr_report(allowed, visibility)
+        run_pr_report(repo_filter=repo_filter)
     if report_failed:
-        failed_scheduled_actions._write_report(allowed)
+        failed_scheduled_actions.run(repo_filter=repo_filter)
 
 
 if __name__ == "__main__":

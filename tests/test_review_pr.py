@@ -10,6 +10,15 @@ import requests
 
 from actions import review_pr
 
+
+@pytest.fixture(autouse=True)
+def _isolate_review_env(monkeypatch):
+    """Isolate reviewer identity env vars and provide an API key so review gates run deterministically."""
+    monkeypatch.delenv("GITHUB_USERNAME", raising=False)
+    monkeypatch.delenv("INPUTS_GITHUB_USERNAME", raising=False)
+    monkeypatch.setattr("actions.utils.openai_utils.OPENAI_API_KEY", "test-key")
+
+
 HEAD = "f" * 40  # absent from this checkout, so the review reads files through the GitHub API
 DIFF = (
     "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"

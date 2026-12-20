@@ -111,17 +111,18 @@ def paginate(path, params=None, key=None, max_pages=100, token=None, allow_skip=
 
 
 def collect_failed_actions(
-    org="ultralytics", visibility="public", repo_visibility="public", max_run_pages=3, days=1, token=None
+    org="ultralytics",
+    visibility="public",
+    repo_visibility="public",
+    max_run_pages=3,
+    days=1,
+    token=None,
+    repo_filter=None,
 ):
     """Collect each workflow's newest failed run, per trigger, on a non-archived repo's default branch unless a later
     run of the same workflow and trigger passed.
     """
-    allowed, _ = get_repo_filter(visibility, repo_visibility, token)
-    return _collect_failed_actions(org, allowed, max_run_pages, days, token)
-
-
-def _collect_failed_actions(org, allowed, max_run_pages, days, token=None):
-    """Scan default branches in the authorized repositories."""
+    allowed, _ = get_repo_filter(visibility, repo_visibility, token) if repo_filter is None else repo_filter
     window = {"created": f">={datetime.now(timezone.utc) - timedelta(days=days):%Y-%m-%dT%H:%M:%SZ}"} if days else {}
     repos = [
         r
@@ -216,18 +217,22 @@ def format_report(failures, org="ultralytics"):
     return "\n".join(lines) + "\n"
 
 
-def run():
-    """Run the standalone failed Actions report."""
-    allowed, _ = get_repo_filter()
-    _write_report(allowed)
-
-
-def _write_report(allowed):
+def run(repo_filter=None):
     """Write failed Actions report to stdout and the GitHub step summary."""
     org = os.getenv("ORG", "ultralytics")
     max_run_pages = int(os.getenv("MAX_RUN_PAGES", "3"))
     days = int(os.getenv("REPORT_DAYS", "1"))
-    report = format_report(_collect_failed_actions(org, allowed, max_run_pages, days), org)
+    report = format_report(
+        collect_failed_actions(
+            org,
+            visibility=os.getenv("VISIBILITY", "public"),
+            repo_visibility=os.getenv("REPO_VISIBILITY"),
+            max_run_pages=max_run_pages,
+            days=days,
+            repo_filter=repo_filter,
+        ),
+        org,
+    )
     print(report)
     if summary_file := os.getenv("GITHUB_STEP_SUMMARY"):
         with open(summary_file, "a", encoding="utf-8") as f:

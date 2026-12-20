@@ -201,11 +201,14 @@ def get_actual_previous_tag(current_tag: str) -> str:
         return _git("describe", "--tags", "--abbrev=0", "--exclude", current_tag).strip()
     except subprocess.CalledProcessError:
         try:
-            if _git("rev-parse", "--is-shallow-repository").strip() == "true":
-                fallback = f"{current_tag}~1" if current_tag else "HEAD~1"
-                print(f"Shallow clone has no previous tag, using {fallback}")
-                return fallback
             first = _git("rev-list", "--max-parents=0", "HEAD").split()[0]
+            if (
+                first == _git("rev-parse", "HEAD").strip()
+                and _git("rev-parse", "--is-shallow-repository").strip() == "true"
+            ):
+                fallback = f"{current_tag}~1" if current_tag else "HEAD~1"
+                print(f"Shallow depth-1 clone has no previous tag, using {fallback}")
+                return fallback
             print(f"No previous tag found. Using first commit: {first[:7]}")
             return first
         except (subprocess.CalledProcessError, IndexError):
