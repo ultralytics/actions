@@ -24,7 +24,6 @@ GENERIC_ERRORS = (  # annotations that name no cause: GitHub's for every failed 
 MAX_LOG_JOBS = 10  # jobs whose logs are read; every failed job is still listed with its URL
 LOG_CHARS = 60000  # log tail budget shared by the jobs read, so a single failure gets a deeper tail
 MAX_JOB_LOG_CHARS = 20000
-MAX_RAW_LOG_BYTES = 4_000_000  # rolling download cap so 100 MB+ training/Playwright logs cannot OOM
 LOG_NOISE = re.compile(
     r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)[\d.]*Z |\x1b\[[0-9;]*[A-Za-z]", re.MULTILINE
 )  # timestamps, colors
@@ -58,6 +57,10 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
         messages = [note["message"] for note in notes.json()] if notes.status_code == 200 else []
         return "\n".join([f"(log unavailable: HTTP {r.status_code})", *messages])
     prev = None
+    max_errors = max(1, chars // 4000)
+    tail_cap = max(chars * 2, 65536)
+    tail, tail_len, pos = deque(), 0, 0
+    substantive, generic, saved = [], [], None  # each error entry is (end_pos, excerpt)
 
     def _strip(m: re.Match) -> str:
         nonlocal prev
@@ -75,34 +78,57 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
             return marker
         return ""
 
-    # Stream with a rolling cap so 100 MB+ logs cannot OOM; served as text/plain without charset (Latin-1 default)
-    buf, total = deque(), 0
+    def _consume(raw_line: str) -> None:
+        nonlocal tail_len, pos, saved
+        if POST_CLEANUP.match(raw_line) and saved is None:
+            saved = ("".join(tail), list(substantive), list(generic), pos)
+        cleaned = LOG_NOISE.sub(_strip, raw_line)
+        if not cleaned:
+            return
+        tail.append(cleaned)
+        tail_len += len(cleaned)
+        pos += len(cleaned)
+        while len(tail) > 1 and tail_len - len(tail[0]) >= tail_cap:
+            tail_len -= len(tail.popleft())
+        if err_match := re.search(r"##\[error\][^\n]*", cleaned):
+            saved = None  # a post step itself emitted an error, so retain up through it
+            target = generic if any(g in err_match.group(0) for g in GENERIC_ERRORS) else substantive
+            if len(target) < max_errors:
+                snap = "".join(tail)
+                err_end = pos - (len(cleaned) - err_match.end())
+                excerpt = snap[: len(snap) - (pos - err_end)][-max(1, chars // 2) :]
+                target.append((err_end, excerpt))
+
+    # Stream line-by-line with bounded tail & error snapshots so multi-MB logs or verbose cleanup cannot OOM or hide errors
+    carry = b""
     try:
         for chunk in r.iter_content(chunk_size=65536):
-            if chunk:
-                buf.append(chunk)
-                total += len(chunk)
-                while len(buf) > 1 and total - len(buf[0]) >= MAX_RAW_LOG_BYTES:
-                    total -= len(buf.popleft())
+            if not chunk:
+                continue
+            parts = (carry + chunk).split(b"\n")
+            carry = parts.pop()
+            for part in parts:
+                _consume(part.decode(errors="replace") + "\n")
+            if len(carry) >= tail_cap:  # guard against a multi-MB single line without newlines
+                _consume(carry.decode(errors="replace"))
+                carry = b""
+        if carry:
+            _consume(carry.decode(errors="replace"))
     finally:
         r.close()
-    raw = b"".join(buf)[-MAX_RAW_LOG_BYTES:].decode(errors="replace")
-    # Cut before the first anchored Post job cleanup block with no subsequent error (retains failed post steps)
-    if (
-        cutoff := next((m.start() for m in POST_CLEANUP.finditer(raw) if "##[error]" not in raw[m.start() :]), None)
-    ) is not None:
-        raw = raw[:cutoff]
-    log = LOG_NOISE.sub(_strip, raw)
-    all_errors = list(re.finditer(r"##\[error\].*", log[: -chars // 2]))
-    substantive = [m for m in all_errors if not any(g in m.group(0) for g in GENERIC_ERRORS)]
-    errors = [m.end() for m in (substantive or all_errors)[: max(1, chars // 4000)]]
-    if len(log) > chars and errors:  # a long log's tail misses failures annotated earlier, such as pytest's
-        room, start, parts = chars // 2 // len(errors), 0, []
-        for end in errors:
-            parts.append(log[max(start, end - room) : end])
-            start = end
-        return "\n[...]\n".join([*parts, log[-chars // 2 :]])
-    return log[-chars:]
+
+    tail_text, substantive, generic, end_pos = (
+        saved if saved is not None else ("".join(tail), substantive, generic, pos)
+    )
+    chosen = [(ep, ex) for ep, ex in (substantive or generic) if ep <= end_pos - chars // 2][:max_errors]
+    if end_pos > chars and chosen:  # a long log's tail misses failures annotated earlier, such as pytest's
+        room, prev_end, parts = chars // 2 // len(chosen), 0, []
+        for ep, ex in chosen:
+            if ep > prev_end:
+                parts.append(ex[-min(room, ep - prev_end) :])
+            prev_end = ep
+        return "\n[...]\n".join([*parts, tail_text[-chars // 2 :]])
+    return tail_text[-chars:]
 
 
 def get_failed_jobs(event: Action, run: dict) -> list[dict]:

@@ -281,11 +281,12 @@ def build_review_agent_tools(
     review_history: dict | None = None,
     skipped_files: list[str] | None = None,
     blob_cache: list | None = None,
+    diff_chunks: dict[str, list[str]] | None = None,
 ) -> tuple[list[dict], dict]:
     """Build read-only tools for the review commit, using local Git objects when available."""
     diff_files = diff_files or {}
     review_history = review_history or {}
-    diff_chunks = _split_augmented_diff_by_file(augmented_diff)
+    diff_chunks = _split_augmented_diff_by_file(augmented_diff) if diff_chunks is None else diff_chunks
     lock = threading.Lock()
     blobs_cache = list(blob_cache or [])  # cached [(blobs_dict, truncated)] for head_sha
     discussion = []  # cached PR discussion comments
@@ -511,7 +512,7 @@ def get_repo_guidelines(
     for filename in ("CONTRIBUTING.md", *agent_prefs):
         try:
             content = (_read_head_file(event, head_sha, local_checkout, filename) or "")[:MAX_CONTEXT_FILE_CHARS]
-        except (ValueError, OverflowError, RuntimeError, subprocess.SubprocessError) as e:
+        except (ValueError, OverflowError) as e:  # non-file or >1 MB; let API/git retrieval errors propagate
             print(f"Skipping unreadable guideline {filename}: {e}")
             continue
         if content:
@@ -606,9 +607,10 @@ def generate_pr_review(
     if head_sha:
         print(f"Reviewing PR head {head_sha[:7]} ({'local checkout' if local_checkout else 'via GitHub API'})")
     guidelines_section = get_repo_guidelines(review_model, event, head_sha, local_checkout)
+    diff_chunks = _split_augmented_diff_by_file(augmented_diff)
     blob_cache = []
     oversized_added_files = _find_oversized_added_files(
-        _split_augmented_diff_by_file(augmented_diff), skipped_files, event, head_sha, local_checkout, blob_cache
+        diff_chunks, skipped_files, event, head_sha, local_checkout, blob_cache
     )
 
     # Carry prior reviews and human comments forward so findings are not repeated, contradicted, or silently reversed
@@ -769,7 +771,15 @@ def generate_pr_review(
             },
         )
         tools, tool_handlers = build_review_agent_tools(
-            diff_files, augmented_diff, event, head_sha, local_checkout, review_history, skipped_files, blob_cache
+            diff_files,
+            augmented_diff,
+            event,
+            head_sha,
+            local_checkout,
+            review_history,
+            skipped_files,
+            blob_cache,
+            diff_chunks,
         )
         response = get_agent_response(
             messages,

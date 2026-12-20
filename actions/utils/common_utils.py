@@ -263,7 +263,7 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
         else:
             container_col = base
         close_max = container_col + 3
-        list_min = container_col if (not quotes and (prefix or base)) else 0
+        container_min = container_col if (not quotes and container_col > 0) else 0
         end, close = i + 1, None
         while end < n:
             candidate = lines[end].rstrip("\r")
@@ -272,15 +272,15 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
                 if stripped == candidate:  # exited blockquote container before any closing fence
                     break
                 candidate = stripped
-            if list_min and candidate.strip() and len(candidate) - len(candidate.lstrip(" \t")) < list_min:
-                break  # exited list container before any closing fence
+            if container_min and candidate.strip() and len(candidate) - len(candidate.lstrip(" \t")) < container_min:
+                break  # exited list/indented container before any closing fence
             if close := is_fence_close(candidate, marker[0], len(marker), close_max):
                 break
             end += 1
         if close:
             yield i, end, prefix, indent, marker, tag, close
             i = end + 1
-        elif (quotes or list_min) and end < n:
+        elif (quotes or container_min) and end < n:
             yield i, end - 1, prefix, indent, marker, tag, None
             i = end
         else:

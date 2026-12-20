@@ -183,7 +183,7 @@ def main(*args, **kwargs):
     masked = mask_markdown(comment_body)
 
     command = next((keyword for keyword in WORKFLOW_FILES if keyword in masked), None)
-    if not command or not event.is_org_member(username):
+    if not command or not event.is_org_member(username, live=True):
         return
 
     # Get branch, trigger workflows, and update comment

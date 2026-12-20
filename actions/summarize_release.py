@@ -108,7 +108,8 @@ def get_new_contributors(event, prs: list) -> set:
         url = f"{GITHUB_API_URL}/search/issues?q={query}&per_page=1"
         r = event.get(url)
         if r.status_code == 200:
-            if r.json().get("total_count", 0) == 0:
+            data = r.json()
+            if not data.get("incomplete_results") and data.get("total_count") == 0:
                 new_contributors.add(author)
         elif r.status_code in {403, 429}:
             print(f"⚠️ Rate limit hit checking {author}, stopping contributor check")

@@ -171,9 +171,9 @@ class Action:
         self._username_cache = ((result.get("data") or {}).get("viewer") or {}).get("login")
         return self._username_cache
 
-    def is_org_member(self, username: str) -> bool:
+    def is_org_member(self, username: str, live: bool = False) -> bool:
         """Checks if a user is a member of the organization."""
-        if any(
+        if not live and any(
             ((item := self.event_data.get(k) or {}).get("user") or {}).get("login") == username
             and item.get("author_association") in {"OWNER", "MEMBER"}
             for k in ("comment", "issue", "pull_request", "discussion")
