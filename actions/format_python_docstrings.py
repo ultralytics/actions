@@ -11,7 +11,13 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 from actions.utils import COMMON_EXCLUDED_DIRS
-from actions.utils.common_utils import ATX_HEADING, SETEXT_UNDERLINE, THEMATIC_BREAK, markdown_block_lines
+from actions.utils.common_utils import (
+    ATX_HEADING,
+    LINK_REF_DEF,
+    SETEXT_UNDERLINE,
+    THEMATIC_BREAK,
+    markdown_block_lines,
+)
 
 URLS = {"https", "http", "ftp"}
 SECTIONS = (
@@ -137,13 +143,14 @@ def _markdown_blocks(lines: list[str], indent: int = 0) -> tuple[set[int], set[i
 
 
 def _is_markdown_block(s: str) -> bool:
-    """Return True if `s` starts a Markdown heading, blockquote, rule, or admonition line."""
+    """Return True if `s` starts a Markdown heading, blockquote, rule, link ref definition, or admonition line."""
     st = s.strip()
     return bool(
         st.startswith((">", "!!! ", "??? ", "???+ ", '=== "'))
         or ATX_HEADING.match(st)
         or THEMATIC_BREAK.match(st)
         or SETEXT_UNDERLINE.match(st)
+        or LINK_REF_DEF.match(st)
     )
 
 

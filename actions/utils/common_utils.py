@@ -412,32 +412,6 @@ def _html_tag_end(text: str, i: int, limit: int) -> tuple[int, str]:
     return 0, ""
 
 
-def _html_container_map(text: str, tag: str) -> dict[int, int]:
-    """Map each matched `<tag ...>` start offset in `text` to its matching `</tag>` exclusive end offset in O(N)."""
-    close_rx = HTML_MASKED_CLOSE[tag]
-    pairs: dict[int, int] = {}
-    stack: list[int] = []
-    pos, n = 0, len(text)
-    while pos < n and (lt := text.find("<", pos, n)) != -1:
-        if text.startswith("<!--", lt):
-            end = text.find("-->", lt + 4, n)
-            pos = end + 3 if end != -1 else n
-            continue
-        if cm := close_rx.match(text, lt, n):
-            if stack:
-                pairs[stack.pop()] = cm.end()
-            pos = cm.end()
-            continue
-        tag_end, open_name = _html_tag_end(text, lt, n)
-        if tag_end:
-            if open_name == tag:
-                stack.append(lt)
-            pos = tag_end
-        else:
-            pos = lt + 1
-    return pairs
-
-
 def _inline_block_end(
     text: str,
     pos: int,
@@ -810,7 +784,10 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
         line_starts.append(pos)
         pos += len(line) + 1
     chars, i, n, block_limit = list(joined), 0, len(joined), -1
-    container_maps: dict[str, dict[int, int]] = {}
+    open_containers: list[tuple[str, int, int]] = []  # (tag, start_pos, unclosed_fallback_end)
+    open_counts: dict[str, int] = {}
+    container_spans: list[tuple[int, int]] = []
+    code_suppress_until = 0
 
     def _blank(start: int, stop: int) -> None:
         for p in range(start, stop):
@@ -825,6 +802,9 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
             i += 2  # CommonMark backslash escape never starts a code span or HTML comment
             continue
         if chars[i] == "`":
+            if open_counts.get("pre", 0) > 0 or (open_counts.get("code", 0) > 0 and i < code_suppress_until):
+                i += 1
+                continue
             if _in_raw_html(i):
                 nl = joined.find("\n", i)
                 span_limit = nl if nl != -1 else n
@@ -853,20 +833,36 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                 i += 4
             continue
         if chars[i] == "<":
+            if open_containers and joined.startswith("</", i) and (m := HTML_TAG_NAME.match(joined, i, n)):
+                close_tag = m.group(2).lower()
+                if open_counts.get(close_tag, 0) > 0 and (cm := HTML_MASKED_CLOSE[close_tag].match(joined, i, n)):
+                    while open_containers:
+                        top_tag, start_pos, _ = open_containers.pop()
+                        open_counts[top_tag] -= 1
+                        if top_tag == close_tag:
+                            container_spans.append((start_pos, cm.end()))
+                            break
+                    if open_counts.get("code", 0) == 0:
+                        code_suppress_until = 0
+                    i = cm.end()
+                    continue
             if i >= block_limit:
                 block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines, para_cont_lines)
             tag_end, open_tag = _html_tag_end(joined, i, block_limit)
             if tag_end:
-                if open_tag in HTML_MASKED_CLOSE:
-                    if open_tag in HTML_RAW_TAGS:
-                        m = HTML_MASKED_CLOSE[open_tag].search(joined, tag_end, n)
-                        end = m.end() if m else n
-                    else:
-                        if open_tag not in container_maps:
-                            container_maps[open_tag] = _html_container_map(joined, open_tag)
-                        end = container_maps[open_tag].get(i, n if open_tag in HTML_BLOCK_MASK_TAGS else block_limit)
+                if open_tag in HTML_RAW_TAGS:
+                    m = HTML_MASKED_CLOSE[open_tag].search(joined, tag_end, n)
+                    end = m.end() if m else n
                     _blank(i, end)
                     i = end
+                    continue
+                if open_tag in HTML_MASKED_CLOSE:
+                    fallback = n if open_tag in HTML_BLOCK_MASK_TAGS else block_limit
+                    open_containers.append((open_tag, i, fallback))
+                    open_counts[open_tag] = open_counts.get(open_tag, 0) + 1
+                    if open_tag == "code":
+                        code_suppress_until = max(code_suppress_until, fallback)
+                    i = tag_end
                     continue
                 if inline_code:  # preserve HTML tags when inline_code=False so markup like <del> never creates a match
                     _blank(i, tag_end)
@@ -884,6 +880,13 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                 i = m.end()
                 continue
         i += 1
+    container_spans.extend((start_pos, fallback) for _, start_pos, fallback in open_containers)
+    if container_spans:
+        merged_end = 0
+        for start_pos, stop_pos in sorted(container_spans):
+            if stop_pos > merged_end:
+                _blank(max(start_pos, merged_end), stop_pos)
+                merged_end = stop_pos
     return "".join(chars)
 
 
