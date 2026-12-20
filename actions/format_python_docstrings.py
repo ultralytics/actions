@@ -407,10 +407,7 @@ def format_docstring(
     if not content or not content.strip():
         return f"{prefix}{quotes}{quotes}"
     text = content.strip()
-    has_section = any(header_name(line) for line in text.splitlines())
-    has_list = any(is_list_item(line) for line in text.splitlines())
-    single_ok = ("\n" not in text) and not has_section and not has_list
-    if single_ok:
+    if "\n" not in text and not is_list_item(text):
         words = text.split()
         core = words[0].rstrip(".") if words else ""  # ignore terminal dots so only interior ones mark identifiers
         if core.islower() and not any(c in core for c in "_./`("):

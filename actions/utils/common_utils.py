@@ -204,7 +204,7 @@ HTML_RAW_OPEN = re.compile(r"^ {0,3}<(pre|script|style|textarea)(?:[ \t/>]|$)", 
 HTML_RAW_TAGS = frozenset({"script", "style", "textarea"})
 HTML_BLOCK_MASK_TAGS = frozenset({"blockquote", "pre"})
 HTML_BLOCK_OPEN = re.compile(
-    r"^ {0,3}(?:<\?|<![A-Z]|<!\[CDATA\[|</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(?:[ \t/>]|$))",
+    r"^ {0,3}</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t/>]|$)",
     re.IGNORECASE,
 )
 HTML_TAG_NAME = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)(?=[ \t\r\n/>])")
@@ -277,18 +277,33 @@ def _consume_list_markers(raw: str, list_cols: list[int], *, allow_empty: bool =
     return off
 
 
-def _html_block_closer(s: str) -> re.Pattern | str | None:
-    """Return closing pattern/token for a CommonMark HTML block (types 1, 3-6), `""` for blank-ended, or None."""
+def _is_standalone_html_tag(s: str) -> bool:
+    """Return True if `s` is a CommonMark Type 7 HTML block opener (single complete HTML tag, trailing spaces only)."""
+    stripped = s.lstrip(" ")
+    if len(s) - len(stripped) > 3 or not stripped.startswith("<") or AUTOLINK.match(stripped):
+        return False
+    end, _ = _html_tag_end(stripped, 0, len(stripped))
+    return bool(end) and not stripped[end:].strip(" \t\r")
+
+
+def _html_block_closer(s: str, *, allow_type7: bool = False) -> re.Pattern | str | None:
+    """Return closing pattern/token for a CommonMark HTML block (types 1-7), `""` for blank-ended, or None."""
+    stripped = s.lstrip(" ")
+    if len(s) - len(stripped) > 3:
+        return None
     if m := HTML_RAW_OPEN.match(s):
         return HTML_MASKED_CLOSE[m.group(1).lower()]
-    stripped = s.lstrip(" ")
+    if stripped.startswith("<!--"):
+        return "<!--"
     if stripped.startswith("<?"):
         return "?>"
     if stripped.startswith("<![CDATA["):
         return "]]>"
     if len(stripped) >= 3 and stripped.startswith("<!") and "A" <= stripped[2] <= "Z":
         return ">"
-    return "" if HTML_BLOCK_OPEN.match(s) else None
+    if HTML_BLOCK_OPEN.match(s) or (allow_type7 and _is_standalone_html_tag(s)):
+        return ""
+    return None
 
 
 def _html_block_close_end(line: str, closer: re.Pattern | str) -> int:
@@ -296,6 +311,45 @@ def _html_block_close_end(line: str, closer: re.Pattern | str) -> int:
     if isinstance(closer, re.Pattern):
         return m.end() if (m := closer.search(line)) else -1
     return (idx + len(closer)) if (idx := line.find(closer)) != -1 else -1
+
+
+def _html_block_end(lines: list[str], start: int, closer: re.Pattern | str, container_col: int) -> tuple[int, int]:
+    """Return `(end_line, close_col)` for an HTML block starting at `start` within `container_col`."""
+    n = len(lines)
+    if closer == "":
+        end = start
+        while end + 1 < n:
+            nxt = lines[end + 1].rstrip("\r").expandtabs(4)
+            if not nxt.strip() or (container_col and len(nxt) - len(nxt.lstrip(" ")) < container_col):
+                break
+            end += 1
+        return end, -1
+    if closer == "<!--":
+        raw = lines[start]
+        if _unclosed_html_comment(raw[raw.find("<!--") :]) == -1:
+            return start, -2
+        end = start
+        while end + 1 < n:
+            nxt_raw = lines[end + 1]
+            nxt = nxt_raw.rstrip("\r").expandtabs(4)
+            if container_col and nxt.strip() and len(nxt) - len(nxt.lstrip(" ")) < container_col:
+                return end, -1
+            end += 1
+            if (pos := nxt_raw.find("-->")) != -1 and _unclosed_html_comment(nxt_raw[pos + 3 :]) == -1:
+                return end, pos + 3
+        return end, -1
+    if (pos := _html_block_close_end(lines[start], closer)) != -1:
+        return start, pos
+    end = start
+    while end + 1 < n:
+        nxt_raw = lines[end + 1]
+        nxt = nxt_raw.rstrip("\r").expandtabs(4)
+        if container_col and nxt.strip() and len(nxt) - len(nxt.lstrip(" ")) < container_col:
+            return end, -1
+        end += 1
+        if (pos := _html_block_close_end(nxt_raw, closer)) != -1:
+            return end, pos
+    return end, -1
 
 
 def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
@@ -329,28 +383,14 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
         content = expanded[off:]
         content_lead = len(content) - len(content.lstrip(" ")) - (0 if off else base)
         next_empty = bool(off) and not content.strip()
-        if content_lead <= 3 and content.lstrip(" ").startswith("<!--"):
-            list_cols, empty_list = probe_cols, False
-            html_start = raw.find("<!--")
-            if _unclosed_html_comment(raw[html_start:]) != -1:
-                i += 1
-                while i < n:
-                    if (end := lines[i].find("-->")) != -1 and _unclosed_html_comment(lines[i][end + 3 :]) == -1:
-                        break
-                    i += 1
-            can_indent = True
-            i += 1
-            continue
         rel_content = content[base:] if not off else content
-        if content_lead <= 3 and (closer := _html_block_closer(rel_content)) is not None:
+        if (
+            content_lead <= 3
+            and (closer := _html_block_closer(rel_content, allow_type7=prev_can_indent or bool(off))) is not None
+        ):
+            end, _ = _html_block_end(lines, i, closer, probe_cols[-1] if probe_cols else 0)
             list_cols, empty_list, can_indent = probe_cols, False, True
-            if closer == "":
-                while i < n and lines[i].strip():
-                    i += 1
-            else:
-                while i < n and _html_block_close_end(lines[i], closer) == -1:
-                    i += 1
-                i += 1
+            i = end + 1
             continue
         opened = FENCE_OPEN.match(expanded)
         if not opened or (opened.group(3)[0] == "`" and "`" in expanded[opened.end() :]):
@@ -551,40 +591,12 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
         for k in range(start, end + 1):
             lines[k] = " " * len(lines[k])
     # Resolve block HTML comments/raw blocks, blockquotes (with lazy continuations), link defs, tables, indented code
-    in_html = in_table = empty_list = False
-    html_closer: re.Pattern | str | None = None
-    quote_block, can_indent, list_cols, table_lines, raw_html_lines = "", True, [], set(), set()
-    for k, line in enumerate(lines):
-        if in_html:
-            in_table = False
-            if (end := line.find("-->")) == -1:
-                lines[k] = " " * len(line)
-                continue
-            line = lines[k] = " " * (end + 3) + line[end + 3 :]
-            in_html = False
-            if (open_idx := _unclosed_html_comment(line)) != -1:
-                lines[k] = line[:open_idx] + " " * (len(line) - open_idx)
-                in_html = True
-            can_indent = not line.strip()
-            continue
-        if html_closer is not None:
-            in_table = False
-            if html_closer == "":
-                if not line.strip():
-                    html_closer = None
-                    can_indent = True
-                    continue
-                raw_html_lines.add(k)
-                continue
-            if (end := _html_block_close_end(line, html_closer)) == -1:
-                lines[k] = " " * len(line)
-                continue
-            lines[k] = " " * end + line[end:]
-            if lines[k].strip():
-                raw_html_lines.add(k)
-            html_closer = None
-            can_indent = True
-            continue
+    in_table = empty_list = False
+    quote_block: re.Pattern | str = ""
+    can_indent, list_cols, table_lines, raw_html_lines = True, [], set(), set()
+    k, num_lines = 0, len(lines)
+    while k < num_lines:
+        line = lines[k]
         if k in fence_raws:
             fraw = fence_raws[k].expandtabs(4)
             flead = len(fraw) - len(fraw.lstrip(" "))
@@ -592,12 +604,14 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                 list_cols.pop()
             _consume_list_markers(fraw, list_cols)
             quote_block, can_indent, in_table, empty_list = "", True, False, False
+            k += 1
             continue
         raw = line.rstrip("\r")
         if not raw.strip():
             if empty_list and list_cols:
                 list_cols.pop()
             quote_block, can_indent, in_table, empty_list = "", True, False, False
+            k += 1
             continue
         expanded = raw.expandtabs(4)
         lead = len(expanded) - len(expanded.lstrip(" "))
@@ -607,14 +621,14 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                 rel = expanded[base:] if lead >= base else expanded
                 if (
                     QUOTE_BREAK.match(rel)
-                    or HTML_BLOCK_OPEN.match(rel)
-                    or (lead <= base + 3 and expanded.lstrip(" ").startswith("<!--"))
+                    or _html_block_closer(rel) is not None
                     or _list_content_col(expanded, base) is not None
                 ):
                     quote_block = ""
                 else:
                     lines[k] = " " * len(line)
                     can_indent = False
+                    k += 1
                     continue
             else:
                 quote_block = ""
@@ -625,29 +639,35 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
         if can_indent and lead >= base + 4:
             lines[k] = " " * len(line)
             in_table = empty_list = False
+            k += 1
             continue
         prev_can_indent = can_indent
         can_indent = False
         if not prev_can_indent and lead <= base + 3 and SETEXT_UNDERLINE.match(expanded[base:]):
             can_indent, in_table, empty_list = True, False, False
+            k += 1
             continue
         off = _consume_list_markers(expanded, list_cols, allow_empty=prev_can_indent)
         content = expanded[off:]
         content_lead = len(content) - len(content.lstrip(" ")) - (0 if off else base)
         if off and not content.strip():
             can_indent, in_table, empty_list = True, False, True
+            k += 1
             continue
         empty_list = False
         if off and content_lead >= 4:
             lines[k] = " " * len(line)
             can_indent, in_table = True, False
+            k += 1
             continue
         if content_lead <= 3 and content.lstrip(" ").startswith(">"):
             lines[k] = " " * len(line)
             can_indent, in_table = True, False
             inner = QUOTE_PREFIX.sub("", content)
-            if quote_block == "html":
-                if (end := inner.find("-->")) != -1 and _unclosed_html_comment(inner[end + 3 :]) == -1:
+            if isinstance(quote_block, re.Pattern) or quote_block in {"-->", "?>", "]]>", ">"}:
+                if (end := _html_block_close_end(inner, quote_block)) != -1 and (
+                    quote_block != "-->" or _unclosed_html_comment(inner[end:]) == -1
+                ):
                     quote_block = ""
             else:
                 inner_cols: list[int] = []
@@ -658,12 +678,21 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                     quote_block = ""
                 elif quote_block == "raw":
                     pass
-                elif inner_lead <= 3 and inner_body.lstrip(" ").startswith("<!--"):
-                    quote_block = "html" if _unclosed_html_comment(inner_body.lstrip(" ")) != -1 else ""
                 elif quote_block == "para" and SETEXT_UNDERLINE.match(inner_body):
                     quote_block = ""
-                elif (quote_block == "para" and _is_table_delim(inner_body)) or HTML_BLOCK_OPEN.match(inner_body):
+                elif quote_block == "para" and _is_table_delim(inner_body):
                     quote_block = "raw"
+                elif (
+                    inner_lead <= 3
+                    and (qcloser := _html_block_closer(inner_body, allow_type7=quote_block != "para" or bool(ioff)))
+                    is not None
+                ):
+                    if qcloser == "":
+                        quote_block = "raw"
+                    elif qcloser == "<!--":
+                        quote_block = "-->" if _unclosed_html_comment(inner_body.lstrip(" ")) != -1 else ""
+                    else:
+                        quote_block = "" if _html_block_close_end(inner_body, qcloser) != -1 else qcloser
                 elif (
                     (quote_block != "para" and not inner_cols and inner_lead >= 4)
                     or QUOTE_BREAK.match(inner_body)
@@ -672,49 +701,69 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                     quote_block = ""
                 else:
                     quote_block = "para"
-            continue
-        # HTML block type 2 (`<!--` at block start within 3 spaces) can cross `>`, indented, and blank lines
-        if content_lead <= 3 and content.lstrip(" ").startswith("<!--"):
-            in_table = False
-            html_start = line.find("<!--")
-            if (open_idx := _unclosed_html_comment(line[html_start:])) != -1:
-                lines[k] = line[: html_start + open_idx] + " " * (len(line) - html_start - open_idx)
-                in_html = True
-            else:
-                can_indent = True
+            k += 1
             continue
         rel_content = content[base:] if not off else content
-        if content_lead <= 3 and (closer := _html_block_closer(rel_content)) is not None:
+        if (
+            content_lead <= 3
+            and (closer := _html_block_closer(rel_content, allow_type7=prev_can_indent or bool(off))) is not None
+        ):
             in_table = False
+            end, close_col = _html_block_end(lines, k, closer, list_cols[-1] if list_cols else 0)
             if closer == "":
-                raw_html_lines.add(k)
-                html_closer = ""
-            elif (end := _html_block_close_end(line, closer)) != -1:
-                lines[k] = " " * end + line[end:]
-                if lines[k].strip():
-                    raw_html_lines.add(k)
-                can_indent = True
+                raw_html_lines.update(range(k, end + 1))
+            elif closer == "<!--":
+                if close_col != -2:
+                    html_start = line.find("<!--")
+                    open_idx = _unclosed_html_comment(line[html_start:])
+                    lines[k] = line[: html_start + open_idx] + " " * (len(line) - html_start - open_idx)
+                    for m in range(k + 1, end):
+                        if (pos := lines[m].find("-->")) != -1 and (
+                            reopen := _unclosed_html_comment(lines[m][pos + 3 :])
+                        ) != -1:
+                            lines[m] = (
+                                " " * (pos + 3)
+                                + lines[m][pos + 3 : pos + 3 + reopen]
+                                + " " * (len(lines[m]) - pos - 3 - reopen)
+                            )
+                        else:
+                            lines[m] = " " * len(lines[m])
+                    if end > k:
+                        lines[end] = (
+                            " " * close_col + lines[end][close_col:] if close_col >= 0 else " " * len(lines[end])
+                        )
             else:
-                lines[k] = " " * len(line)
-                html_closer = closer
+                for m in range(k, end):
+                    lines[m] = " " * len(lines[m])
+                if close_col >= 0:
+                    lines[end] = " " * close_col + lines[end][close_col:]
+                    if lines[end].strip():
+                        raw_html_lines.add(end)
+                else:
+                    lines[end] = " " * len(lines[end])
+            can_indent = True
+            k = end + 1
             continue
         if prev_can_indent and content_lead <= 3 and LINK_REF_DEF.match(rel_content):
             lines[k] = " " * len(line)
             can_indent, in_table = True, False
+            k += 1
             continue
         if content_lead <= 3 and (ATX_HEADING.match(rel_content) or THEMATIC_BREAK.match(rel_content)):
             can_indent, in_table = True, False
+            k += 1
             continue
         if in_table:
-            if off or QUOTE_BREAK.match(content) or HTML_BLOCK_OPEN.match(content):
+            if off or QUOTE_BREAK.match(content) or _html_block_closer(content) is not None:
                 in_table = False
             else:
                 table_lines.add(k)
                 can_indent = True
-        if not in_table and "|" in content and k + 1 < len(lines) and _is_table_delim(lines[k + 1].rstrip("\r")):
+        if not in_table and "|" in content and k + 1 < num_lines and _is_table_delim(lines[k + 1].rstrip("\r")):
             in_table = True
             table_lines.add(k)
             can_indent = True
+        k += 1
     joined = "\n".join(lines)
     line_starts: list[int] = []
     if table_lines or raw_html_lines:
@@ -745,7 +794,7 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                     block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines)
                 span_limit = block_limit
             nxt, matched_end = _close_code_span(joined, i, span_limit)
-            if inline_code and matched_end:
+            if matched_end and (inline_code or "\n" in joined[i:matched_end]):
                 _blank(i, matched_end)
             i = nxt
             continue
