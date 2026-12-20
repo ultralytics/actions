@@ -505,9 +505,7 @@ class _BlockState:
                 start, prefix, indent, marker, tag, *_ = self.fence
                 self.fences.append((start, end, prefix, indent, marker, tag, None))
             self.fence = None
-        if self.child_quote is not None:
-            self.child_quote.flush(end)
-            self.child_quote = None
+        self._close_quote(end)
 
     def _close_quote(self, end: int) -> None:
         """Close any active child blockquote, flushing unclosed fences at `end`."""

@@ -936,7 +936,7 @@ def clear_previous_review(event: Action) -> tuple[dict, list[tuple[str, str | No
 
 def post_review_summary(
     event: Action, review_data: dict, review_number: int = 1, same_head_dismiss: list[tuple[str, str]] | tuple = ()
-) -> str | None:
+) -> None:
     """Post overall review summary and inline comments as a single PR review, superseding prior same-head reviews."""
     pr_number = event.pr["number"]
     commit_sha = review_data["head_sha"]
@@ -948,7 +948,7 @@ def post_review_summary(
     summary = review_data.get("summary") or ""
     errored = ERROR_MARKER in summary
 
-    # Don't approve fork/self PRs, errors, oversized files, moved head, empty diffs, comments, or medium+ issues
+    # Don't approve fork/self PRs, errors, oversized files, moved head, empty/truncated diffs, or any review comments
     pr_author = (event.pr.get("user") or {}).get("login")
     block_approve = (
         ((event.pr.get("head") or {}).get("repo") or {}).get("full_name") != event.repository
@@ -959,8 +959,8 @@ def post_review_summary(
         or getattr(event, "_diff_incomplete", False) is True
         or head_moved
         or not review_data.get("diff_files")
+        or bool(comments)
         or review_data.get("comments_before_filtering", 0) > 0
-        or any(c.get("severity") not in ["LOW", "SUGGESTION", None] for c in comments)
         or review_data.get("diff_truncated")
     )
     event_type = "COMMENT" if block_approve else "APPROVE"
@@ -1012,9 +1012,7 @@ def post_review_summary(
         # One anchor GitHub cannot resolve rejects the whole review; the body logs every finding, so post it alone
         response = event.post(url, json={**payload, "comments": review_comments}, expected_status=[200, 422], hard=True)
         if response.status_code != 422:
-            if not block_approve:
-                _dismiss_same_head()
-            return live_head
+            return
         print("GitHub rejected the inline comments; posting the review body alone")
         payload["body"] = payload["body"].replace(
             posted_summary,
@@ -1024,7 +1022,6 @@ def post_review_summary(
     event.post(url, json=payload, hard=True)
     if not block_approve:
         _dismiss_same_head()
-    return live_head
 
 
 def run_review(event: Action, pr_title: str | None = None, pr_description: str | None = None) -> None:
