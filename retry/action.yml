@@ -155,7 +155,10 @@ runs:
         trap 'rm -f "$TEMP_SCRIPT" "${TEMP_SCRIPT}.timeout"' EXIT
 
         # Write the user's commands to the temp script
-        printf '%s\n' "$RETRY_COMMANDS" > "$TEMP_SCRIPT"
+        if ! printf '%s\n' "$RETRY_COMMANDS" > "$TEMP_SCRIPT"; then
+            echo "::error::Failed to write temporary script"
+            exit 1
+        fi
 
         while [ "$attempt" -le "$max_attempts" ]; do
             if [ "$attempt" -gt 1 ]; then
@@ -255,8 +258,8 @@ runs:
             if sys.platform.startswith("linux"):  # the subreaper keeps every descendant in this tree; ps may be absent
                 reap_children()
                 return descendants(os.getpid())
-            # Walk ps tree + process group so SIP-protected Apple binaries (/bin/bash, /bin/sleep, /usr/bin/*) are tracked
-            children, pgid_pids = {}, set()
+            # Walk ps tree + process group + env marker so SIP-protected and detached descendants are all tracked
+            children, pgid_pids, env_pids = {}, set(), set()
             tree_out = subprocess.check_output(["ps", "-axo", "pid=,ppid=,pgid="], text=True, errors="replace")
             for line in tree_out.splitlines():
                 parts = line.split()
@@ -265,19 +268,20 @@ runs:
                     children.setdefault(ppid, []).append(pid)
                     if pgid == process_group:
                         pgid_pids.add(pid)
-            found, pending = set(pgid_pids), [os.getpid()]
-            while pending:
-                for pid in children.get(pending.pop(), []):
-                    if pid not in found:
-                        found.add(pid)
-                        pending.append(pid)
             marker = f"ULTRALYTICS_RETRY_TOKEN={token}"
             env_out = subprocess.check_output(["ps", "axeww", "-o", "pid=", "-o", "command="], text=True, errors="replace")
             for line in env_out.splitlines():
                 if marker in line:
                     head = line.split(None, 1)[0]
                     if head.isdigit():
-                        found.add(int(head))
+                        env_pids.add(int(head))
+            roots = {os.getpid()} | pgid_pids | env_pids
+            found, pending = set(roots), list(roots)
+            while pending:
+                for pid in children.get(pending.pop(), []):
+                    if pid not in found:
+                        found.add(pid)
+                        pending.append(pid)
             found.discard(os.getpid())
             return found
 

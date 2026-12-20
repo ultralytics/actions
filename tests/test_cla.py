@@ -343,7 +343,7 @@ def test_read_retries_transient_responses(monkeypatch):
     source.get.side_effect = [response(502), response(200, {"ok": True})]
     monkeypatch.setattr("actions.cla.time.sleep", MagicMock())
 
-    assert cla._read(source, "get", "url").json() == {"ok": True}
+    assert cla._request(source, "get", "url").json() == {"ok": True}
     assert source.get.call_count == 2
 
 
@@ -389,7 +389,7 @@ def test_read_paginate_and_ledger_guards(monkeypatch):
     source.get.return_value = response(502)
     source.get.return_value.raise_for_status.side_effect = RuntimeError("502")
     with pytest.raises(RuntimeError, match="502"):
-        cla._read(source, "get", "url")
+        cla._request(source, "get", "url")
     assert source.get.call_count == 4
 
     source.get.return_value = response(data=[{}] * 100)

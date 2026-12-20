@@ -241,18 +241,50 @@ def _find_oversized_added_files(
             size = sum(len(text.encode()) + 1 for text in sides["RIGHT"].values())
             if size > limit:
                 oversized[path] = size
-    if not skipped_files or not head_sha or (not local_checkout and not event):
+    added_binaries = {
+        path
+        for path, lines in diff_chunks.items()
+        if path not in diff_files and any(line.startswith("new file mode") for line in lines[:4])
+    }
+    candidates = list(dict.fromkeys([*skipped_files, *sorted(added_binaries)]))
+    if not candidates or not head_sha or (not local_checkout and not event):
         return sorted(oversized.items())
 
     try:
         blobs, truncated = _head_blobs(event, head_sha, local_checkout)
         if blob_cache is not None:
             blob_cache.append((blobs, truncated))
-        large = {p: blobs[p] for p in skipped_files if blobs.get(p, 0) > limit}
-        if large and (base_sha := ((event.pr or {}).get("base") or {}).get("sha") if event else None):
+        sizes = {p: blobs[p] for p in candidates if p in blobs}
+        if truncated and event:  # recursive tree API omits entries past 100k; check missing candidates directly
+            for p in candidates:
+                if p in sizes:
+                    continue
+                r = event.get(
+                    f"{GITHUB_API_URL}/repos/{event.repository}/contents/{quote(p)}?ref={head_sha}",
+                    expected_status=[200, 403, 404],
+                )
+                if r.status_code == 200 and isinstance(meta := r.json(), dict):
+                    sizes[p] = meta.get("size") or 0
+                elif r.status_code == 403 and "too_large" in (r.text or ""):
+                    sizes[p] = limit + 1
+        large = {p: sz for p, sz in sizes.items() if sz > limit}
+        if (skipped_large := [p for p in large if p not in added_binaries]) and (
+            base_sha := ((event.pr or {}).get("base") or {}).get("sha") if event else None
+        ):
             try:
-                base_blobs, _ = _head_blobs(event, base_sha, local_checkout and _verified_local_checkout(base_sha))
-                large = {p: s for p, s in large.items() if p not in base_blobs}
+                base_blobs, base_truncated = _head_blobs(
+                    event, base_sha, local_checkout and _verified_local_checkout(base_sha)
+                )
+                for p in skipped_large:
+                    if p in base_blobs:
+                        large.pop(p, None)
+                    elif base_truncated and event:
+                        r = event.get(
+                            f"{GITHUB_API_URL}/repos/{event.repository}/contents/{quote(p)}?ref={base_sha}",
+                            expected_status=[200, 403, 404],
+                        )
+                        if r.status_code == 200 or (r.status_code == 403 and "too_large" in (r.text or "")):
+                            large.pop(p, None)
             except Exception:
                 pass
         oversized.update(large)

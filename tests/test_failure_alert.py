@@ -55,7 +55,8 @@ def github_get(url, **kwargs):
         f"{API}/workflows/9/runs": {"workflow_runs": [RUN]},  # the run itself; no earlier run
         "https://api.github.com/repos/org/repo/git/trees/abc123": {"tree": [{"path": "loader.py", "type": "blob"}]},
     }.get(url)
-    response = MagicMock(status_code=200, content=LOG.encode(), **{"elapsed.total_seconds.return_value": 0.1})
+    response = MagicMock(status_code=200, **{"elapsed.total_seconds.return_value": 0.1})
+    response.iter_content.return_value = [LOG.encode()]
     response.json.return_value = json_data
     return response
 
@@ -307,8 +308,10 @@ def test_get_log_tail_marks_multi_minute_stalls():
         "2026-12-19T01:21:58.0000000Z ##[error]The operation was canceled.\n"
         "2026-12-19T01:21:59.0000000Z Post job cleanup.\n"
     )
-    event = MagicMock(**{"get.return_value": MagicMock(status_code=200, content=raw.encode())})
+    log_response = MagicMock(status_code=200, **{"iter_content.return_value": [raw.encode()]})
+    event = MagicMock(**{"get.return_value": log_response})
     tail = failure_alert.get_log_tail(event, "org/repo", 1, 20000)
+    log_response.close.assert_called_once()
     assert tail == (
         "Downloading yolov5n-cls.pt...\nignored bad date\n[stalled 30m18s]\n##[error]The operation was canceled.\n"
     )

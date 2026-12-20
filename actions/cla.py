@@ -13,10 +13,10 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import time
 
-from actions.utils import GITHUB_API_URL, Action, remove_html_comments
-from actions.utils.common_utils import CODE_PATTERN
+from actions.utils import GITHUB_API_URL, Action
 
 CLA_REPOSITORY = "ultralytics/cla"
 CLA_PATH = "signatures/version1/cla.json"
@@ -32,6 +32,10 @@ ALLOWLIST = frozenset(
     ("copilot", "dependabot[bot]", "github-actions[bot]", "pre-commit-ci[bot]", "ultralyticsassistant")
 )
 TRANSIENT_STATUS = (429, 500, 502, 503, 504)
+IGNORED_BODY = re.compile(
+    r"<!--.*?(?:-->|\Z)|^[ \t>]*(`{3,})[^`\n]*\n.*?(?:^[ \t>]*\1`*[ \t\r]*$|\Z)|^[ \t>]*(~{3,})[^\n]*\n.*?(?:^[ \t>]*\2~*[ \t\r]*$|\Z)",
+    re.DOTALL | re.MULTILINE,
+)
 
 
 def _allowed(login: str) -> bool:
@@ -47,7 +51,7 @@ def _retry_delay(response, attempt: int) -> float:
         return float(2**attempt)
 
 
-def _request_retry(action: Action, method: str, url: str, retry_statuses=TRANSIENT_STATUS, **kwargs):
+def _request(action: Action, method: str, url: str, retry_statuses=TRANSIENT_STATUS, **kwargs):
     """Retry a GitHub request on transient responses."""
     for attempt in range(4):
         response = getattr(action, method)(url, **kwargs)
@@ -59,18 +63,11 @@ def _request_retry(action: Action, method: str, url: str, retry_statuses=TRANSIE
     response.raise_for_status()
 
 
-def _read(action: Action, method: str, url: str, **kwargs):
-    """Retry a read-only GitHub request on transient responses."""
-    return _request_retry(action, method, url, **kwargs)
-
-
 def _paginate(action: Action, url: str, key=None, retry_statuses=TRANSIENT_STATUS) -> list[dict]:
     """Fetch every page from a GitHub REST collection."""
     items = []
     for page in range(1, 102):  # one page past 10,000 so an exact 10,000-item collection finishes cleanly
-        response = _request_retry(
-            action, "get", url, retry_statuses=retry_statuses, params={"per_page": 100, "page": page}
-        )
+        response = _request(action, "get", url, retry_statuses=retry_statuses, params={"per_page": 100, "page": page})
         payload = response.json()
         page_items = payload[key] if key else payload
         items.extend(page_items)
@@ -82,14 +79,14 @@ def _paginate(action: Action, url: str, key=None, retry_statuses=TRANSIENT_STATU
 def _contributors(action: Action, number: int) -> list[dict]:
     """Return the PR opener and every unique commit author."""
     contributors = {}
-    pr = _read(action, "get", f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}").json()
+    pr = _request(action, "get", f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}").json()
     opener = pr["user"]
     if not _allowed(opener["login"]):
         contributors[opener["id"]] = {"id": opener["id"], "name": opener["login"]}
 
     head = pr["head"]["sha"]
     if pr["commits"] <= 100:  # One snapshot, readable with the workflow's pull-requests permission.
-        page = _read(action, "get", pr["commits_url"], params={"per_page": 100})
+        page = _request(action, "get", pr["commits_url"], params={"per_page": 100})
         commits = page.json()
         if "next" in page.links or (commits and commits[-1]["sha"] != head):
             raise RuntimeError("GitHub returned commits for a different PR head")
@@ -112,13 +109,13 @@ def _contributors(action: Action, number: int) -> list[dict]:
 def _ledger(action: Action) -> tuple[dict, str]:
     """Read and validate the existing central signature ledger, falling back to the Git Blobs API above 1 MB."""
     url = f"{GITHUB_API_URL}/repos/{CLA_REPOSITORY}/contents/{CLA_PATH}"
-    response = _read(action, "get", url, params={"ref": CLA_BRANCH})
+    response = _request(action, "get", url, params={"ref": CLA_BRANCH})
     payload = response.json()
     encoded = payload.get("content")
     if (
         not encoded or payload.get("encoding") == "none"
     ):  # Contents API omits content past 1 MB; Blobs API serves 100 MB
-        blob = _read(action, "get", f"{GITHUB_API_URL}/repos/{CLA_REPOSITORY}/git/blobs/{payload['sha']}").json()
+        blob = _request(action, "get", f"{GITHUB_API_URL}/repos/{CLA_REPOSITORY}/git/blobs/{payload['sha']}").json()
         encoded = blob["content"]
     content = json.loads(base64.b64decode(encoded))
     if not isinstance(content.get("signedContributors"), list):
@@ -226,7 +223,7 @@ def _update_comment(action: Action, number: int, comments: list[dict], body: str
 
     if existing[0].get("body") == body:
         return
-    _request_retry(
+    _request(
         action,
         "patch",
         f"{GITHUB_API_URL}/repos/{action.repository}/issues/comments/{existing[0]['id']}",
@@ -235,14 +232,14 @@ def _update_comment(action: Action, number: int, comments: list[dict], body: str
 
 
 def _rerun_pr_check(action: Action, number: int) -> None:
-    """Rerun the PR-head CLA workflow after a successful comment or review signature."""
-    if action.event_name not in ("issue_comment", "pull_request_review"):
+    """Rerun the PR-head CLA workflow after a successful issue-comment signature."""
+    if action.event_name != "issue_comment":
         return
-    pr = _read(action, "get", f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}").json()
+    pr = _request(action, "get", f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}").json()
     workflow_ref = os.environ["GITHUB_WORKFLOW_REF"]
     workflow = workflow_ref.rsplit("@", 1)[0].rsplit("/", 1)[-1]  # API accepts only the numeric id or bare filename
     url = f"{GITHUB_API_URL}/repos/{action.repository}/actions/workflows/{workflow}/runs"
-    runs = _read(
+    runs = _request(
         action,
         "get",
         url,
@@ -254,12 +251,12 @@ def _rerun_pr_check(action: Action, number: int) -> None:
     if run["conclusion"] is None:
         return
     if run["conclusion"] != "success":
-        _request_retry(action, "post", f"{GITHUB_API_URL}/repos/{action.repository}/actions/runs/{run['id']}/rerun")
+        _request(action, "post", f"{GITHUB_API_URL}/repos/{action.repository}/actions/runs/{run['id']}/rerun")
 
 
 def _signed_in_body(body: str) -> bool:
-    """Return whether a comment/review body contains the CLA signature outside code blocks and HTML comments."""
-    cleaned = CODE_PATTERN.sub("", remove_html_comments(body))
+    """Return whether a comment/review body contains the exact CLA signature outside fenced code and HTML comments."""
+    cleaned = IGNORED_BODY.sub("\x00", body)
     return any(line.strip(SIGN_STRIP).casefold() == SIGN_TEXT for line in cleaned.splitlines())
 
 

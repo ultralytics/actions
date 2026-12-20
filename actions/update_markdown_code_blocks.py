@@ -334,7 +334,7 @@ def process_markdown_file(file_path, temp_dir, process_python=True, process_bash
                 with open(temp_file_path, "w", encoding="utf-8") as temp_file:
                     temp_file.write(f"{code_without_indentation}\n")
 
-                temp_files.append((num_spaces, code_block, temp_file_path, code_type, lang_tag))
+                temp_files.append((num_spaces, code_block, temp_file_path, lang_tag))
 
         return markdown_content, temp_files
 
@@ -345,24 +345,18 @@ def process_markdown_file(file_path, temp_dir, process_python=True, process_bash
 
 def update_markdown_file(file_path, markdown_content, temp_files):
     """Updates a Markdown file with formatted code blocks."""
-    for entry in temp_files:
-        num_spaces, original_code_block, temp_file_path, code_type = entry[:4]
-        lang_tags = (
-            [entry[4]]
-            if len(entry) > 4
-            else {"python": ["python", "py", "{ .py .annotate }"], "bash": ["bash", "sh", "shell"]}[code_type]
-        )
+    for num_spaces, original_code_block, temp_file_path, lang in temp_files:
         try:
             with open(temp_file_path, encoding="utf-8") as temp_file:
                 formatted_code = temp_file.read().rstrip("\n")  # Strip trailing newlines
             formatted_code_with_indentation = add_indentation(formatted_code, num_spaces)
 
-            # Replace the code blocks with the formatted version
-            for lang in lang_tags:
-                markdown_content = markdown_content.replace(
-                    f"{' ' * num_spaces}```{lang}\n{original_code_block}\n{' ' * num_spaces}```",
-                    f"{' ' * num_spaces}```{lang}\n{formatted_code_with_indentation}\n{' ' * num_spaces}```",
-                )
+            # Replace the code block with the formatted version using its recorded fence tag
+            fence = f"{' ' * num_spaces}```"
+            markdown_content = markdown_content.replace(
+                f"{fence}{lang}\n{original_code_block}\n{fence}",
+                f"{fence}{lang}\n{formatted_code_with_indentation}\n{fence}",
+            )
         except Exception as e:
             print(f"Error updating code block in file {file_path}: {e}")
 

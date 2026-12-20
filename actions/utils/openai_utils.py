@@ -647,7 +647,14 @@ def get_response(
         response_json, elapsed = _post_response(url, data, headers, retries - attempt, (30, 900))
         _print_openai_usage(response_json, model, elapsed)
         _check_structured_stop(response_json, model, text_format)
-        content = _finalize_response_content(response_json, text_format)
+        try:
+            content = _finalize_response_content(response_json, text_format)
+        except json.JSONDecodeError as e:
+            if attempt < retries:
+                print(f"Retrying {e.__class__.__name__} in {2**attempt}s (attempt {attempt + 1}/{retries + 1})...")
+                time.sleep(2**attempt)
+                continue
+            raise
         if isinstance(content, dict):
             return content
 

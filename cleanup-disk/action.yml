@@ -15,16 +15,18 @@ runs:
         echo "::endgroup::"
 
         echo "::group::Remove Tool Cache, Docker Images, and Swap"
-        has_sudo=false
-        { [ "$(id -u)" -eq 0 ] || sudo -n true 2>/dev/null; } && has_sudo=true
+        SUDO=""
+        can_elevate=false
+        if [ "$(id -u)" -eq 0 ]; then
+          can_elevate=true
+        elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+          SUDO="sudo"
+          can_elevate=true
+        fi
         toolcache_pid=""
         if [ -d /opt/hostedtoolcache ]; then
           # Clear contents while keeping /opt/hostedtoolcache itself writable for subsequent setup-* steps
-          if [ "$has_sudo" = true ]; then
-            sudo rm -rf /opt/hostedtoolcache/* /opt/hostedtoolcache/.[!.]* /opt/hostedtoolcache/..?* &
-          else
-            rm -rf /opt/hostedtoolcache/* /opt/hostedtoolcache/.[!.]* /opt/hostedtoolcache/..?* &
-          fi
+          $SUDO rm -rf /opt/hostedtoolcache/* /opt/hostedtoolcache/.[!.]* /opt/hostedtoolcache/..?* &
           toolcache_pid=$!
         fi
         docker_pid=""
@@ -35,11 +37,11 @@ runs:
         [ -n "$toolcache_pid" ] && wait "$toolcache_pid" || true
         [ -n "$docker_pid" ] && wait "$docker_pid" || true
         # Remove swap space on root filesystem when permitted
-        if [ "$has_sudo" = true ] && command -v swapon >/dev/null 2>&1; then
+        if [ "$can_elevate" = true ] && command -v swapon >/dev/null 2>&1; then
           for swap_file in /swapfile /mnt/swapfile; do
             if [ -f "$swap_file" ]; then
-              if ! swapon --show=NAME --noheadings | grep -Fx "$swap_file" >/dev/null || sudo swapoff "$swap_file"; then
-                sudo rm -f "$swap_file" || true
+              if ! swapon --show=NAME --noheadings | grep -Fx "$swap_file" >/dev/null || $SUDO swapoff "$swap_file"; then
+                $SUDO rm -f "$swap_file" || true
               fi
             fi
           done

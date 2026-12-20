@@ -20,6 +20,12 @@ WORKFLOW_FILES = {
     RUN_ALL_KEYWORD: ["ci.yml", "docker.yml"],
     RUN_DOCKER_KEYWORD: ["docker.yml"],
 }
+IGNORED_PATTERN = re.compile(rf"{CODE_PATTERN.pattern}|^[ \t]*>[^\n]*|<!--.*?-->", re.DOTALL | re.MULTILINE)
+
+
+def _mask_ignored(text: str) -> str:
+    """Replace code blocks, inline code, blockquotes, and HTML comments with equal-length spaces."""
+    return IGNORED_PATTERN.sub(lambda m: " " * len(m.group(0)), text)
 
 
 def get_pr_branch(event) -> tuple[str, str | None]:
@@ -163,7 +169,12 @@ Commands: `{RUN_ALL_KEYWORD}`, `{RUN_CI_KEYWORD}`, `{RUN_DOCKER_KEYWORD}`.
             run_info = f" run {action['run_number']}" if action["run_number"] else ""
             summary += f"* ✅ [{action['name']}]({action['url']}): `{action['file']}`{run_info}\n"
 
-    new_body = re.sub(rf"(?<!`){re.escape(command)}(?!`)", lambda _: summary, comment_body, count=1).strip()
+    idx = _mask_ignored(comment_body).find(command)
+    new_body = (
+        comment_body[:idx] + summary + comment_body[idx + len(command) :]
+        if idx != -1
+        else f"{comment_body.rstrip()}{summary}"
+    ).strip()
     comment_id = event.event_data["comment"]["id"]
     event.patch(f"{GITHUB_API_URL}/repos/{event.repository}/issues/comments/{comment_id}", json={"body": new_body})
 
@@ -180,14 +191,12 @@ def main(*args, **kwargs):
     ):
         return
 
-    # Get comment info (strip code blocks/spans and > blockquotes so quoted commands never trigger workflows)
+    # Mask code blocks/spans, blockquotes, and HTML comments so quoted commands never trigger workflows
     comment_body = event.event_data["comment"].get("body") or ""
     username = (event.event_data["comment"].get("user") or {}).get("login") or ""
-    unquoted = "\n".join(
-        line for line in CODE_PATTERN.sub("", comment_body).splitlines() if not line.lstrip().startswith(">")
-    )
+    masked = _mask_ignored(comment_body)
 
-    command = next((keyword for keyword in WORKFLOW_FILES if keyword in unquoted), None)
+    command = next((keyword for keyword in WORKFLOW_FILES if keyword in masked), None)
     if not command or not event.is_org_member(username):
         return
 

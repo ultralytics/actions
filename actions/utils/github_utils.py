@@ -284,18 +284,26 @@ class Action:
             json_resp = self.get(url)
             files = json_resp.json().get("files") if json_resp.status_code == 200 else None
             if isinstance(files, list) and 0 < len(files) < 300:
-                chunks, skipped = [], []
+                chunks, skipped, incomplete = [], [], False
                 for f in files:
                     name = f.get("filename") or ""
+                    if not name:
+                        continue
                     if should_skip_file(name):
                         skipped.append(name)
-                    elif patch := f.get("patch"):
-                        prev = f.get("previous_filename") or name
-                        chunks.append(f"diff --git a/{prev} b/{name}\n--- a/{prev}\n+++ b/{name}\n{patch}")
-                    elif name:
-                        skipped.append(name)
-                self._pr_diff_cache = ("\n".join(chunks), sorted(set(skipped)))
-                return self._pr_diff_cache
+                        continue
+                    prev = f.get("previous_filename") or name
+                    mode = "new file mode 100644\n" if f.get("status") == "added" else ""
+                    if patch := f.get("patch"):
+                        chunks.append(f"diff --git a/{prev} b/{name}\n{mode}--- a/{prev}\n+++ b/{name}\n{patch}")
+                    elif f.get("changes") == 0:
+                        chunks.append(f"diff --git a/{prev} b/{name}\n{mode}".rstrip("\n"))
+                    else:  # non-excluded file with omitted text changes: fail closed so approval is never granted
+                        incomplete = True
+                        break
+                if not incomplete:
+                    self._pr_diff_cache = ("\n".join(chunks), sorted(set(skipped)))
+                    return self._pr_diff_cache
             diff = "ERROR: PR diff exceeds GitHub's 20,000 line limit, unable to retrieve diff."
         else:
             diff = "ERROR: UNABLE TO RETRIEVE DIFF."

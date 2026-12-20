@@ -48,9 +48,7 @@ NO_RERUN = """- Never suggest re-running this run: a re-run repeats its older co
 
 
 def _read_bounded_bytes(response) -> bytes:
-    """Read at most the trailing MAX_RAW_LOG_BYTES of a streamed HTTP response (or raw content on mocks)."""
-    if not isinstance(response, requests.Response):
-        return response.content[-MAX_RAW_LOG_BYTES:]
+    """Read at most the trailing MAX_RAW_LOG_BYTES of a streamed HTTP response."""
     buf, total = deque(), 0
     try:
         for chunk in response.iter_content(chunk_size=65536):
@@ -58,7 +56,7 @@ def _read_bounded_bytes(response) -> bytes:
                 continue
             buf.append(chunk)
             total += len(chunk)
-            while total > MAX_RAW_LOG_BYTES and len(buf) > 1:
+            while len(buf) > 1 and total - len(buf[0]) >= MAX_RAW_LOG_BYTES:
                 total -= len(buf.popleft())
     finally:
         response.close()
@@ -71,8 +69,7 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
     """
     r = event.get(f"{GITHUB_API_URL}/repos/{repo}/actions/jobs/{job_id}/logs", stream=True)
     if r.status_code != 200:  # a runner that lost contact uploads no log, but its annotation still says why
-        if isinstance(r, requests.Response):
-            r.close()
+        r.close()
         notes = event.get(f"{GITHUB_API_URL}/repos/{repo}/check-runs/{job_id}/annotations")
         messages = [note["message"] for note in notes.json()] if notes.status_code == 200 else []
         return "\n".join([f"(log unavailable: HTTP {r.status_code})", *messages])
@@ -284,7 +281,7 @@ def run(
 
         previous_handler = signal.signal(signal.SIGALRM, expire_analysis)
         signal.alarm(analysis_timeout)
-    cancelled_skip = False
+    timeout_verified = False
     try:
         run_info = (
             source
@@ -298,17 +295,16 @@ def run(
             None if always_rerun_first and source["conclusion"] != "cancelled" else get_failed_jobs(event, run_info)
         )
         # A cancelled run alerts only when a job hit its timeout-minutes, not on a manual or concurrency cancel
-        if source and source["conclusion"] == "cancelled" and all(j["conclusion"] != "timed_out" for j in failed or []):
-            cancelled_skip = True
-        elif not always_rerun_first and repeats_previous_failure(event, run_info, failed, rerun=rerun):
+        if source and source["conclusion"] == "cancelled":
+            if all(j["conclusion"] != "timed_out" for j in failed or []):
+                return
+            timeout_verified = True
+        if not always_rerun_first and repeats_previous_failure(event, run_info, failed, rerun=rerun):
             print(f"Skipping alert for {run_info['html_url']}: the previous run failed the same way and alerted")
             return
-        elif always_rerun_first:
-            analysis = ""
-        else:
-            analysis = analyze_run(event, run_info, rerun, failed)
+        analysis = "" if always_rerun_first else analyze_run(event, run_info, rerun, failed)
     except Exception as e:  # the alert matters more than its analysis
-        if source and source["conclusion"] == "cancelled":
+        if source and source["conclusion"] == "cancelled" and not timeout_verified:
             return  # unverified cancelled run must not alert as a job timeout
         print(f"::warning::Failure analysis skipped: {e}")
         analysis = ""
@@ -316,8 +312,6 @@ def run(
         if analysis_timeout:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous_handler)
-    if cancelled_skip:
-        return
     if source:
         if source["run_attempt"] == 2:
             text += f"\n*Failed on both attempts*: the automatic <{source['html_url']}/attempts/2|rerun> failed too."

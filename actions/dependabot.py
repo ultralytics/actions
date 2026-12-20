@@ -1,6 +1,7 @@
 # Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 """Update GitHub Actions versions across organization repositories with cached version resolution."""
 
+import hashlib
 import os
 import re
 
@@ -236,12 +237,13 @@ def create_pr(org, repo, title, file_updates, client, branch_slug=None):
         return None
     commit_sha = r.json()["sha"]
 
-    # Create (or update stale closed-PR) branch pointing to the commit
-    slug = re.sub(r"[^a-zA-Z0-9]+", "-", branch_slug or title).strip("-").lower()[:60].strip("-")
+    # Create collision-safe branch pointing to the commit; never overwrite existing refs or delete on ambiguous failure
+    raw_slug = branch_slug or title
+    suffix = hashlib.sha256(raw_slug.encode()).hexdigest()[:8]
+    prefix = re.sub(r"[^a-zA-Z0-9]+", "-", raw_slug).strip("-").lower()[:51].strip("-")
+    slug = f"{prefix}-{suffix}" if prefix else suffix
     branch = f"dependabot/github_actions/{slug}"
     r = client.post(f"{api}/git/refs", json={"ref": f"refs/heads/{branch}", "sha": commit_sha})
-    if r.status_code == 422:  # leftover branch from a previously closed/merged PR; safe since no open PR exists
-        r = client.patch(f"{api}/git/refs/heads/{branch}", json={"sha": commit_sha, "force": True})
     if r.status_code not in (200, 201):
         print(f"    Failed to create branch: {_error_message(r)}")
         return None
@@ -268,7 +270,6 @@ def create_pr(org, repo, title, file_updates, client, branch_slug=None):
     if r.status_code in (200, 201):
         return r.json().get("html_url")
     print(f"    Failed to create PR: {_error_message(r)}")
-    client.delete(f"{api}/git/refs/heads/{branch}")  # clean up orphaned branch
     return None
 
 
