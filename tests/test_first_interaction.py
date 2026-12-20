@@ -564,11 +564,11 @@ def test_main_pr_open_summarizes_labels_greets_and_reviews(github_api, monkeypat
         ),
     ]
     assert [(method, url) for method, url, _ in writes[3:]] == [
+        ("put", "repos/org/repo/pulls/7/reviews/1/dismissals"),  # stale-head approval dismissed before generating
         ("post", "repos/org/repo/pulls/7/reviews"),
-        ("put", "repos/org/repo/pulls/7/reviews/1/dismissals"),  # dismissed only after the new review posts
         ("delete", "repos/org/repo/pulls/comments/4"),  # old inline comments go only after the new review posts
     ]
-    review = writes[3][2]
+    review = writes[4][2]
     assert review["event"] == "COMMENT" and review["commit_id"] == head
     assert review["body"].startswith(f"{review_pr.REVIEW_MARKER} 2")
     assert [(c["path"], c["line"], c["side"]) for c in review["comments"]] == [

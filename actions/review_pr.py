@@ -127,13 +127,13 @@ def _build_review_history(
     parents = {comment.get("id"): comment for comment in comments}
     owned_ids = {review.get("id") for review in reviews}
     prior = []
-    for review in reviews:
+    for num, review in enumerate(reviews, 1):
         body = re.sub(rf"{re.escape(REVIEW_MARKER)} *\d*", "", review.get("body") or "").replace(ACTIONS_CREDIT, "")
         if ERROR_MARKER in body:  # failed reviews carry tracebacks, not findings
             continue
         prior.append(
             {
-                "number": len(prior) + 1,
+                "number": num,
                 "commit": (review.get("commit_id") or "")[:7],
                 "body": body.split("<details><summary>📋 Skipped")[0].strip(),
             }
@@ -158,7 +158,7 @@ def _build_review_history(
             replies.append(f'{entry} on "{_clip((parent.get("body") or "").strip(), 120)}": {body}')
         else:
             others.append(f"{entry}: {body}")
-    return {"reviews": prior, "replies": replies, "others": others}
+    return {"reviews": prior, "replies": replies, "others": others, "total_reviews": len(reviews)}
 
 
 def _fit(entries: list[str], budget: int | None, separator: int = 1) -> tuple[list[str], int]:
@@ -322,16 +322,18 @@ def build_review_agent_tools(
 
     def read_file(path: str, start_line=None, end_line=None) -> str:
         """Read a bounded line range from a file at the PR head."""
+        if should_skip_file(path):
+            return f"{path} is skipped because it is generated, vendored, or too large."
         try:
-            text = None if should_skip_file(path) else _read_head_file(event, head_sha, local_checkout, path)
-            if should_skip_file(path) or (text is not None and len(text) > 500_000):
-                raise OverflowError(path)
+            text = _read_head_file(event, head_sha, local_checkout, path)
         except OverflowError:
             return f"{path} is skipped because it is generated, vendored, or too large."
         except ValueError:
             return f"{path} is not a readable file at the PR head."
         if text is None:
             return f"{path} does not exist at the PR head."
+        if len(text) > 500_000:
+            return f"{path} is skipped because it is generated, vendored, or too large."
         lines = text.replace("\r\n", "\n").split("\n")
         if lines and lines[-1] == "":
             lines.pop()
@@ -1009,11 +1011,19 @@ def run_review(event: Action, pr_title: str | None = None, pr_description: str |
     title = event.pr.get("title") or "" if pr_title is None else pr_title
     description = event.pr.get("body") or "" if pr_description is None else pr_description
     history, dismiss_urls, stale_comments = clear_previous_review(event)
-    review = generate_pr_review(event.repository, diff, title, description, event, head_sha, history)
-    live_head = post_review_summary(event, review, review_number=len(history["reviews"]) + 1)
-    errored = ERROR_MARKER in (review.get("summary") or "")
+    # Dismiss prior decisions for older commits upfront so an exception during review cannot retain a stale approval
+    same_head_dismiss = []
     for url, commit_id in dismiss_urls:
-        if not errored or not live_head or commit_id != live_head:  # dismiss stale heads even if this run errored
+        if commit_id != head_sha:
+            event.put(url, json={"message": "Superseded by new review"}, hard=True)
+        else:
+            same_head_dismiss.append((url, commit_id))
+    review = generate_pr_review(event.repository, diff, title, description, event, head_sha, history)
+    review_number = history.get("total_reviews", len(history["reviews"])) + 1
+    live_head = post_review_summary(event, review, review_number=review_number)
+    errored = ERROR_MARKER in (review.get("summary") or "")
+    for url, commit_id in same_head_dismiss:
+        if not errored or not live_head or commit_id != live_head:  # dismiss if review succeeded or head moved
             event.put(url, json={"message": "Superseded by new review"}, hard=True)
     if not errored:  # keep prior inline comments if this run errored
         for url in stale_comments:  # 404: already deleted by a person or run

@@ -59,20 +59,25 @@ runs:
     - name: Execute with retry
       shell: bash
       env:
-        # Note: Workflow env vars are automatically inherited.
-        RETRY_COMMANDS: ${{ inputs.run }}
-        RETRY_RUNNER_OS: ${{ runner.os }}
-        RETRY_TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
-        RETRY_RETRIES: ${{ inputs.retries }}
-        RETRY_DELAY_SECONDS: ${{ inputs.retry_delay_seconds }}
-        RETRY_BACKOFF: ${{ inputs.backoff }}
-        RETRY_JITTER: ${{ inputs.jitter }}
-        RETRY_SHELL: ${{ inputs.shell }}
+        # Note: Workflow env vars are automatically inherited; use internal names so caller RETRY_* vars stay intact.
+        _ULTRALYTICS_RETRY_COMMANDS: ${{ inputs.run }}
+        _ULTRALYTICS_RETRY_RUNNER_OS: ${{ runner.os }}
+        _ULTRALYTICS_RETRY_TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
+        _ULTRALYTICS_RETRY_RETRIES: ${{ inputs.retries }}
+        _ULTRALYTICS_RETRY_DELAY_SECONDS: ${{ inputs.retry_delay_seconds }}
+        _ULTRALYTICS_RETRY_BACKOFF: ${{ inputs.backoff }}
+        _ULTRALYTICS_RETRY_JITTER: ${{ inputs.jitter }}
+        _ULTRALYTICS_RETRY_SHELL: ${{ inputs.shell }}
       run: |
         set +e  # Don't exit on error - we handle errors manually
 
-        retries="$RETRY_RETRIES"; retry_delay="$RETRY_DELAY_SECONDS"; timeout_mins="$RETRY_TIMEOUT_MINUTES"
-        backoff="$RETRY_BACKOFF"; jitter="$RETRY_JITTER"; shell_type="$RETRY_SHELL"; exit_code=0
+        retry_commands="$_ULTRALYTICS_RETRY_COMMANDS"; retry_runner_os="$_ULTRALYTICS_RETRY_RUNNER_OS"
+        retries="$_ULTRALYTICS_RETRY_RETRIES"; retry_delay="$_ULTRALYTICS_RETRY_DELAY_SECONDS"
+        timeout_mins="$_ULTRALYTICS_RETRY_TIMEOUT_MINUTES"; backoff="$_ULTRALYTICS_RETRY_BACKOFF"
+        jitter="$_ULTRALYTICS_RETRY_JITTER"; shell_type="$_ULTRALYTICS_RETRY_SHELL"; exit_code=0
+        unset _ULTRALYTICS_RETRY_COMMANDS _ULTRALYTICS_RETRY_RUNNER_OS _ULTRALYTICS_RETRY_TIMEOUT_MINUTES \
+            _ULTRALYTICS_RETRY_RETRIES _ULTRALYTICS_RETRY_DELAY_SECONDS _ULTRALYTICS_RETRY_BACKOFF \
+            _ULTRALYTICS_RETRY_JITTER _ULTRALYTICS_RETRY_SHELL
 
         # Validate string and numeric inputs before arithmetic
         case "$backoff" in exponential|fixed) ;; *) echo "::error::Invalid backoff '$backoff'; must be 'exponential' or 'fixed'"; exit 1 ;; esac
@@ -88,7 +93,7 @@ runs:
         max_attempts=$((1 + 10#$retries))  # Initial run + retries
 
         retry_python_bin=""
-        if [ "$RETRY_RUNNER_OS" = "Windows" ]; then
+        if [ "$retry_runner_os" = "Windows" ]; then
             if [ "$shell_type" = "python" ] && ! retry_python_bin=$(command -v python || command -v python3); then
                 echo "::error::Python 3 is required for shell: python on this runner"; exit 1
             fi
@@ -96,14 +101,14 @@ runs:
             echo "::error::Python 3 is required for timeout supervision on this runner"; exit 1
         fi
 
-        if [ -z "${RETRY_COMMANDS//[[:space:]]/}" ]; then echo "::error::No commands provided to execute"; exit 1; fi
+        if [ -z "${retry_commands//[[:space:]]/}" ]; then echo "::error::No commands provided to execute"; exit 1; fi
         TEMP_SCRIPT=$(mktemp 2>/dev/null) || { echo "::error::Failed to create temporary file"; exit 1; }
         if [ "$shell_type" = "python" ]; then
             mv "$TEMP_SCRIPT" "${TEMP_SCRIPT}.py" && TEMP_SCRIPT="${TEMP_SCRIPT}.py" || { rm -f "$TEMP_SCRIPT"; echo "::error::Failed to rename temporary file"; exit 1; }
         fi
 
         trap 'rm -f "$TEMP_SCRIPT" "${TEMP_SCRIPT}.timeout"' EXIT
-        if ! printf '%s\n' "$RETRY_COMMANDS" > "$TEMP_SCRIPT"; then echo "::error::Failed to write temporary script"; exit 1; fi
+        if ! printf '%s\n' "$retry_commands" > "$TEMP_SCRIPT"; then echo "::error::Failed to write temporary script"; exit 1; fi
 
         while [ "$attempt" -le "$max_attempts" ]; do
             if [ "$attempt" -gt 1 ]; then
@@ -113,30 +118,34 @@ runs:
             # Execute the script with a deadline, terminating its process group and tracked descendants on timeout.
             timeout_marker="${TEMP_SCRIPT}.timeout"
             rm -f "$timeout_marker"
-            if [ "$RETRY_RUNNER_OS" = "Windows" ]; then
+            if [ "$retry_runner_os" = "Windows" ]; then
                 retry_python=""
                 [ "$shell_type" = "python" ] && retry_python=$(cygpath -w "$retry_python_bin")
-                RETRY_EXECUTABLE=$(cygpath -w "$BASH") \
-                RETRY_PYTHON="$retry_python" \
-                RETRY_SCRIPT=$(cygpath -w "$TEMP_SCRIPT") \
-                RETRY_SHELL_TYPE="$shell_type" \
-                RETRY_TIMEOUT_MARKER=$(cygpath -w "$timeout_marker") \
-                RETRY_TIMEOUT_SECONDS="$timeout_seconds" \
+                _ULTRALYTICS_RETRY_EXECUTABLE=$(cygpath -w "$BASH") \
+                _ULTRALYTICS_RETRY_PYTHON="$retry_python" \
+                _ULTRALYTICS_RETRY_SCRIPT=$(cygpath -w "$TEMP_SCRIPT") \
+                _ULTRALYTICS_RETRY_SHELL_TYPE="$shell_type" \
+                _ULTRALYTICS_RETRY_TIMEOUT_MARKER=$(cygpath -w "$timeout_marker") \
+                _ULTRALYTICS_RETRY_TIMEOUT_SECONDS="$timeout_seconds" \
                 powershell.exe -NoProfile -Command '
+        $exe = $env:_ULTRALYTICS_RETRY_EXECUTABLE; $py = $env:_ULTRALYTICS_RETRY_PYTHON
+        $script = $env:_ULTRALYTICS_RETRY_SCRIPT; $shellType = $env:_ULTRALYTICS_RETRY_SHELL_TYPE
+        $marker = $env:_ULTRALYTICS_RETRY_TIMEOUT_MARKER; $timeoutSecs = [int]$env:_ULTRALYTICS_RETRY_TIMEOUT_SECONDS
+        Remove-Item Env:_ULTRALYTICS_RETRY_* -ErrorAction SilentlyContinue
         $startInfo = New-Object System.Diagnostics.ProcessStartInfo
-        if ($env:RETRY_SHELL_TYPE -eq "python") {
-            $startInfo.FileName = $env:RETRY_PYTHON
-            $startInfo.Arguments = "`"$env:RETRY_SCRIPT`""
+        if ($shellType -eq "python") {
+            $startInfo.FileName = $py
+            $startInfo.Arguments = "`"$script`""
         } else {
-            $startInfo.FileName = $env:RETRY_EXECUTABLE
-            $startInfo.Arguments = "-eo pipefail `"$env:RETRY_SCRIPT`""
+            $startInfo.FileName = $exe
+            $startInfo.Arguments = "-eo pipefail `"$script`""
         }
         $startInfo.UseShellExecute = $false
         $process = New-Object System.Diagnostics.Process
         $process.StartInfo = $startInfo
         [void]$process.Start()
-        if (-not $process.WaitForExit([int]$env:RETRY_TIMEOUT_SECONDS * 1000)) {
-            [System.IO.File]::WriteAllText($env:RETRY_TIMEOUT_MARKER, "")
+        if (-not $process.WaitForExit($timeoutSecs * 1000)) {
+            [System.IO.File]::WriteAllText($marker, "")
             $allProcesses = @(Get-CimInstance Win32_Process)
             $visited = @($process.Id)
             $descendants = @()
