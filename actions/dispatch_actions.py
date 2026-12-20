@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-import os
 import re
 from datetime import datetime, timezone
 
@@ -22,52 +20,25 @@ WORKFLOW_FILES = {
 
 
 def get_pr_branch(event) -> tuple[str, str | None]:
-    """Gets the PR branch name, creating temp branch for forks, returning (branch, temp_branch_to_delete)."""
-    import subprocess
-    import tempfile
-
+    """Gets the PR branch name, creating a temp branch from the PR head SHA for forks."""
     pr_number = event.event_data["issue"]["number"]
     pr_data = event.get_repo_data(f"pulls/{pr_number}")
     head = pr_data.get("head", {})
 
     # Check if PR is from a fork (including deleted forks, where head["repo"] is None)
     if (head.get("repo") or {}).get("id") != pr_data["base"]["repo"]["id"]:
-        # Create temp branch in base repo from GitHub's immutable PR ref (works for private and deleted forks too)
+        if not (head_sha := head.get("sha")):
+            raise ValueError(f"Could not determine head SHA for PR #{pr_number}")
         temp_branch = f"temp-ci-{pr_number}"  # stable per PR so CI concurrency groups can supersede older runs
-        base_repo = event.repository
-        token = event.token
-        if not token:
-            raise ValueError("A GitHub token is required to push the temporary branch")
-
-        auth = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-        git_env = {
-            **os.environ,
-            "GIT_CONFIG_COUNT": "1",
-            "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
-            "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {auth}",
-        }
-        base_url = f"https://github.com/{base_repo}.git"
-
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            repo_dir = os.path.join(tmp_dir, "repo")
-            cmds = (
-                (["git", "clone", "--depth", "1", base_url, repo_dir], None),
-                (["git", "fetch", "origin", f"refs/pull/{pr_number}/head:refs/heads/{temp_branch}"], repo_dir),
-                (["git", "push", "--force", "origin", temp_branch], repo_dir),
-            )
-            try:
-                for cmd, cwd in cmds:
-                    subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, env=git_env)
-            except subprocess.CalledProcessError as e:
-                stderr = (
-                    (e.stderr.decode(errors="replace") if e.stderr else "No stderr output")
-                    .replace(token, "***TOKEN***")
-                    .replace(auth, "***TOKEN***")
-                )
-                raise RuntimeError(
-                    f"Failed to create tmp branch from fork (exit code {e.returncode}): {stderr}"
-                ) from None
-
+        refs_url = f"{GITHUB_API_URL}/repos/{event.repository}/git/refs"
+        response = event.post(
+            refs_url,
+            json={"ref": f"refs/heads/{temp_branch}", "sha": head_sha},
+            expected_status=[201, 422],
+            hard=True,
+        )
+        if response.status_code == 422:  # leftover temp branch from an interrupted run: force-update to head_sha
+            event.patch(f"{refs_url}/heads/{temp_branch}", json={"sha": head_sha, "force": True}, hard=True)
         return temp_branch, temp_branch
 
     if not head.get("ref"):

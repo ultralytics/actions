@@ -189,8 +189,8 @@ REDIRECT_END_REJECT_PATTERNS = (  # (destination pattern, reject only when the s
     (re.compile(r"^https?://[^/?#]+/[^/?#]*(?:/[^/?#]*)*?/([^/?#]+)/\1(?=[/?#]|$)"), True),  # duplicated segment
 )
 CODE_PATTERN = re.compile(
-    r"^[ \t>]*(`{3,})[^`\n]*\n.*?^[ \t>]*\1`*[ \t]*$"
-    r"|^[ \t>]*(~{3,})[^\n]*\n.*?^[ \t>]*\2~*[ \t]*$"
+    r"^[ \t>]*(`{3,})[^`\n]*\n.*?^[ \t>]*\1`*[ \t]*\r?$"
+    r"|^[ \t>]*(~{3,})[^\n]*\n.*?^[ \t>]*\2~*[ \t]*\r?$"
     r"|\\[\\`]"
     r"|(?<!`)(`+)(?!`)[^\n]+?(?<!`)\3(?!`)",
     re.DOTALL | re.MULTILINE,
