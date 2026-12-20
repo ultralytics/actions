@@ -11,7 +11,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 from actions.utils import COMMON_EXCLUDED_DIRS
-from actions.utils.common_utils import ATX_HEADING, SETEXT_UNDERLINE, THEMATIC_BREAK, iter_markdown_fences
+from actions.utils.common_utils import ATX_HEADING, SETEXT_UNDERLINE, THEMATIC_BREAK, markdown_block_lines
 
 URLS = {"https", "http", "ftp"}
 SECTIONS = (
@@ -38,7 +38,7 @@ SECTION_ALIASES = {
     "Reference": "References",
 }
 LIST_RX = re.compile(
-    r"""^(\s*)(?:[-*•]\s+|(?:\d+|[A-Za-z]|x{1,3}(?:ix|iv|v?i{0,3})|ix|iv|vi{1,3}|i{2,3}|X{1,3}(?:IX|IV|V?I{0,3})|IX|IV|VI{1,3}|I{2,3})[\.\)]\s+)"""
+    r"""^(\s*)(?:[-*+•]\s+|(?:\d+|[A-Za-z]|x{1,3}(?:ix|iv|v?i{0,3})|ix|iv|vi{1,3}|i{2,3}|X{1,3}(?:IX|IV|V?I{0,3})|IX|IV|VI{1,3}|I{2,3})[\.\)]\s+)"""
 )
 TABLE_RX = re.compile(r"^\s*\|.*\|\s*$")
 TABLE_RULE_RX = re.compile(r"^\s*[:\-\|\s]{3,}$")
@@ -123,9 +123,17 @@ def is_list_item(s: str) -> bool:
     return bool(LIST_RX.match(s.lstrip()))
 
 
-def _fenced_lines(lines: list[str]) -> set[int]:
-    """Return 0-based line indices inside Markdown fenced code blocks."""
-    return {k for start, end, *_ in iter_markdown_fences(lines, max_indent=None) for k in range(start, end + 1)}
+def _markdown_blocks(lines: list[str], indent: int = 0) -> tuple[set[int], set[int], set[int]]:
+    """Return `(fenced, tables, html)` 0-based line indices after stripping leading `indent`."""
+    pad = " " * indent
+    base = (
+        indent
+        if indent and any(s.startswith(pad) for s in lines)
+        else min((len(s) - len(s.lstrip(" ")) for s in lines if s.strip()), default=0)
+    )
+    pad = " " * base
+    dedented = [s[base:] if base and s.startswith(pad) else s for s in lines]
+    return markdown_block_lines(dedented, max_indent=None)
 
 
 def _is_markdown_block(s: str) -> bool:
@@ -196,7 +204,7 @@ def emit_paragraphs(
     list_base: int | None = None
     literal_base: int | None = None
     pre_indent = indent if block_indent is None else block_indent
-    fenced = _fenced_lines(src)
+    fenced, tables, html = _markdown_blocks(src, indent=indent)
 
     def flush():
         """Flush buffered paragraph with wrapping."""
@@ -222,7 +230,7 @@ def emit_paragraphs(
         if is_doctest_prompt(s):
             flush()
             in_doctest = True
-        if in_doctest or is_table_like(s) or is_tree_like(s) or _is_markdown_block(s):
+        if in_doctest or idx in tables or idx in html or is_table_like(s) or is_tree_like(s) or _is_markdown_block(s):
             flush()
             out.append(s.rstrip())
             continue
@@ -271,19 +279,20 @@ def parse_sections(text: str, indent: int = 0) -> dict[str, list[str]]:
         if indent and lines and lines[0] and not lines[0].startswith(" ")
         else lines
     )
-    fenced = _fenced_lines(scan_lines)
-    if 0 in fenced and scan_lines is not lines:
+    fenced, _, html = _markdown_blocks(scan_lines, indent=indent)
+    protected = fenced | html
+    if 0 in protected and scan_lines is not lines:
         lines[0] = scan_lines[0]
     for idx, raw in enumerate(lines):
         line = raw.rstrip("\n")
-        in_fence = idx in fenced
-        if in_fence and cur == "summary":
+        in_protected = idx in protected
+        if in_protected and cur == "summary":
             cur = "description"
-        if not in_fence and (h := header_name(line)):
+        if not in_protected and (h := header_name(line)):
             cur = h
             continue
         if not line.strip():
-            if not in_fence and cur == "summary" and parts["summary"]:
+            if not in_protected and cur == "summary" and parts["summary"]:
                 cur = "description"
             if parts[cur]:
                 parts[cur].append("")
@@ -332,14 +341,15 @@ def format_structured_block(lines: list[str], width: int, base: int) -> list[str
             continue
         # Join continuation lines that aren't new paragraphs into desc
         parts = [desc] if desc else []
-        fenced = _fenced_lines(item)
+        fenced, tables, html = _markdown_blocks(item[1:], indent=cont + 4)
+        protected = fenced | tables | html
         tail, i = [], 1
         while i < len(item):
             line = item[i].strip()
             if (
                 not line
                 or is_list_item(item[i])
-                or i in fenced
+                or (i - 1) in protected
                 or is_table_like(item[i])
                 or is_doctest_prompt(item[i])
                 or _is_markdown_block(item[i])

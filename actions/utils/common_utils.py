@@ -346,6 +346,18 @@ def _html_block_close_end(line: str, closer: re.Pattern | str) -> int:
     return (idx + len(closer)) if (idx := line.find(closer)) != -1 else -1
 
 
+def markdown_block_lines(lines: list[str], max_indent: int | None = None) -> tuple[set[int], set[int], set[int]]:
+    """Return `(fenced, tables, html)` 0-based line-index sets for Markdown blocks in `lines`."""
+    fences: list = []
+    table_lines: set[int] = set()
+    html_lines: set[int] = set()
+    state = _BlockState(max_indent=max_indent, fences=fences)
+    for k, line in enumerate(lines):
+        state.step(line, k, None, table_lines, html_lines)
+    state.flush(len(lines) - 1)
+    return {k for start, end, *_ in fences for k in range(start, end + 1)}, table_lines, html_lines
+
+
 def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
     """Yield `(start, end, prefix, indent, marker, tag, close)` for each fenced block in `lines`."""
     fences: list = []
@@ -585,6 +597,8 @@ class _BlockState:
                 return
             elif self.html_closer == "<!--":
                 self.in_para = self.prev_pipe = self.in_table = False
+                if lines is None and raw_html_lines is not None:
+                    raw_html_lines.add(k)
                 if (pos := line.find("-->")) == -1:
                     if lines is not None:
                         lines[k] = " " * len(line)
@@ -601,6 +615,8 @@ class _BlockState:
                 return
             else:
                 self.in_para = self.prev_pipe = self.in_table = False
+                if lines is None and raw_html_lines is not None:
+                    raw_html_lines.add(k)
                 if (pos := _html_block_close_end(line, self.html_closer)) != -1:
                     if lines is not None:
                         lines[k] = " " * pos + line[pos:]
@@ -718,6 +734,8 @@ class _BlockState:
                     raw_html_lines.add(k)
                 self.html_closer, self.html_col = "", container_col
             elif closer == "<!--":
+                if lines is None and raw_html_lines is not None:
+                    raw_html_lines.add(k)
                 html_start = line.find("<!--")
                 if (open_idx := _unclosed_html_comment(line[html_start:])) != -1:
                     if lines is not None:
@@ -726,12 +744,16 @@ class _BlockState:
                 else:
                     self.can_indent = True
             elif (pos := _html_block_close_end(line, closer)) != -1:
+                if lines is None and raw_html_lines is not None:
+                    raw_html_lines.add(k)
                 if lines is not None:
                     lines[k] = " " * pos + line[pos:]
                     if lines[k].strip() and raw_html_lines is not None:
                         raw_html_lines.add(k)
                 self.can_indent = True
             else:
+                if lines is None and raw_html_lines is not None:
+                    raw_html_lines.add(k)
                 if lines is not None:
                     lines[k] = " " * len(line)
                 self.html_closer, self.html_col = closer, container_col

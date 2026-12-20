@@ -12,28 +12,36 @@ import requests
 
 _VERSION_RE = re.compile(
     r"^(\d+)\.(\d+)(?:\.(\d+))?"
-    r"(?P<pre>(?:[._]?(?:alpha|beta|preview|pre|rc|a|b|c)\d*(?:[._-]?dev\d*)?|[._]?dev\d*|"
+    r"(?P<pre>(?:[._]?(?:alpha|beta|preview|pre|rc|a|b|c)\d*|"
     r"-(?:(?:alpha|beta|preview|pre|rc|dev)(?:[0-9.-][0-9A-Za-z.-]*)?|(?:a|b|c)\d+(?:[.-][0-9A-Za-z.-]*)?)))?"
+    r"(?P<post>[._-]?(?:post|rev|r)\d*)?"
+    r"(?P<dev>[._-]?dev\d*)?"
     r"(?:\+[0-9A-Za-z.-]+)?$",
     re.IGNORECASE,
 )
 
 
-def _parse_version_triple(version: str) -> tuple[tuple[int, int, int], bool] | None:
-    """Return ((major, minor, patch), is_prerelease) for a recognized final or prerelease version string."""
+def _parse_version_triple(version: str) -> tuple[tuple[int, int, int], bool, bool] | None:
+    """Return ((major, minor, patch), is_prerelease, is_postrelease) for a recognized version string."""
     if not (m := _VERSION_RE.match(version.strip())):
         return None
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)), bool(m.group("pre"))
+    is_post = bool(m.group("post"))
+    # A bare .devN is a prerelease of the base version, whereas .postN.devM is after the base release (PEP 440)
+    is_pre = bool(m.group("pre") or (m.group("dev") and not is_post))
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)), is_pre, is_post
 
 
 def should_publish(local_version, remote_version):
     """Determine if version should be published based on semver rules."""
     if not remote_version:
         return True  # possible first release
-    local, remote = _parse_version_triple(local_version), _parse_version_triple(remote_version)
-    if not local or not remote or local[1]:
+    local = _parse_version_triple(local_version)
+    if not local or local[1] or local[2]:
         return False
-    local_ver, (remote_ver, remote_pre) = local[0], remote
+    remote = _parse_version_triple(remote_version)
+    if not remote:
+        raise ValueError(f"Unsupported remote version format: {remote_version!r}")
+    local_ver, (remote_ver, remote_pre, _) = local[0], remote
     major_diff, minor_diff, patch_diff = [a - b for a, b in zip(local_ver, remote_ver)]
     return (
         (remote_pre and local_ver == remote_ver)  # final release replacing a pre-release
