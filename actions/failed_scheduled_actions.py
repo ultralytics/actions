@@ -225,11 +225,9 @@ def run(repo_filter=None):
     report = format_report(
         collect_failed_actions(
             org,
-            visibility=os.getenv("VISIBILITY", "public"),
-            repo_visibility=os.getenv("REPO_VISIBILITY"),
             max_run_pages=max_run_pages,
             days=days,
-            repo_filter=repo_filter,
+            repo_filter=get_repo_filter() if repo_filter is None else repo_filter,
         ),
         org,
     )

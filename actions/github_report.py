@@ -338,7 +338,7 @@ def run_pr_report(repo_filter=None):
     """Write open PR and optional auto-merge reports to stdout and the GitHub step summary."""
     org = os.getenv("ORG", "ultralytics")
     repos, visibility = collect_repos(
-        org, os.getenv("VISIBILITY", "public"), os.getenv("REPO_VISIBILITY"), repo_filter=repo_filter
+        org, repo_filter=failed_scheduled_actions.get_repo_filter() if repo_filter is None else repo_filter
     )
     print(f"🔍 Scanning {visibility} repositories in {org} organization...")
     report = format_pr_report(collect_open_prs(org, repos) if repos else [], repos, visibility, org)
