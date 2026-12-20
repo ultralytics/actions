@@ -248,12 +248,16 @@ def emit_paragraphs(
             if stripped.endswith("::"):
                 literal_base = lead
             continue
-        if is_indented_block_line(s, pre_indent) or (not buf and list_base is None and lead >= pre_indent + 2):
+        if list_base is not None and lead > list_base:
+            target = (list_indent + lead - list_base) if list_indent is not None else lead
+            if lead >= list_base + 4:
+                flush()
+                out.append(" " * target + stripped)
+                continue
+        elif is_indented_block_line(s, pre_indent) or (not buf and list_base is None and lead >= pre_indent + 2):
             flush()
             out.append(s.rstrip())
             continue
-        if list_base is not None and lead > list_base:
-            target = (list_indent + lead - list_base) if list_indent is not None else lead
         else:
             list_base = None
             target = indent

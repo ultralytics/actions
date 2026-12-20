@@ -1030,8 +1030,15 @@ def run_review(event: Action, pr_title: str | None = None, pr_description: str |
             same_head_dismiss.append((url, commit_id))
     review = generate_pr_review(event.repository, diff, title, description, event, head_sha, history)
     review_number = history.get("total_reviews", len(history["reviews"])) + 1
-    live_head = post_review_summary(event, review, review_number=review_number)
     errored = ERROR_MARKER in (review.get("summary") or "")
+    # Dismiss same-head approvals before publishing if the review is non-approving so a failed POST cannot keep one
+    if not errored and (
+        review.get("comments") or review.get("diff_truncated") or getattr(event, "_diff_incomplete", False)
+    ):
+        for url, _ in same_head_dismiss:
+            event.put(url, json={"message": "Superseded by new review"}, hard=True)
+        same_head_dismiss = []
+    live_head = post_review_summary(event, review, review_number=review_number)
     for url, commit_id in same_head_dismiss:
         if not errored or not live_head or commit_id != live_head:  # dismiss if review succeeded or head moved
             event.put(url, json={"message": "Superseded by new review"}, hard=True)

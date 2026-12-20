@@ -10,20 +10,28 @@ from pathlib import Path
 
 import requests
 
-_VERSION_RE = re.compile(
+_PEP440_RE = re.compile(
     r"^(\d+)\.(\d+)(?:\.(\d+))?"
-    r"(?P<pre>(?:[._]?(?:alpha|beta|preview|pre|rc|a|b|c)\d*|"
-    r"-(?:(?:alpha|beta|preview|pre|rc|dev)(?:[0-9.-][0-9A-Za-z.-]*)?|(?:a|b|c)\d+(?:[.-][0-9A-Za-z.-]*)?)))?"
-    r"(?P<post>[._-]?(?:post|rev|r)\d*)?"
-    r"(?P<dev>[._-]?dev\d*)?"
+    r"(?P<pre>[._-]?(?:alpha|beta|preview|pre|rc|a|b|c)(?:[._-]?\d+)?)?"
+    r"(?P<post>[._-]?(?:post|rev|r)(?:[._-]?\d+)?)?"
+    r"(?P<dev>[._-]?dev(?:[._-]?\d+)?)?"
     r"(?:\+[0-9A-Za-z.-]+)?$",
     re.IGNORECASE,
 )
+_SEMVER_RE = re.compile(
+    r"^(\d+)\.(\d+)\.(\d+)"
+    r"(?P<pre>-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
+)
 
 
-def _parse_version_triple(version: str) -> tuple[tuple[int, int, int], bool, bool] | None:
-    """Return ((major, minor, patch), is_prerelease, is_postrelease) for a recognized version string."""
-    if not (m := _VERSION_RE.match(version.strip())):
+def _parse_version_triple(version: str, semver: bool = False) -> tuple[tuple[int, int, int], bool, bool] | None:
+    """Return ((major, minor, patch), is_prerelease, is_postrelease) under PEP 440 (PyPI) or SemVer 2.0 (pub.dev)."""
+    if semver:
+        if not (m := _SEMVER_RE.match(version.strip())):
+            return None
+        return (int(m.group(1)), int(m.group(2)), int(m.group(3))), bool(m.group("pre")), False
+    if not (m := _PEP440_RE.match(version.strip())):
         return None
     is_post = bool(m.group("post"))
     # A bare .devN is a prerelease of the base version, whereas .postN.devM is after the base release (PEP 440)
@@ -31,14 +39,14 @@ def _parse_version_triple(version: str) -> tuple[tuple[int, int, int], bool, boo
     return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)), is_pre, is_post
 
 
-def should_publish(local_version, remote_version):
+def should_publish(local_version, remote_version, *, semver: bool = False):
     """Determine if version should be published based on semver rules."""
     if not remote_version:
         return True  # possible first release
-    local = _parse_version_triple(local_version)
+    local = _parse_version_triple(local_version, semver=semver)
     if not local or local[1] or local[2]:
         return False
-    remote = _parse_version_triple(remote_version)
+    remote = _parse_version_triple(remote_version, semver=semver)
     if not remote:
         raise ValueError(f"Unsupported remote version format: {remote_version!r}")
     local_ver, (remote_ver, remote_pre, _) = local[0], remote
@@ -51,7 +59,9 @@ def should_publish(local_version, remote_version):
     )
 
 
-def _compare_registry_version(local_version: str, registry: str, url: str, key_path: tuple[str, ...]):
+def _compare_registry_version(
+    local_version: str, registry: str, url: str, key_path: tuple[str, ...], *, semver: bool = False
+):
     """Compare local semver version against a package registry JSON endpoint."""
     if not re.match(r"^\d+\.\d+\.\d+$", local_version):
         print(f"WARNING: Incorrect version pattern: {local_version}")
@@ -66,7 +76,7 @@ def _compare_registry_version(local_version: str, registry: str, url: str, key_p
         if not (remote_version := data):
             raise ValueError(f"{registry} returned an empty version")
     print(f"Local: {local_version}, {registry}: {remote_version or 'Not Found'}")
-    return local_version, remote_version, should_publish(local_version, remote_version)
+    return local_version, remote_version, should_publish(local_version, remote_version, semver=semver)
 
 
 def check_pypi_version(pyproject_toml="pyproject.toml"):
@@ -115,5 +125,5 @@ def check_pubdev_version(pubspec_yaml="pubspec.yaml"):
     package_name = _pubspec_field(content, "name")
     local_version = _pubspec_field(content, "version")
     return _compare_registry_version(
-        local_version, "pub.dev", f"https://pub.dev/api/packages/{package_name}", ("latest", "version")
+        local_version, "pub.dev", f"https://pub.dev/api/packages/{package_name}", ("latest", "version"), semver=True
     )

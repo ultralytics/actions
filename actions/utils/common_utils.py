@@ -220,9 +220,6 @@ INLINE_LINK_DEST = re.compile(
     r"\]\((?:<[^<>\r\n]*>|(?:[^\s()<>]|\([^\s()<>]*\))+)(?:[ \t]+(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|\([^()\r\n]*\)))?\)"
 )
 ATX_HEADING = re.compile(r"^(?: {0,3}|[ ]*(?:[-*+]|\d{1,9}[.)]) {1,4})#{1,6}(?:[ \t]|$)")
-BLOCK_START = re.compile(
-    r"^(?:[ \t]*$| {0,3}(?:>|#{1,6}(?:[ \t]|$)|(?:(?:=+|-{1,2})[ \t]*|(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$)|[ ]*(?:[-*+]|\d{1,9}[.)])[ ]+)"
-)
 ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 URL_PATTERN = re.compile(
     r"\[(?P<md_text>[^]]+)]\((?P<md_url>[^)\s]+)(?:\s+\"[^\"]*\")?\)"  # Markdown links [text](url "title")
@@ -444,14 +441,18 @@ def _html_container_end(text: str, start: int, tag: str, limit: int) -> int:
 
 
 def _inline_block_end(
-    text: str, pos: int, line_starts: list[int], table_lines: set[int], raw_html_lines: set[int]
+    text: str,
+    pos: int,
+    line_starts: list[int],
+    table_lines: set[int],
+    raw_html_lines: set[int],
+    para_cont_lines: set[int],
 ) -> int:
     """Return exclusive end index of the CommonMark inline block (table cell, heading, or paragraph) containing `pos`."""
     n = len(text)
-    ls = text.rfind("\n", 0, pos) + 1
     nl = text.find("\n", pos)
     le = nl if nl != -1 else n
-    ln = bisect.bisect_right(line_starts, pos) - 1 if line_starts else -1
+    ln = bisect.bisect_right(line_starts, pos) - 1
     if ln in table_lines:
         p = pos
         while p < le:
@@ -462,21 +463,11 @@ def _inline_block_end(
                 return p
             p += 1
         return le
-    if ln in raw_html_lines:
-        while nl != -1 and (ln + 1) in raw_html_lines:
-            ln += 1
-            nl = text.find("\n", nl + 1)
-        return nl if nl != -1 else n
-    if ATX_HEADING.match(text[ls:le].rstrip("\r")):
-        return le
-    while nl != -1:
+    cont = raw_html_lines if ln in raw_html_lines else para_cont_lines
+    while nl != -1 and (ln + 1) in cont:
         ln += 1
-        next_nl = text.find("\n", nl + 1)
-        end = next_nl if next_nl != -1 else n
-        if ln in table_lines or ln in raw_html_lines or BLOCK_START.match(text[nl + 1 : end].rstrip("\r")):
-            return nl
-        nl = next_nl
-    return n
+        nl = text.find("\n", nl + 1)
+    return nl if nl != -1 else n
 
 
 def _unclosed_html_comment(line: str) -> int:
@@ -559,6 +550,7 @@ class _BlockState:
         lines: list[str] | None = None,
         table_lines: set[int] | None = None,
         raw_html_lines: set[int] | None = None,
+        para_cont_lines: set[int] | None = None,
         depth: int = 0,
         prefix: str = "",
     ) -> None:
@@ -659,6 +651,8 @@ class _BlockState:
                 and not _breaks_lazy(expanded, rel, rem_base)
                 and not (self.prev_pipe and _is_table_delim(rel))
             ):
+                if para_cont_lines is not None:
+                    para_cont_lines.add(k)
                 self.prev_pipe = "|" in rel
                 return
             while self.list_cols and lead < self.list_cols[-1]:
@@ -797,6 +791,8 @@ class _BlockState:
             self.can_indent = True
             return
 
+        if prev_in_para and not off and para_cont_lines is not None:
+            para_cont_lines.add(k)
         self.in_para = True
         self.prev_pipe = "|" in rel_content
 
@@ -806,16 +802,15 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
     if not text:
         return ""
     lines = text.split("\n")
-    state, table_lines, raw_html_lines = _BlockState(), set(), set()
+    state, table_lines, raw_html_lines, para_cont_lines = _BlockState(), set(), set(), set()
     for k in range(len(lines)):
-        state.step(lines[k], k, lines, table_lines, raw_html_lines)
+        state.step(lines[k], k, lines, table_lines, raw_html_lines, para_cont_lines)
     joined = "\n".join(lines)
     line_starts: list[int] = []
-    if table_lines or raw_html_lines:
-        pos = 0
-        for line in lines:
-            line_starts.append(pos)
-            pos += len(line) + 1
+    pos = 0
+    for line in lines:
+        line_starts.append(pos)
+        pos += len(line) + 1
     chars, i, n, block_limit = list(joined), 0, len(joined), -1
 
     def _blank(start: int, stop: int) -> None:
@@ -836,7 +831,9 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                 span_limit = nl if nl != -1 else n
             else:
                 if i >= block_limit:
-                    block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines)
+                    block_limit = _inline_block_end(
+                        joined, i, line_starts, table_lines, raw_html_lines, para_cont_lines
+                    )
                 span_limit = block_limit
             nxt, matched_end = _close_code_span(joined, i, span_limit)
             if matched_end and (inline_code or "\n" in joined[i:matched_end]):
@@ -845,7 +842,7 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
             continue
         if joined.startswith("<!--", i):
             if i >= block_limit:
-                block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines)
+                block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines, para_cont_lines)
             in_raw = _in_raw_html(i)
             if (end := joined.find("-->", i + 4, n if in_raw else block_limit)) != -1:
                 _blank(i, end + 3)
@@ -858,7 +855,7 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
             continue
         if chars[i] == "<":
             if i >= block_limit:
-                block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines)
+                block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines, para_cont_lines)
             tag_end, open_tag = _html_tag_end(joined, i, block_limit)
             if tag_end:
                 if open_tag in HTML_MASKED_CLOSE:
@@ -878,7 +875,7 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                 i += 1
                 continue
             if i >= block_limit:
-                block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines)
+                block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines, para_cont_lines)
             if m := INLINE_LINK_DEST.match(joined, i, block_limit):
                 if inline_code:
                     _blank(i + 1, m.end())
