@@ -6,9 +6,9 @@ import re
 
 from actions.utils import Action
 
-# Matches: `uses: owner/repo@ref` or `uses: owner/repo/path@ref` with optional `# comment`
+# Matches: `uses: owner/repo@ref` or `uses: owner/repo/path@ref` with optional `# comment` (handles LF and CRLF)
 USES_PATTERN = re.compile(
-    r"^(?P<indent>\s*-?\s*uses:\s*)(?P<action>[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._/-]*)?)@(?P<ref>\S+?)(?P<comment>\s+#\s*.+)?$",
+    r"^(?P<indent>[ \t]*-?[ \t]*uses:[ \t]*)(?P<action>[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._/-]*)?)@(?P<ref>[^\s#]+?)(?P<comment>[ \t]+#[^\r\n]*)?[ \t]*(?=\r?$)",
     re.MULTILINE,
 )
 
@@ -62,10 +62,12 @@ def get_latest_release(action, client, cache):
     r = client.get(f"https://api.github.com/repos/{repo}/releases/latest")
     if r.status_code != 200:
         print(f"  Could not resolve latest version for {repo}")
+        cache[repo] = None
         return None
 
     tag = r.json().get("tag_name", "")
     if not tag or not is_stable_patch(tag):
+        cache[repo] = None
         return None
 
     # Resolve tag to commit SHA (handles annotated tags)
@@ -105,6 +107,10 @@ def compute_update(current_ref, comment, latest):
 
     if is_sha(current_ref):
         if not latest_sha or current_ref == latest_sha:
+            return None
+        # Never downgrade a SHA pin when an older-major maintenance release becomes /releases/latest
+        current_tag = ref_version(current_ref, comment)
+        if parse_version(current_tag) and not is_newer_version(current_tag, latest_tag):
             return None
         return latest_sha, f" # {latest_tag}"
 
@@ -175,7 +181,15 @@ def get_open_pr_titles(org, repo, client):
     return {pr["title"] for pr in prs}
 
 
-def create_pr(org, repo, title, file_updates, client):
+def _error_message(response):
+    """Extract an error message from a GitHub response without crashing on non-JSON 5xx pages."""
+    try:
+        return response.json().get("message", "")
+    except ValueError:
+        return f"HTTP {response.status_code}: {response.text[:200]}"
+
+
+def create_pr(org, repo, title, file_updates, client, branch_slug=None):
     """Create a PR with a single commit updating one or more files using the Git Data API."""
     api = f"https://api.github.com/repos/{org}/{repo}"
 
@@ -208,7 +222,7 @@ def create_pr(org, repo, title, file_updates, client):
     # Create tree
     r = client.post(f"{api}/git/trees", json={"base_tree": base_tree_sha, "tree": tree_entries})
     if r.status_code not in (200, 201):
-        print(f"    Failed to create tree: {r.json().get('message', '')}")
+        print(f"    Failed to create tree: {_error_message(r)}")
         return None
     tree_sha = r.json()["sha"]
 
@@ -218,16 +232,18 @@ def create_pr(org, repo, title, file_updates, client):
         json={"message": title, "tree": tree_sha, "parents": [base_sha]},
     )
     if r.status_code not in (200, 201):
-        print(f"    Failed to create commit: {r.json().get('message', '')}")
+        print(f"    Failed to create commit: {_error_message(r)}")
         return None
     commit_sha = r.json()["sha"]
 
-    # Create branch pointing to the commit
-    slug = re.sub(r"[^a-zA-Z0-9]+", "-", title).strip("-").lower()[:60]
+    # Create (or update stale closed-PR) branch pointing to the commit
+    slug = re.sub(r"[^a-zA-Z0-9]+", "-", branch_slug or title).strip("-").lower()[:60].strip("-")
     branch = f"dependabot/github_actions/{slug}"
     r = client.post(f"{api}/git/refs", json={"ref": f"refs/heads/{branch}", "sha": commit_sha})
+    if r.status_code == 422:  # leftover branch from a previously closed/merged PR; safe since no open PR exists
+        r = client.patch(f"{api}/git/refs/heads/{branch}", json={"sha": commit_sha, "force": True})
     if r.status_code not in (200, 201):
-        print(f"    Failed to create branch: {r.json().get('message', '')}")
+        print(f"    Failed to create branch: {_error_message(r)}")
         return None
 
     # Create PR
@@ -251,7 +267,8 @@ def create_pr(org, repo, title, file_updates, client):
     )
     if r.status_code in (200, 201):
         return r.json().get("html_url")
-    print(f"    Failed to create PR: {r.json().get('message', '')}")
+    print(f"    Failed to create PR: {_error_message(r)}")
+    client.delete(f"{api}/git/refs/heads/{branch}")  # clean up orphaned branch
     return None
 
 
@@ -261,8 +278,7 @@ def run():
     org = os.getenv("ORG", "ultralytics")
 
     if not token:
-        print("Error: GH_TOKEN or GITHUB_TOKEN required")
-        return
+        raise RuntimeError("GH_TOKEN or GITHUB_TOKEN is required")
     client = Action(token=token, event_data={}, verbose=False)
 
     # Build visibility filter from env vars (all on by default)
@@ -331,7 +347,11 @@ def run():
             continue
 
         # Phase 2: create one PR per action update
-        open_titles = get_open_pr_titles(org, repo_name, client)
+        try:
+            open_titles = get_open_pr_titles(org, repo_name, client)
+        except Exception as e:
+            print(f"  ⚠️  Skipping {org}/{repo_name} (failed to list open PRs: {e})")
+            continue
 
         for (action_repo, new_ref), info in updates.items():
             title = make_pr_title(action_repo, new_ref, info["new_comment"], info["old_versions"])
@@ -351,7 +371,8 @@ def run():
                 file_updates[path] = content[:start] + new_line + content[end:]
                 print(f"  {path}: {action} -> {nref}{ncomment}")
 
-            pr_url = create_pr(org, repo_name, title, list(file_updates.items()), client)
+            branch_slug = f"{action_repo}-{ref_version(new_ref, info['new_comment'])}"
+            pr_url = create_pr(org, repo_name, title, list(file_updates.items()), client, branch_slug=branch_slug)
             if pr_url:
                 print(f"    ✅ Created PR: {pr_url}")
                 summary.append(f"- ✅ [{org}/{repo_name}]({pr_url}): {title}")
@@ -360,13 +381,16 @@ def run():
             else:
                 print("    ❌ Failed to create PR")
 
+    cached_count = sum(v is not None for v in cache.values())
     print(f"\n📊 Done! Created {total_prs_created} PRs | Skipped {total_prs_skipped} (already open)")
-    print(f"Cached {len(cache)} action versions (saved ~{max(0, len(repos) * len(cache) - len(cache))} API lookups)")
+    print(
+        f"Cached {cached_count} action versions (saved ~{max(0, len(repos) * cached_count - cached_count)} API lookups)"
+    )
 
     if summary_file := os.getenv("GITHUB_STEP_SUMMARY"):
         lines = [
             "# 🔄 Dependabot - Update GitHub Actions\n",
-            f"**Repos scanned:** {len(repos)} | **PRs created:** {total_prs_created} | **Skipped:** {total_prs_skipped} | **Actions cached:** {len(cache)}\n",
+            f"**Repos scanned:** {len(repos)} | **PRs created:** {total_prs_created} | **Skipped:** {total_prs_skipped} | **Actions cached:** {cached_count}\n",
             *summary,
         ]
         with open(summary_file, "a", encoding="utf-8") as f:

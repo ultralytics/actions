@@ -30,17 +30,17 @@ PRETTIER = (
 [ "$(shfmt --version 2>/dev/null)" = "v3.13.1" ] || {
   curl -fsSL "https://github.com/mvdan/sh/releases/download/v3.13.1/shfmt_v3.13.1_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')" -o "$(npm prefix -g)/bin/shfmt" && chmod +x "$(npm prefix -g)/bin/shfmt"
 }
-ultralytics-actions-update-markdown-code-blocks
+ultralytics-actions-update-markdown-code-blocks || true
 extensions="css,less,scss,yml,yaml,html,vue,svelte"
 [ "${INPUTS_BIOME:-false}" = "true" ] && { [ -f "biome.json" ] || [ -f "biome.jsonc" ]; } || extensions="js,jsx,ts,tsx,json,$extensions"
-prettier --write --list-different --print-width 120 "**/*.{$extensions}" '!**/*lock.{json,yaml,yml}' '!**/*.lock' '!**/model.json' '!**/*.min.js' '!**/*.min.css'
-# Handle Markdown separately
-find . -name "*.md" -type f ! -path "*/docs/*" -exec prettier --write --list-different --print-width 120 {} +
+prettier --no-error-on-unmatched-pattern --write --list-different --print-width 120 "**/*.{$extensions}" '!**/*lock.{json,yaml,yml}' '!**/*.lock' '!**/model.json' '!**/*.min.js' '!**/*.min.css' || true
+# Handle Markdown separately (only top-level ./docs uses 4-space MkDocs tabs; keep nested docs formatted too)
+find . -name "*.md" -type f ! -path "./docs/*" ! -path "*/.git/*" ! -path "*/node_modules/*" ! -path "*/.venv/*" ! -path "*/venv/*" ! -path "*/build/*" ! -path "*/dist/*" -exec prettier --no-error-on-unmatched-pattern --write --list-different --print-width 120 {} + || true
 if [ -d "./docs" ]; then
-    find ./docs -name "*.md" -type f ! -path "*/reference/*" -exec prettier --tab-width 4 --print-width 120 --write --list-different {} +
+    find ./docs -name "*.md" -type f ! -path "*/reference/*" -exec prettier --no-error-on-unmatched-pattern --tab-width 4 --print-width 120 --write --list-different {} + || true
 fi
 # Bash last: a script that fails to parse would otherwise skip the formatting above
-find . -name "*.sh" -type f -not -path "*/node_modules/*" -not -path "*/.git/*" -exec shfmt -i 2 -sr -bn -ci -l -w {} +
+find . -name "*.sh" -type f -not -path "*/node_modules/*" -not -path "*/.git/*" -not -path "*/.venv/*" -exec shfmt -i 2 -sr -bn -ci -l -w {} + || true
 """
 )
 CODESPELL = [
@@ -86,7 +86,7 @@ def main():
         _run(RUFF_FORMAT)
         if _enabled("INPUTS_PYTHON_DOCSTRINGS"):
             _run(DOCSTRINGS)
-    if _enabled("INPUTS_PRETTIER"):
+    if _enabled("INPUTS_PRETTIER") or os.getenv("INPUTS_MARKDOWN", "false").lower() == "true":
         _run(PRETTIER, shell=True)
     if _enabled("INPUTS_SPELLING"):
         _run(CODESPELL)

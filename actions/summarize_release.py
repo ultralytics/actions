@@ -31,13 +31,7 @@ def get_release_diff(event, previous_tag: str, latest_tag: str) -> tuple[str, li
 def get_prs_between_tags(event, previous_tag: str, latest_tag: str) -> list:
     """Retrieves and processes pull requests merged between two specified tags in a GitHub repository."""
     repo_url = f"{GITHUB_API_URL}/repos/{event.repository}"
-    r = event.get(f"{repo_url}/compare/{previous_tag}...{latest_tag}")
-
-    if r.status_code != 200:
-        print(f"Failed to get comparison between {previous_tag} and {latest_tag}, status: {r.status_code}")
-        return []
-
-    commits = r.json().get("commits")
+    commits = event.paginate(f"{repo_url}/compare/{previous_tag}...{latest_tag}", key="commits")
     if not commits:
         print(f"No commits found in comparison between {previous_tag} and {latest_tag}")
         return []
@@ -96,20 +90,21 @@ def get_new_contributors(event, prs: list) -> set:
     checked_authors = set()
     for pr in prs:
         author = pr["author"]
-        if author in checked_authors:
+        if author in checked_authors or author == "ghost":
             continue
         checked_authors.add(author)
 
         time.sleep(2)  # Rate limit: GitHub search API has strict limits
-        url = f"{GITHUB_API_URL}/search/issues?q=repo:{event.repository}+author:{author}+is:pr+is:merged&sort=created&order=asc"
+        merged_at = pr.get("merged_at")
+        query = f"repo:{event.repository}+author:{author}+is:pr+is:merged" + (
+            f"+merged:<{merged_at}" if merged_at else ""
+        )
+        url = f"{GITHUB_API_URL}/search/issues?q={query}&per_page=1"
         r = event.get(url)
         if r.status_code == 200:
-            data = r.json()
-            if data["total_count"] > 0:
-                first_pr = data["items"][0]
-                if first_pr["number"] == pr["number"]:
-                    new_contributors.add(author)
-        elif r.status_code == 403:
+            if r.json().get("total_count", 0) == 0:
+                new_contributors.add(author)
+        elif r.status_code in {403, 429}:
             print(f"⚠️ Rate limit hit checking {author}, stopping contributor check")
             break
         else:
@@ -200,8 +195,14 @@ def get_actual_previous_tag(current_tag: str) -> str:
             capture_output=True,
         ).stdout.strip()
     except subprocess.CalledProcessError:
-        # No previous tag - try first commit for first release
+        # No previous tag - try first commit for first release (unless shallow, where root is HEAD itself)
         try:
+            shallow = subprocess.run(
+                ["git", "rev-parse", "--is-shallow-repository"], check=True, text=True, capture_output=True
+            ).stdout.strip()
+            if shallow == "true":
+                print("Shallow clone has no previous tag, using HEAD~1")
+                return "HEAD~1"
             first = subprocess.run(
                 ["git", "rev-list", "--max-parents=0", "HEAD"], check=True, text=True, capture_output=True
             ).stdout.split()[0]

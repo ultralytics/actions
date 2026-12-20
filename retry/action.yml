@@ -62,33 +62,70 @@ runs:
         # Note: Workflow env vars are automatically inherited.
         RETRY_COMMANDS: ${{ inputs.run }}
         RETRY_RUNNER_OS: ${{ runner.os }}
+        RETRY_TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
+        RETRY_RETRIES: ${{ inputs.retries }}
+        RETRY_DELAY_SECONDS: ${{ inputs.retry_delay_seconds }}
+        RETRY_BACKOFF: ${{ inputs.backoff }}
+        RETRY_JITTER: ${{ inputs.jitter }}
+        RETRY_SHELL: ${{ inputs.shell }}
       run: |
         set +e  # Don't exit on error - we handle errors manually
 
-        timeout_seconds=$(( ${{ inputs.timeout_minutes }} * 60 ))
-        attempt=1
-        max_attempts=$(( 1 + ${{ inputs.retries }} ))  # Initial run + retries
-        retries=${{ inputs.retries }}
-        retry_delay=${{ inputs.retry_delay_seconds }}
-        backoff="${{ inputs.backoff }}"
-        jitter="${{ inputs.jitter }}"
-        timeout_mins=${{ inputs.timeout_minutes }}
-        shell_type="${{ inputs.shell }}"
+        retries="$RETRY_RETRIES"
+        retry_delay="$RETRY_DELAY_SECONDS"
+        timeout_mins="$RETRY_TIMEOUT_MINUTES"
+        backoff="$RETRY_BACKOFF"
+        jitter="$RETRY_JITTER"
+        shell_type="$RETRY_SHELL"
         exit_code=0
 
-        # Validate backoff strategy
+        # Validate backoff, jitter, and shell inputs
         if [ "$backoff" != "exponential" ] && [ "$backoff" != "fixed" ]; then
             echo "::error::Invalid backoff '$backoff'; must be 'exponential' or 'fixed'"
             exit 1
         fi
+        if [ "$jitter" != "true" ] && [ "$jitter" != "false" ]; then
+            echo "::error::Invalid jitter '$jitter'; must be 'true' or 'false'"
+            exit 1
+        fi
+        if [ "$shell_type" != "bash" ] && [ "$shell_type" != "python" ]; then
+            echo "::error::Invalid shell '$shell_type'; must be 'bash' or 'python'"
+            exit 1
+        fi
 
-        # Validate numeric inputs are non-negative integers
-        case "$retries$retry_delay$timeout_mins" in
-            ''|*[!0-9]*) echo "::error::retries, retry_delay_seconds, timeout_minutes must be non-negative integers"; exit 1 ;;
-        esac
+        # Validate each numeric input individually before arithmetic
+        for val in "$retries" "$retry_delay" "$timeout_mins"; do
+            case "$val" in
+                ''|*[!0-9]*) echo "::error::retries, retry_delay_seconds, timeout_minutes must be non-negative integers"; exit 1 ;;
+            esac
+        done
+        if [ "$((10#$timeout_mins))" -lt 1 ]; then
+            echo "::error::timeout_minutes must be at least 1"
+            exit 1
+        fi
 
-        if { [ "$RETRY_RUNNER_OS" != "Windows" ] || [ "$shell_type" = "python" ]; } && ! command -v python3 >/dev/null; then
+        timeout_seconds=$((10#$timeout_mins * 60))
+        attempt=1
+        max_attempts=$((1 + 10#$retries))  # Initial run + retries
+
+        if [ "$RETRY_RUNNER_OS" = "Windows" ]; then
+            retry_python_bin=""
+            if [ "$shell_type" = "python" ]; then
+                # Prefer `python` over `python3` on Windows so activated venvs (setup-uv/setup-python) are used
+                retry_python_bin=$(command -v python || command -v python3 || true)
+                if [ -z "$retry_python_bin" ]; then
+                    echo "::error::Python 3 is required for shell: python on this runner"
+                    exit 1
+                fi
+            fi
+        elif ! command -v python3 >/dev/null; then
             echo "::error::Python 3 is required for timeout supervision on this runner"
+            exit 1
+        fi
+
+        # Validate non-empty commands before writing temp script
+        if [ -z "${RETRY_COMMANDS//[[:space:]]/}" ]; then
+            echo "::error::No commands provided to execute"
             exit 1
         fi
 
@@ -120,15 +157,9 @@ runs:
         # Write the user's commands to the temp script
         printf '%s\n' "$RETRY_COMMANDS" > "$TEMP_SCRIPT"
 
-        # Validate script was written
-        if [ ! -s "$TEMP_SCRIPT" ]; then
-            echo "::error::No commands provided to execute"
-            exit 1
-        fi
-
         while [ "$attempt" -le "$max_attempts" ]; do
             if [ "$attempt" -gt 1 ]; then
-                echo "::group::Retry $((attempt - 1)) of $retries"
+                echo "::group::Retry $((attempt - 1)) of $((10#$retries))"
             fi
 
             # Execute the script with a deadline, terminating its process group and tracked descendants on timeout.
@@ -136,7 +167,7 @@ runs:
             rm -f "$timeout_marker"
             if [ "$RETRY_RUNNER_OS" = "Windows" ]; then
                 retry_python=""
-                [ "$shell_type" = "python" ] && retry_python=$(cygpath -w "$(command -v python3)")
+                [ "$shell_type" = "python" ] && retry_python=$(cygpath -w "$retry_python_bin")
                 RETRY_EXECUTABLE=$(cygpath -w "$BASH") \
                 RETRY_PYTHON="$retry_python" \
                 RETRY_SCRIPT=$(cygpath -w "$TEMP_SCRIPT") \
@@ -150,7 +181,7 @@ runs:
             $startInfo.Arguments = "`"$env:RETRY_SCRIPT`""
         } else {
             $startInfo.FileName = $env:RETRY_EXECUTABLE
-            $startInfo.Arguments = "-e `"$env:RETRY_SCRIPT`""
+            $startInfo.Arguments = "-eo pipefail `"$env:RETRY_SCRIPT`""
         }
         $startInfo.UseShellExecute = $false
         $process = New-Object System.Diagnostics.Process
@@ -159,11 +190,13 @@ runs:
         if (-not $process.WaitForExit([int]$env:RETRY_TIMEOUT_SECONDS * 1000)) {
             [System.IO.File]::WriteAllText($env:RETRY_TIMEOUT_MARKER, "")
             $allProcesses = @(Get-CimInstance Win32_Process)
+            $visited = @($process.Id)
             $descendants = @()
             $parents = @($process.Id)
             while ($parents.Count -gt 0) {
-                $children = @($allProcesses | Where-Object { $parents -contains [int]$_.ParentProcessId })
+                $children = @($allProcesses | Where-Object { $parents -contains [int]$_.ParentProcessId -and $visited -notcontains [int]$_.ProcessId })
                 $parents = @($children | ForEach-Object { [int]$_.ProcessId })
+                $visited += $parents
                 $descendants += $parents
             }
             foreach ($id in @($process.Id) + $descendants) {
@@ -173,7 +206,9 @@ runs:
             exit 124
         }
         $process.WaitForExit()
-        exit $process.ExitCode
+        $code = $process.ExitCode
+        if ($code -ne 0 -and ($code % 256) -eq 0) { $code = 1 }
+        exit $code
         '
             else
                 python3 - "$shell_type" "$TEMP_SCRIPT" "$timeout_seconds" "$timeout_marker" <<'PY'
@@ -185,15 +220,17 @@ runs:
         import uuid
 
         def descendants(root_pid):
-            """Return all current descendants of a process."""
+            """Return all current live (non-zombie) descendants of a process on Linux."""
             children = {}
             for entry in os.scandir("/proc"):
                 if entry.name.isdigit():
                     try:
                         with open(f"{entry.path}/stat") as file:
                             stat = file.read()
-                        children.setdefault(int(stat[stat.rfind(")") + 2 :].split()[1]), []).append(int(entry.name))
-                    except (FileNotFoundError, PermissionError, ValueError):
+                        fields = stat[stat.rfind(")") + 2 :].split()
+                        if fields[0] != "Z":
+                            children.setdefault(int(fields[1]), []).append(int(entry.name))
+                    except (FileNotFoundError, PermissionError, ValueError, IndexError):
                         pass
             found, pending = set(), [root_pid]
             while pending:
@@ -203,13 +240,46 @@ runs:
                         pending.append(pid)
             return found
 
-        def attempt_processes(token):
-            """Return the attempt's processes: subreaped descendants on Linux, else those carrying its env marker."""
+        def reap_children():
+            """Reap any exited child/subreaped processes without blocking."""
+            while True:
+                try:
+                    pid, _ = os.waitpid(-1, os.WNOHANG)
+                    if pid == 0:
+                        break
+                except ChildProcessError:
+                    break
+
+        def attempt_processes(token, process_group):
+            """Return the attempt's live processes: subreaped descendants on Linux, else process tree/pgid + env marker."""
             if sys.platform.startswith("linux"):  # the subreaper keeps every descendant in this tree; ps may be absent
+                reap_children()
                 return descendants(os.getpid())
+            # Walk ps tree + process group so SIP-protected Apple binaries (/bin/bash, /bin/sleep, /usr/bin/*) are tracked
+            children, pgid_pids = {}, set()
+            tree_out = subprocess.check_output(["ps", "-axo", "pid=,ppid=,pgid="], text=True, errors="replace")
+            for line in tree_out.splitlines():
+                parts = line.split()
+                if len(parts) == 3 and all(p.isdigit() for p in parts):
+                    pid, ppid, pgid = int(parts[0]), int(parts[1]), int(parts[2])
+                    children.setdefault(ppid, []).append(pid)
+                    if pgid == process_group:
+                        pgid_pids.add(pid)
+            found, pending = set(pgid_pids), [os.getpid()]
+            while pending:
+                for pid in children.get(pending.pop(), []):
+                    if pid not in found:
+                        found.add(pid)
+                        pending.append(pid)
             marker = f"ULTRALYTICS_RETRY_TOKEN={token}"
-            processes = subprocess.check_output(["ps", "axeww", "-o", "pid=", "-o", "command="], text=True)
-            return {int(line.split(None, 1)[0]) for line in processes.splitlines() if marker in line}
+            env_out = subprocess.check_output(["ps", "axeww", "-o", "pid=", "-o", "command="], text=True, errors="replace")
+            for line in env_out.splitlines():
+                if marker in line:
+                    head = line.split(None, 1)[0]
+                    if head.isdigit():
+                        found.add(int(head))
+            found.discard(os.getpid())
+            return found
 
         def send_signal(process_group, process_ids, sig):
             """Signal the process group and descendants that detached from it."""
@@ -224,14 +294,16 @@ runs:
                     pass
 
         shell_type, script, timeout, timeout_marker = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
-        command = [sys.executable, script] if shell_type == "python" else ["bash", "-e", script]
+        command = [sys.executable, script] if shell_type == "python" else ["bash", "-eo", "pipefail", script]
         token = uuid.uuid4().hex
         environment = os.environ.copy()
         environment["ULTRALYTICS_RETRY_TOKEN"] = token
         if sys.platform.startswith("linux"):
             import ctypes
 
-            if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:
+            prctl = ctypes.CDLL(None, use_errno=True).prctl
+            prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+            if prctl(36, 1, 0, 0, 0) != 0:
                 raise OSError(ctypes.get_errno(), "Unable to enable child subreaper")
         process = subprocess.Popen(command, env=environment, start_new_session=True)
         try:
@@ -239,15 +311,15 @@ runs:
             sys.exit(128 - return_code if return_code < 0 else return_code)
         except subprocess.TimeoutExpired:
             open(timeout_marker, "w").close()
-            send_signal(process.pid, attempt_processes(token), signal.SIGTERM)
+            send_signal(process.pid, attempt_processes(token, process.pid), signal.SIGTERM)
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
-                process_ids = attempt_processes(token)
-                if not process_ids:
+                process_ids = attempt_processes(token, process.pid)
+                if process.poll() is not None and not process_ids:
                     break
                 send_signal(process.pid, process_ids, signal.SIGTERM)
                 time.sleep(0.1)
-            send_signal(process.pid, attempt_processes(token), signal.SIGKILL)
+            send_signal(process.pid, attempt_processes(token, process.pid), signal.SIGKILL)
             process.wait()
             sys.exit(124)
         PY
@@ -255,7 +327,7 @@ runs:
             exit_code=$?
 
             if [ -f "$timeout_marker" ]; then
-                echo "::error::Attempt timed out after $timeout_mins minutes"
+                echo "::error::Attempt timed out after $((10#$timeout_mins)) minutes"
             fi
 
             if [ "$exit_code" -eq 0 ]; then
@@ -278,9 +350,9 @@ runs:
 
             # Compute delay for the upcoming retry
             if [ "$backoff" = "exponential" ]; then
-                delay=$((retry_delay * (2 ** (attempt - 1))))
+                delay=$((10#$retry_delay * (2 ** (attempt - 1))))
             else
-                delay=$retry_delay
+                delay=$((10#$retry_delay))
             fi
 
             # Apply jitter: random 80-120% of computed delay (±20%)

@@ -175,9 +175,9 @@ def main(*args, **kwargs):
         return
 
     number, node_id, title, body, username, issue_type, action = get_event_content(event)
-    if issue_type == "pull request" and action == "opened" and event.should_skip_pr_author():
+    if action not in ({"opened"} if issue_type == "pull request" else {"opened", "created"}):
         return
-    if issue_type != "pull request" and action not in {"opened", "created"}:
+    if issue_type == "pull request" and event.should_skip_pr_author():
         return
     if username == event.get_username():  # its own issues, such as fuzz reports, get no greeting or labels
         return
@@ -203,7 +203,8 @@ def main(*args, **kwargs):
         if event.pr.get("state") != "open":
             print(f"Skipping: PR state is {event.pr.get('state')}")
             return
-        if AUTO_PR_SUMMARY or AUTO_LABELS:
+        summarize = AUTO_PR_SUMMARY and not diff[0].startswith("ERROR:")
+        if summarize or AUTO_LABELS:
             print(f"Processing PR open by @{username} with unified API call...")
             response = get_pr_open_response(
                 event.repository,
@@ -213,11 +214,11 @@ def main(*args, **kwargs):
                 label_descriptions,
                 body,
                 repository_context,
-                summarize=AUTO_PR_SUMMARY and not diff[0].startswith("ERROR:"),
+                summarize=summarize,
                 current_labels=[label["name"] for label in event.pr.get("labels", [])],
             )
 
-            if AUTO_PR_SUMMARY and (summary := response.get("summary")):
+            if summarize and (summary := response.get("summary")):
                 print("Updating PR description with summary...")
                 skipped_dropdown = format_skipped_files_dropdown(response.get("skipped_files", []))
                 event.update_pr_description(
@@ -244,7 +245,7 @@ def main(*args, **kwargs):
         return
 
     # Handle issues and discussions (NOT PRs)
-    item = event.event_data.get("issue", {}) if issue_type == "issue" else {}
+    item = event.event_data.get(issue_type, {}) or {}
     current_labels = [label["name"].lower() for label in item.get("labels", [])]
     response = get_first_interaction_response(
         event, issue_type, title, body, username, label_descriptions, current_labels, repository_context

@@ -188,21 +188,21 @@ def test_request_errors_hard_failures_and_pagination_cap(github_api, capsys):
 def test_discussion_labels_and_comments_use_graphql(github_api, capsys):
     """Test discussion labels resolve to repository label IDs, unknown labels apply nothing, and comments use GraphQL."""
     routes, calls = github_api
-    labels = {"data": {"repository": {"labels": {"nodes": [{"name": "Bug", "id": "L1"}]}}}}
-    routes[("post", "graphql")] = lambda payload: (200, labels if "labels(" in payload["query"] else {"data": {}})
+    routes[("get", "repos/o/r/labels")] = (200, [{"name": "Bug", "node_id": "L1"}])
+    routes[("post", "graphql")] = (200, {"data": {}})
     action = _action()
 
     action.apply_labels(2, "D2", ["bug", "missing"], "discussion")
     action.apply_labels(2, "D2", ["missing"], "discussion")
     action.add_comment(2, "D2", "Hi", "discussion")
-    routes[("post", "graphql")] = (500, {})
+    routes[("get", "repos/o/r/labels")] = (500, {})
     assert action.get_label_ids(["bug"]) == []
 
-    variables = [payload["variables"] for _, _, payload in calls]
-    assert variables[1] == {"labelableId": "D2", "labelIds": ["L1"]}
-    assert variables[3] == {"discussionId": "D2", "body": "Hi"}
+    mutations = [payload["variables"] for method, path, payload in calls if path == "graphql"]
+    assert mutations[0] == {"labelableId": "D2", "labelIds": ["L1"]}
+    assert mutations[1] == {"discussionId": "D2", "body": "Hi"}
     out = capsys.readouterr().out
-    assert "No valid labels to apply." in out and "HTTP 500" in out
+    assert "No valid labels to apply." in out
 
 
 @pytest.mark.parametrize(

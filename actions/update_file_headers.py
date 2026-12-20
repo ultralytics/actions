@@ -110,15 +110,18 @@ def update_file(file_path, prefix, block_start, block_end, base_header):
     # Format the header based on comment style; every COMMENT_MAP entry has a line prefix or a block comment
     formatted_header = f"{prefix}{base_header}\n" if prefix else f"{block_start}{base_header}{block_end}\n"
 
-    # Save original content for comparison
+    # Save original content for comparison, preserving any UTF-8 BOM at byte 0
     original_content = "".join(lines)
+    bom = "\ufeff" if lines[0].startswith("\ufeff") else ""
+    if bom:
+        lines[0] = lines[0][len(bom) :]
 
     # Create two separate line collections
     prefix_lines = []
 
     # Check for special first line
     special_line_index = -1
-    first_line = lines[0].lstrip("\ufeff").lower() if lines else ""
+    first_line = lines[0].lower()
     encoding_cookie = r"^[ \t\f]*#.*?coding[:=][ \t]*[-_.a-zA-Z0-9]+"
     if first_line.startswith(("#!", "<?xml", "<!doctype")) or re.match(encoding_cookie, first_line):
         special_line_index = 0
@@ -132,10 +135,22 @@ def update_file(file_path, prefix, block_start, block_end, base_header):
 
     candidate_index = next((i for i in range(start_idx, end_idx) if lines[i].strip()), -1)
     candidate = lines[candidate_index].strip() if candidate_index >= 0 else ""
-    comment_start = (prefix or block_start).strip()
-    header = candidate[len(comment_start) :].strip() if candidate.startswith(comment_start) else ""
-    known_header = header.startswith(("Ultralytics 🚀 AGPL-3.0 License", "Ultralytics Inc. 🚀 Copyright")) or (
-        header.startswith("© 2014-") and " Ultralytics Inc." in header
+    header = ""
+    if prefix and candidate.startswith(prefix.strip()):
+        header = candidate[len(prefix.strip()) :].strip()
+    elif block_start and candidate.startswith(block_start.strip()):
+        header = candidate[len(block_start.strip()) :]
+        if block_end and header.rstrip().endswith(block_end.strip()):
+            header = header.rstrip()[: -len(block_end.strip())]
+        header = header.strip()
+    known_header = (
+        header.startswith(("Ultralytics 🚀 AGPL-3.0 License", "Ultralytics Inc. 🚀 Copyright"))
+        or (header.startswith("© 2014-") and " Ultralytics Inc." in header)
+        or (
+            bool(header)
+            and re.sub(r"(\d{4}[–-])\d{4}", r"\g<1>YYYY", header)
+            == re.sub(r"(\d{4}[–-])\d{4}", r"\g<1>YYYY", base_header)
+        )
     )
     header_index = candidate_index if candidate == formatted_header.strip() or known_header else -1
 
@@ -161,6 +176,8 @@ def update_file(file_path, prefix, block_start, block_end, base_header):
 
     # Combine prefix lines and content lines
     final_lines = prefix_lines + content_lines
+    if bom:
+        final_lines[0] = bom + final_lines[0]
 
     # Check if content changed
     new_content = "".join(final_lines)
@@ -208,7 +225,11 @@ def main(*args, **kwargs):
         for file_path in directory.rglob(f"*{ext}"):
             # Match against the repo-relative POSIX path so directory entries behave the same on Windows
             relative_path = file_path.relative_to(directory).as_posix()
-            if not file_path.is_file() or any(part in f"/{relative_path}" for part in IGNORE_PATHS):
+            if (
+                file_path.is_symlink()
+                or not file_path.is_file()
+                or any(part in f"/{relative_path}" for part in IGNORE_PATHS)
+            ):
                 continue
 
             total += 1

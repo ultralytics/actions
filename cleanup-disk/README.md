@@ -11,7 +11,7 @@ Cleans up disk space on Ubuntu GitHub Actions runners by removing unnecessary to
 Add as early step in jobs requiring disk space:
 
 > [!IMPORTANT]
-> Run cleanup before pulling or building Docker images because it removes all images unused by containers.
+> Run cleanup **before** `setup-uv`, `setup-python`, `setup-node`, or pulling/building Docker images: it clears `/opt/hostedtoolcache` (breaking symlinks in already-created venvs) and removes all images unused by containers.
 
 ```yaml
 steps:
@@ -59,9 +59,9 @@ steps:
 
 ## 🗑️ What Gets Cleaned
 
-- `/opt/hostedtoolcache` - Tool cache (~15GB)
-- Unused Docker images
-- `/swapfile` or `/mnt/swapfile` - Swap space (~4GB)
+- `/opt/hostedtoolcache/*` - Preinstalled tool cache contents (preserving the directory for later `setup-*` steps)
+- Unused Docker images (`docker image prune --all --force`)
+- `/swapfile` or `/mnt/swapfile` - Swap space (when running on Linux with `sudo` access)
 
 ## 💡 When to Use
 

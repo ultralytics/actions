@@ -48,8 +48,8 @@ def test_get_pr_branch_fork():
 
     assert branch == "temp-ci-456"
     assert temp_branch == "temp-ci-456"
-    # Verify git commands were called
-    assert mock_run.call_count == 4  # clone, remote add, fetch, push
+    # Verify git commands were called (clone, fetch refs/pull/456/head, push)
+    assert mock_run.call_count == 3
 
 
 def test_get_pr_branch_fork_requires_token():

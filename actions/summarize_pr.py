@@ -104,8 +104,9 @@ def label_fixed_issues(event, pr_summary):
 
     for issue in data["closingIssuesReferences"]["nodes"]:
         number = issue["number"]
-        event.post(f"{GITHUB_API_URL}/repos/{event.repository}/issues/{number}/labels", json={"labels": ["fixed"]})
-        event.post(f"{GITHUB_API_URL}/repos/{event.repository}/issues/{number}/comments", json={"body": comment})
+        repo = (issue.get("repository") or {}).get("nameWithOwner") or event.repository
+        event.post(f"{GITHUB_API_URL}/repos/{repo}/issues/{number}/labels", json={"labels": ["fixed"]})
+        event.post(f"{GITHUB_API_URL}/repos/{repo}/issues/{number}/comments", json={"body": comment})
 
     return pr_credit
 

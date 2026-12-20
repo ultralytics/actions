@@ -326,16 +326,15 @@ def test_create_comment_confirms_ambiguous_write_before_failing():
 
 
 def test_update_comment_ignores_marker_from_another_bot():
-    """Adopt only comments owned by the authenticated GitHub Actions bot."""
+    """Adopt only comments owned by the authenticated GitHub Actions bot, without re-patching a 201 create."""
     source = action()
     source.post.return_value = response(201)
-    source.get.return_value = response(data=[{"id": 41, "body": cla.COMMENT_MARKER, "user": {"login": cla.BOT_LOGIN}}])
     other = [{"id": 40, "body": cla.COMMENT_MARKER, "user": {"login": "other[bot]"}}]
 
     cla._update_comment(source, 7, other, "body")
 
     source.post.assert_called_once()
-    assert source.patch.call_args.args[0].endswith("/issues/comments/41")
+    source.patch.assert_not_called()
 
 
 def test_read_retries_transient_responses(monkeypatch):
@@ -409,7 +408,7 @@ def test_persist_comment_and_rerun_edge_cases(monkeypatch):
     cla._persist(store, [{"name": "new", "id": 2}], source, 7)
     store.put.assert_not_called()
 
-    source.post.return_value = response(201)
+    source.post.return_value = response(502)
     source.get.return_value = response(data=[])
     with pytest.raises(RuntimeError, match="did not return"):
         cla._update_comment(source, 7, [], "body")

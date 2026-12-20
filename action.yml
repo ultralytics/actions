@@ -185,6 +185,8 @@ runs:
     # D413: Missing blank line after last section
     - name: Run Python
       if: steps.format.outputs.run == 'true' && inputs.python == 'true'
+      env:
+        INPUTS_PYTHON_DOCSTRINGS: ${{ inputs.python_docstrings }}
       run: |
         echo "::group::Run Python"
         trap 'echo "::endgroup::"' EXIT
@@ -197,7 +199,7 @@ runs:
         ruff format \
         --line-length 120 \
         . || true
-        if [ "${{ inputs.python_docstrings }}" = "true" ]; then
+        if [ "$INPUTS_PYTHON_DOCSTRINGS" = "true" ]; then
           ultralytics-actions-format-python-docstrings . || true
         fi
       shell: bash
@@ -248,6 +250,7 @@ runs:
     - name: Setup Flutter SDK
       if: steps.format.outputs.run == 'true' && inputs.dart == 'true'
       uses: ultralytics/actions/retry@main
+      continue-on-error: true
       with:
         retries: 2
         timeout_minutes: 15
@@ -407,7 +410,7 @@ runs:
     # Broken links -----------------------------------------------------------------------------------------------------
     # lychee-action only ships Linux binaries, so install lychee directly to support macOS runners (Swift repos) too.
     - name: Broken Link Checker
-      if: inputs.links == 'true' && github.event_name == 'pull_request' && github.event.action != 'closed'
+      if: inputs.links == 'true' && github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize')
       env:
         GITHUB_TOKEN: ${{ inputs.token }}
       # Check all markdown and html files in repo. Ignores the following status codes to reduce false positives:
@@ -425,6 +428,7 @@ runs:
           Linux-aarch64) target=aarch64-unknown-linux-gnu ;;
           Darwin-arm64) target=aarch64-apple-darwin ;;
           Darwin-x86_64) target=x86_64-apple-darwin ;;
+          *) echo "::error::Unsupported runner platform: $(uname -s)-$(uname -m)"; exit 1 ;;
         esac
         mkdir -p "$RUNNER_TEMP/lychee"
         archive="lychee-${target}.tar.gz"

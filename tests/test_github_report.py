@@ -151,7 +151,7 @@ def fake_runs_api(monkeypatch, failed, later=()):
         return [run for run in failed if run["conclusion"] == params["status"] and run["created_at"] >= since]
 
     def fake_get(path, params=None, **kwargs):
-        assert params["status"] == "success" and params["per_page"] == 1 and params["branch"] == "main"
+        assert params["status"] == "success" and params["per_page"] == 10 and params["branch"] == "main"
         workflow_id, since = int(path.split("/")[-2]), params["created"][1:]
         return {
             "workflow_runs": [
@@ -159,7 +159,7 @@ def fake_runs_api(monkeypatch, failed, later=()):
                 for r in later
                 if (r["workflow_id"], r["event"], r["conclusion"]) == (workflow_id, params["event"], "success")
                 and r["created_at"] > since
-            ][:1]
+            ][:10]
         }
 
     monkeypatch.setattr(failed_scheduled_actions, "paginate", fake_paginate)
@@ -324,7 +324,7 @@ def test_auto_merge_actions_prs_merges_eligible_update(monkeypatch):
     """Eligible GitHub Actions update PRs are merged when checks pass."""
     commands = []
 
-    def fake_run(cmd, capture_output=True, text=True, check=False):
+    def fake_run(cmd, **kwargs):
         commands.append(cmd)
         if cmd[:4] == ["gh", "pr", "list", "--repo"]:
             if "app/dependabot" not in cmd:
@@ -344,6 +344,9 @@ def test_auto_merge_actions_prs_merges_eligible_update(monkeypatch):
                     "stderr": "",
                 },
             )
+        if cmd[:2] == ["gh", "api"] and "/actions/runs" in cmd[2]:
+            runs = {"total_count": 1, "workflow_runs": [{"name": "CI", "status": "completed", "conclusion": "success"}]}
+            return type("Result", (), {"returncode": 0, "stdout": json.dumps(runs), "stderr": ""})
         if cmd[:3] == ["gh", "pr", "merge"]:
             return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})
         raise AssertionError(cmd)
@@ -441,7 +444,7 @@ def test_auto_merge_actions_prs_skips_without_passing_checks(monkeypatch):
     """Empty, pending, skipped, or neutral status checks should not be auto-merged."""
     commands = []
 
-    def fake_run(cmd, capture_output=True, text=True, check=False):
+    def fake_run(cmd, **kwargs):
         commands.append(cmd)
         if cmd[:4] == ["gh", "pr", "list", "--repo"]:
             if "app/dependabot" not in cmd:
@@ -475,6 +478,9 @@ def test_auto_merge_actions_prs_skips_without_passing_checks(monkeypatch):
                     "stderr": "",
                 },
             )
+        if cmd[:2] == ["gh", "api"] and "/actions/runs" in cmd[2]:
+            runs = {"total_count": 1, "workflow_runs": [{"name": "CI", "status": "completed", "conclusion": "success"}]}
+            return type("Result", (), {"returncode": 0, "stdout": json.dumps(runs), "stderr": ""})
         if cmd[:3] == ["gh", "pr", "merge"]:
             raise AssertionError("Unexpected merge")
         raise AssertionError(cmd)
@@ -607,6 +613,9 @@ def test_auto_merge_actions_prs_conflicts_failures_and_repo_limit(monkeypatch):
                 pr(5, "MERGEABLE", "Other"),
             ]
             return SimpleNamespace(returncode=0, stdout=json.dumps(prs), stderr="")
+        if cmd[:2] == ["gh", "api"] and "/actions/runs" in cmd[2]:
+            runs = {"total_count": 1, "workflow_runs": [{"name": "CI", "status": "completed", "conclusion": "success"}]}
+            return SimpleNamespace(returncode=0, stdout=json.dumps(runs), stderr="")
         return SimpleNamespace(returncode=int(cmd[3] == "2"), stdout="", stderr="boom")
 
     monkeypatch.setattr(github_report.subprocess, "run", fake_run)

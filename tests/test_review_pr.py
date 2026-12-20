@@ -48,6 +48,7 @@ def _review_routes(routes, reviews):
                 [
                     {"id": 5, "pull_request_review_id": 1, "user": {"login": "bot"}, "body": "Retry loop is unbounded"},
                     {"id": 6, "in_reply_to_id": 5, "user": {"login": "contrib"}, "body": "Bounded by the deadline"},
+                    {"id": 7, "pull_request_review_id": 1, "user": {"login": "bot"}, "body": "Unreplied stale note"},
                     {"id": 8, "user": {"login": "maintainer"}, "body": "Please keep y"},
                 ],
             ),
@@ -58,7 +59,7 @@ def _review_routes(routes, reviews):
                 {"tree": [{"path": "app.py", "type": "blob"}, {"path": "docs/index.md", "type": "blob"}]},
             ),
             ("post", "repos/org/repo/pulls/7/reviews"): lambda body: (422 if "comments" in body else 200, {}),
-            ("delete", "repos/org/repo/pulls/comments/5"): (204, {}),
+            ("delete", "repos/org/repo/pulls/comments/7"): (204, {}),
         }
     )
     return pr
@@ -174,7 +175,9 @@ def test_main_review_request_runs_agent_tools_and_posts_body_when_anchors_reject
     assert all("start_line" not in anchors[(n, "RIGHT")] for n in (12, 13))
     assert anchors[(17, "RIGHT")]["start_line"] == 16
     assert posted[1]["body"].startswith(f"{review_pr.REVIEW_MARKER} 8") and posted[1]["event"] == "COMMENT"
-    assert ("delete", "repos/org/repo/pulls/comments/5", None) in calls
+    assert "inline anchors rejected by GitHub" in posted[1]["body"]
+    assert ("delete", "repos/org/repo/pulls/comments/7", None) in calls
+    assert ("delete", "repos/org/repo/pulls/comments/5", None) not in calls  # replied comment preserved
 
 
 def test_review_api_failure_posts_error_summary(github_api, monkeypatch):

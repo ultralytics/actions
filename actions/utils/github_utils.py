@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.cookiejar
 import json
 import os
 import re
@@ -13,30 +14,17 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from actions import __version__
-from actions.utils.common_utils import filter_diff_text, split_pr_summary
+from actions.utils.common_utils import filter_diff_text, should_skip_file, split_pr_summary
 
 GITHUB_API_URL = "https://api.github.com"
 GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
 
 # GraphQL Queries
-GRAPHQL_REPO_LABELS = """
-query($owner: String!, $name: String!) {
-    repository(owner: $owner, name: $name) {
-        labels(first: 100, query: "") {
-            nodes {
-                id
-                name
-            }
-        }
-    }
-}
-"""
-
 GRAPHQL_PR_CONTRIBUTORS = """
 query($owner: String!, $repo: String!, $pr_number: Int!) {
     repository(owner: $owner, name: $repo) {
         pullRequest(number: $pr_number) {
-            closingIssuesReferences(first: 50) { nodes { number } }
+            closingIssuesReferences(first: 50) { nodes { number repository { nameWithOwner } } }
             url
             title
             author { login, __typename }
@@ -134,13 +122,14 @@ class Action:
         self.headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json"}
         self.headers_diff = {"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github.v3.diff"}
         self.session = requests.Session()
-        # Retry transient GitHub failures: connection errors for every method, 5xx only for idempotent methods so a
+        self.session.cookies.set_policy(http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))  # thread-safe Bearer
+        # Retry transient GitHub failures: connection errors for every method, 429/5xx only for idempotent methods so a
         # retried POST can never double-post; the final response still flows through the status checks below. Waits of
         # 0, 4, 8, 16 and 32 s outlast the brief GitHub 5xx bursts that crashed run-once fork-PR tasks after 3 retries
         retry = Retry(
             total=5,
             backoff_factor=2,
-            status_forcelist=[500, 502, 503, 504],
+            status_forcelist=[429, 500, 502, 503, 504],
             allowed_methods=["GET", "PUT", "DELETE"],
             raise_on_status=False,
         )
@@ -193,7 +182,7 @@ class Action:
             if response.status_code != 200 and not kwargs.get("hard"):
                 return items
             data = response.json()
-            page_items = data[key] if key else data
+            page_items = (data.get(key) or []) if key else data
             items.extend(page_items)
             if len(page_items) < 100:
                 return items
@@ -229,28 +218,32 @@ class Action:
         if self._username_cache:
             return self._username_cache
 
-        response = self.post(GITHUB_GRAPHQL_URL, json={"query": "query { viewer { login } }"})
-        if response.status_code == 200:
-            try:
-                self._username_cache = response.json()["data"]["viewer"]["login"]
-            except KeyError as e:
-                print(f"Error parsing authenticated user response: {e}")
+        result = self.graphql_request("query { viewer { login } }")
+        self._username_cache = ((result.get("data") or {}).get("viewer") or {}).get("login")
         return self._username_cache
 
     def is_org_member(self, username: str) -> bool:
         """Checks if a user is a member of the organization."""
+        for key in ("comment", "issue", "pull_request", "discussion"):
+            item = self.event_data.get(key) or {}
+            if (item.get("user") or {}).get("login") == username and item.get("author_association") in {
+                "OWNER",
+                "MEMBER",
+            }:
+                return True
         return self.get(f"{GITHUB_API_URL}/orgs/{self.owner}/members/{username}").status_code == 204
 
     def should_skip_pr_author(self) -> bool:
         """Checks if PR should be skipped based on author (self-authored or bot PRs)."""
         if not self.pr:
             return False
-        if pr_author := self.pr.get("user", {}).get("login"):
+        user = self.pr.get("user") or {}
+        if pr_author := user.get("login"):
             if pr_author == self.get_username():
                 print(f"Skipping: PR author ({pr_author}) is the same as bot")
                 return True
             # Check both user.type and [bot] suffix for robust bot detection
-            if self.pr.get("user", {}).get("type") == "Bot" or pr_author.endswith("[bot]"):
+            if user.get("type") == "Bot" or pr_author.endswith("[bot]"):
                 print(f"Skipping: PR author ({pr_author}) is a bot")
                 return True
         return False
@@ -269,8 +262,12 @@ class Action:
         if self._pr_diff_cache:
             return self._pr_diff_cache
 
+        original_head = (self.pr.get("head") or {}).get("sha")
         self.pr = self.get(f"{GITHUB_API_URL}/repos/{self.repository}/pulls/{self.pr['number']}", hard=True).json()
-        if pushed_sha := os.getenv("AUTO_FORMAT_SHA"):  # this run's format push, which the PR may not show yet
+        # Only substitute this run's auto-format commit if no newer commit has landed on the PR since
+        if (pushed_sha := os.getenv("AUTO_FORMAT_SHA")) and (
+            not original_head or self.pr["head"]["sha"] == original_head
+        ):
             self.pr["head"]["sha"] = pushed_sha
         url = f"{GITHUB_API_URL}/repos/{self.repository}/compare/{self.pr['base']['sha']}...{self.pr['head']['sha']}"
         for delay in (0, 2, 4, 8):  # a head just pushed to a fork reaches the base repo asynchronously
@@ -280,7 +277,25 @@ class Action:
                 break
         if response.status_code == 200:
             diff = response.text or "ERROR: EMPTY DIFF, NO CODE CHANGES IN THIS PR."
-        elif response.status_code == 406:
+            self._pr_diff_cache = filter_diff_text(diff)
+            return self._pr_diff_cache
+        if response.status_code == 406:
+            # Lockfile-bloated PRs exceed GitHub's 20,000-line raw diff cap; rebuild from pinned compare JSON patches
+            json_resp = self.get(url)
+            files = json_resp.json().get("files") if json_resp.status_code == 200 else None
+            if isinstance(files, list) and 0 < len(files) < 300:
+                chunks, skipped = [], []
+                for f in files:
+                    name = f.get("filename") or ""
+                    if should_skip_file(name):
+                        skipped.append(name)
+                    elif patch := f.get("patch"):
+                        prev = f.get("previous_filename") or name
+                        chunks.append(f"diff --git a/{prev} b/{name}\n--- a/{prev}\n+++ b/{name}\n{patch}")
+                    elif name:
+                        skipped.append(name)
+                self._pr_diff_cache = ("\n".join(chunks), sorted(set(skipped)))
+                return self._pr_diff_cache
             diff = "ERROR: PR diff exceeds GitHub's 20,000 line limit, unable to retrieve diff."
         else:
             diff = "ERROR: UNABLE TO RETRIEVE DIFF."
@@ -298,7 +313,7 @@ class Action:
 
     def get_repo_data(self, endpoint: str) -> dict:
         """Fetches repository data from a specified endpoint."""
-        return self.get(f"{GITHUB_API_URL}/repos/{self.repository}/{endpoint}").json()
+        return self.get(f"{GITHUB_API_URL}/repos/{self.repository}/{endpoint}", hard=True).json()
 
     def toggle_eyes_reaction(self, add: bool = True) -> None:
         """Adds or removes eyes emoji reaction."""
@@ -333,10 +348,10 @@ class Action:
     ):
         """Update a PR description with a summary while preserving its current body."""
         url = f"{GITHUB_API_URL}/repos/{self.repository}/pulls/{number}"
-        description = self.get(url).json().get("body") or ""
+        description = self.get(url, hard=True).json().get("body") or ""
         for _ in range(max_retries if not description and not fallback_description else 0):
             time.sleep(1)
-            description = self.get(url).json().get("body") or ""
+            description = self.get(url, hard=True).json().get("body") or ""
             if description:
                 break
         description = description or fallback_description
@@ -345,13 +360,10 @@ class Action:
         self.patch(url, json={"body": f"{description}\n\n{new_summary}" if description else new_summary})
 
     def get_label_ids(self, labels: list[str]) -> list[str]:
-        """Retrieves GitHub label IDs for a list of label names using the GraphQL API."""
-        result = self.graphql_request(GRAPHQL_REPO_LABELS, variables={"owner": self.owner, "name": self.repo_name})
-        if "data" in result and "repository" in result["data"]:
-            all_labels = result["data"]["repository"]["labels"]["nodes"]
-            label_map = {label["name"].lower(): label["id"] for label in all_labels}
-            return [label_map.get(label.lower()) for label in labels if label.lower() in label_map]
-        return []
+        """Retrieves GitHub label node IDs for a list of label names via paginated REST labels."""
+        all_labels = self.paginate(f"{GITHUB_API_URL}/repos/{self.repository}/labels")
+        label_map = {label["name"].lower(): label["node_id"] for label in all_labels if label.get("node_id")}
+        return [label_map[label.lower()] for label in labels if label.lower() in label_map]
 
     def apply_labels(self, number: int, node_id: str, labels: list[str], issue_type: str):
         """Applies specified labels to a GitHub issue, pull request, or discussion."""
@@ -439,19 +451,24 @@ Thank you 🙏
     def get_pr_contributors(self) -> tuple[str | None, dict]:
         """Gets PR contributors and closing issues, returns (pr_credit_string, pr_data)."""
         variables = {"owner": self.owner, "repo": self.repo_name, "pr_number": self.pr["number"]}
-        response = self.post(GITHUB_GRAPHQL_URL, json={"query": GRAPHQL_PR_CONTRIBUTORS, "variables": variables})
-        if response.status_code != 200:
+        result = self.graphql_request(GRAPHQL_PR_CONTRIBUTORS, variables=variables)
+        data = ((result.get("data") or {}).get("repository") or {}).get("pullRequest")
+        if not data:
             return None, {}
 
         try:
-            data = response.json()["data"]["repository"]["pullRequest"]
-            comments = data["reviews"]["nodes"] + data["comments"]["nodes"]
+            comments = (data["reviews"] or {}).get("nodes", []) + (data["comments"] or {}).get("nodes", [])
             username = self.get_username()
-            author = data["author"]["login"] if data["author"]["__typename"] != "Bot" else None
+            pr_author = data.get("author")
+            author = pr_author["login"] if pr_author and pr_author.get("__typename") != "Bot" else None
 
-            contributors = {x["author"]["login"] for x in comments if x["author"]["__typename"] != "Bot"}
+            contributors = {
+                x["author"]["login"]
+                for x in comments
+                if x and x.get("author") and x["author"].get("__typename") != "Bot"
+            }
 
-            commits = data["commits"]
+            commits = data["commits"] or {"totalCount": 0, "nodes": []}
             if commits["totalCount"] <= len(commits["nodes"]):  # past one page (a repository sync) it is a partial list
                 for commit in commits["nodes"]:
                     ref = re.search(r"\(#(\d+)\)$", commit["commit"]["message"].split("\n")[0])
@@ -463,7 +480,7 @@ Thank you 🙏
                         # A commit's user is always typed User, so a bot shows only as its "[bot]" login, and a
                         # tool's shared noreply@ address (an AI agent's commit identity) maps to whichever account
                         # claimed it
-                        git_user = commit["commit"][user_type]
+                        git_user = commit["commit"].get(user_type) or {}
                         if (
                             (user := git_user.get("user"))
                             and not user["login"].endswith("[bot]")
@@ -479,29 +496,30 @@ Thank you 🙏
                 pr_credit += f"@{author}"
             if contributors:
                 pr_credit += (" with contributions from " if pr_credit else "") + ", ".join(
-                    f"@{c}" for c in contributors
+                    f"@{c}" for c in sorted(contributors)
                 )
 
             return pr_credit, data
-        except KeyError as e:
+        except (KeyError, TypeError) as e:
             print(f"Error parsing GraphQL response: {e}")
             return None, {}
 
     def print_info(self):
         """Print GitHub Actions information including event details and repository information."""
+        head = self.pr.get("head") or {}
         info = {
             "github.event_name": self.event_name,
             "github.event.action": self.event_data.get("action"),
             "github.repository": self.repository,
             "github.repository.private": self.is_repo_private(),
             "github.event.pull_request.number": self.pr.get("number"),
-            "github.event.pull_request.head.repo.full_name": self.pr.get("head", {}).get("repo", {}).get("full_name"),
+            "github.event.pull_request.head.repo.full_name": (head.get("repo") or {}).get("full_name"),
             "github.actor": os.getenv("GITHUB_ACTOR"),
-            "github.event.pull_request.head.ref": self.pr.get("head", {}).get("ref"),
+            "github.event.pull_request.head.ref": head.get("ref"),
             "github.ref": os.getenv("GITHUB_REF"),
             "github.head_ref": os.getenv("GITHUB_HEAD_REF"),
             "github.base_ref": os.getenv("GITHUB_BASE_REF"),
-            "github.base_sha": self.pr.get("base", {}).get("sha"),
+            "github.base_sha": (self.pr.get("base") or {}).get("sha"),
         }
 
         if self.event_name == "discussion":

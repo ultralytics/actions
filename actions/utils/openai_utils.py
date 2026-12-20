@@ -92,8 +92,17 @@ def sanitize_ai_text(s: str) -> str:
 def remove_outer_codeblocks(string):
     """Removes outer code block markers and language identifiers from a string while preserving inner content."""
     string = string.strip()
-    if string.startswith("```") and string.endswith("```"):
-        string = string[string.find("\n") + 1 : string.rfind("```")].strip()
+    lines = string.splitlines()
+    if len(lines) >= 2 and lines[0].startswith("```") and lines[-1].strip() == "```":
+        depth = 0
+        for line in lines[1:-1]:
+            stripped = line.lstrip()
+            if stripped.startswith("```"):
+                depth += 1 if stripped != "```" else -1
+                if depth < 0:  # outer fence closed early: multiple separate code blocks
+                    return string
+        if depth == 0:
+            return "\n".join(lines[1:-1]).strip()
     return string
 
 
@@ -333,9 +342,10 @@ def _print_openai_usage(
 def _post_response(
     url: str, data: dict, headers: dict, retries: int, request_timeout: tuple[int, int]
 ) -> tuple[dict, float]:
-    """Post to the Responses or Messages API with the same transient retry policy as get_response()."""
+    """Post to the Responses or Messages API with transient retry and background polling."""
     for attempt in range(retries + 1):
         try:
+            started = time.time()
             r = requests.post(url, json=data, headers=headers, timeout=request_timeout)
             elapsed = r.elapsed.total_seconds()
             success = r.status_code == 200
@@ -354,16 +364,33 @@ def _post_response(
 
             r.raise_for_status()
             response_json = r.json()
-            return (
-                _poll_openai_response(response_json, headers) if response_json.get("status") else response_json
-            ), elapsed
-        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, json.JSONDecodeError):
+            if response_json.get("status"):  # only OpenAI Responses carry a status
+                response_json = _poll_openai_response(response_json, headers)
+                elapsed = time.time() - started
+            return response_json, elapsed
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, json.JSONDecodeError) as e:
             # Retry TLS/read timeouts too, accepting that a response timeout may repeat an already-billed request.
             if attempt < retries:
-                print(f"Retrying API request in {2**attempt}s (attempt {attempt + 1}/{retries + 1})...")
+                print(f"Retrying {e.__class__.__name__} in {2**attempt}s (attempt {attempt + 1}/{retries + 1})...")
                 time.sleep(2**attempt)
                 continue
             raise
+
+
+def _check_structured_stop(response_json: dict, model: str, text_format: dict | None, allow_max_tokens: bool = False):
+    """Fail clearly when a model refuses or truncates a schema-constrained reply."""
+    if not text_format:
+        return
+    stop_reason = response_json.get("stop_reason")
+    if stop_reason == "refusal" or (stop_reason == "max_tokens" and not allow_max_tokens):
+        raise RuntimeError(f"{model} stopped with {stop_reason}; structured output is incomplete")
+    if any(
+        c.get("type") == "refusal"
+        for item in response_json.get("output", [])
+        if item.get("type") == "message"
+        for c in item.get("content", [])
+    ):
+        raise RuntimeError(f"{model} stopped with refusal; structured output is incomplete")
 
 
 def _finalize_response_content(response_json: dict, text_format: dict | None) -> str | dict:
@@ -475,11 +502,13 @@ def get_agent_response(
     tool_choice = "auto" if max_turns > 0 else "none"
     repaired = False
     # Up to two tool-free turns follow the tool turns: a forced synthesis once max_turns is spent, then one repair
-    # of a malformed structured reply. Every path returns or raises before the range is exhausted.
+    # of a malformed structured reply.
     for turn in range(max_turns + 2):
         if is_anthropic:
             history += next_input
-            data = {**base_data, "messages": history, "tool_choice": {"type": tool_choice}}
+            data = {**base_data, "messages": history}
+            if base_data["tools"]:
+                data["tool_choice"] = {"type": tool_choice}
         else:
             data = {**base_data, "input": next_input, "tool_choice": tool_choice}
             if previous_response_id:
@@ -513,8 +542,10 @@ def get_agent_response(
         paused = response_json.get("stop_reason") == "pause_turn"  # Claude paused a long server-side web search
 
         if function_calls or paused:
-            if not previous_response_id:
+            if not is_anthropic and not previous_response_id:
                 raise RuntimeError("OpenAI response did not include an id for server-managed continuation")
+            if function_calls and tool_choice == "none":
+                raise RuntimeError(f"Agent requested tools on a tool-free final turn after {max_turns} turns")
             if max_cost and total_cost >= max_cost:
                 raise RuntimeError(f"Agent cost budget ${max_cost:.2f} reached before requested tools could run")
             if paused:  # resend the history unchanged to resume the search, which still runs under tool_choice none
@@ -544,13 +575,14 @@ def get_agent_response(
                 tool_choice = "none"
             continue
 
+        _check_structured_stop(response_json, model, text_format, allow_max_tokens=not repaired)
         try:
             content = _finalize_response_content(response_json, text_format)
         except json.JSONDecodeError as e:
             # A completed reply can still carry malformed or cut-off JSON; ask once for the full object before failing
             text = _response_text(response_json)
             print(f"Malformed structured output ({e}) in {len(text)} chars ending {text[-200:]!r}")
-            if repaired or not previous_response_id:
+            if repaired or (not is_anthropic and not previous_response_id) or turn == max_turns + 1:
                 raise
             repaired = True
             next_input = [
@@ -572,6 +604,7 @@ def get_agent_response(
             total_cost,
         )
         return content
+    raise RuntimeError(f"Agent did not produce a final response within {max_turns} turns")
 
 
 def get_response(
@@ -611,71 +644,33 @@ def get_response(
             if text_format:
                 data["text"] = text_format
 
-        try:
-            started = time.time()
-            r = requests.post(url, json=data, headers=headers, timeout=(30, 900))
-            elapsed = r.elapsed.total_seconds()
-            success = r.status_code == 200
-            print(f"{'✓' if success else '✗'} POST {url} → {r.status_code} ({elapsed:.1f}s)")
-
-            # Retry server errors and rate limits (a 429 rejection executed nothing, so retrying is side-effect free)
-            if attempt < retries and (r.status_code >= 500 or r.status_code == 429):
-                wait = 10 * 2**attempt if r.status_code == 429 else 2**attempt  # rate limits need longer backoff
-                print(f"Retrying {r.status_code} in {wait}s (attempt {attempt + 1}/{retries + 1})...")
-                time.sleep(wait)
-                continue
-
-            if r.status_code >= 400:
-                error_body = r.text
-                print(f"API Error {r.status_code}: {error_body}")
-                r.reason = f"{r.reason}\n{error_body}"
-
-            r.raise_for_status()
-
-            # Parse response
-            response_json = r.json()
-            if response_json.get("status"):  # only OpenAI Responses carry a status
-                response_json = _poll_openai_response(response_json, headers)
-                elapsed = time.time() - started
-            _print_openai_usage(response_json, model, elapsed)
-            if (stop_reason := response_json.get("stop_reason")) in {"max_tokens", "refusal"} and text_format:
-                # A truncated or refused schema-constrained Claude reply is not the schema; fail clearly, not at json.loads
-                raise RuntimeError(f"{model} stopped with {stop_reason}; structured output is incomplete")
-            content = _response_text(response_json)
-
-            if text_format and text_format.get("format", {}).get("type") in ["json_object", "json_schema"]:
-                content = remove_outer_codeblocks(content)
-                return json.loads(content)
-
-            content = remove_outer_codeblocks(content)
-            for x in remove:
-                content = content.replace(x, "")
-
-            # Retry on bad links, feeding the broken URLs back so the model fixes them instead of rolling the dice
-            if check_links and (bad_urls := check_links_in_string(content, return_bad=True)[1]):
-                if attempt < retries:
-                    print(f"Bad URLs detected, retrying with feedback: {bad_urls}")
-                    feedback = [
-                        {"role": "assistant", "content": content},
-                        {
-                            "role": "user",
-                            "content": "Broken links in your reply: " + ", ".join(bad_urls) + ". "
-                            "Rewrite the full reply, replacing each broken link with a working one or removing it.",
-                        },
-                    ]
-                    messages = [*messages, *feedback]
-                    continue
-                content = check_links_in_string(content, replace=True)  # final attempt: salvage via redirects/search
-
+        response_json, elapsed = _post_response(url, data, headers, retries - attempt, (30, 900))
+        _print_openai_usage(response_json, model, elapsed)
+        _check_structured_stop(response_json, model, text_format)
+        content = _finalize_response_content(response_json, text_format)
+        if isinstance(content, dict):
             return content
 
-        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, json.JSONDecodeError) as e:
-            # Retry TLS/read timeouts too, accepting that a response timeout may repeat an already-billed request.
+        for x in remove:
+            content = content.replace(x, "")
+
+        # Retry on bad links, feeding the broken URLs back so the model fixes them instead of rolling the dice
+        if check_links and (bad_urls := check_links_in_string(content, return_bad=True)[1]):
             if attempt < retries:
-                print(f"Retrying {e.__class__.__name__} in {2**attempt}s (attempt {attempt + 1}/{retries + 1})...")
-                time.sleep(2**attempt)
+                print(f"Bad URLs detected, retrying with feedback: {bad_urls}")
+                feedback = [
+                    {"role": "assistant", "content": content},
+                    {
+                        "role": "user",
+                        "content": "Broken links in your reply: " + ", ".join(bad_urls) + ". "
+                        "Rewrite the full reply, replacing each broken link with a working one or removing it.",
+                    },
+                ]
+                messages = [*messages, *feedback]
                 continue
-            raise
+            content = check_links_in_string(content, replace=True)  # final attempt: salvage via redirects/search
+
+        return content
 
 
 def get_pr_open_response(
@@ -737,7 +732,7 @@ Generate 2 outputs in a single JSON response for the PR titled '{title}' with th
     )
     available = {name.lower(): name for name in filtered_labels}  # never apply an excluded or unknown label
     result["labels"] = [available[label.lower()] for label in result.get("labels", []) if label.lower() in available]
-    if is_large and "summary" in result:
+    if is_large and result.get("summary"):
         result["summary"] = (
             "**WARNING ⚠️** this PR is very large, summary may not cover all changes.\n\n" + result["summary"]
         )

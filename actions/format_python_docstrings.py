@@ -36,7 +36,7 @@ SECTION_ALIASES = {
     "Note": "Notes",
     "Reference": "References",
 }
-LIST_RX = re.compile(r"""^(\s*)(?:[-*•]\s+|(?:\d+|[A-Za-z]+)[\.\)]\s+)""")
+LIST_RX = re.compile(r"""^(\s*)(?:[-*•]\s+|(?:\d+|[A-Za-z])[\.\)]\s+)""")
 TABLE_RX = re.compile(r"^\s*\|.*\|\s*$")
 TABLE_RULE_RX = re.compile(r"^\s*[:\-\|\s]{3,}$")
 TREE_CHARS = ("└", "├", "│", "─")
@@ -139,9 +139,9 @@ def is_tree_like(s: str) -> bool:
     return any(ch in s for ch in TREE_CHARS)
 
 
-def is_indented_block_line(s: str) -> bool:
-    """Return True if s looks like a deeply-indented preformatted block."""
-    return bool(s.startswith("        ")) or s.startswith("\t")
+def is_indented_block_line(s: str, indent: int = 4) -> bool:
+    """Return True if s looks like a preformatted block indented deeper than the enclosing paragraph."""
+    return (len(s) - len(s.lstrip(" ")) >= indent + 4) or s.startswith("\t")
 
 
 def header_name(line: str) -> str | None:
@@ -191,7 +191,7 @@ def emit_paragraphs(
             out.append(s.rstrip())
             in_fence = not in_fence
             continue
-        if in_fence or is_table_like(s) or is_tree_like(s) or is_indented_block_line(s):
+        if in_fence or is_table_like(s) or is_tree_like(s) or is_indented_block_line(s, indent):
             flush()
             out.append(s.rstrip())
             continue
@@ -210,13 +210,18 @@ def parse_sections(text: str) -> dict[str, list[str]]:
     """Parse Google-style docstring into sections."""
     parts = {k: [] for k in ("summary", "description", *SECTIONS)}
     cur = "summary"
+    in_fence = False
     for raw in text.splitlines():
         line = raw.rstrip("\n")
-        if h := header_name(line):
+        if is_fence_line(line):
+            in_fence = not in_fence
+            parts[cur].append(line)
+            continue
+        if not in_fence and (h := header_name(line)):
             cur = h
             continue
         if not line.strip():
-            if cur == "summary" and parts["summary"]:
+            if not in_fence and cur == "summary" and parts["summary"]:
                 cur = "description"
             if parts[cur]:
                 parts[cur].append("")
@@ -315,9 +320,10 @@ def format_google(text: str, indent: int, width: int, quotes: str, prefix: str, 
             # out.append("")
             out.extend(emit_paragraphs([summary_text], width, indent, list_indent=indent, orphan_min=1))
         else:
-            # Force inline: summary on same line as opener
-            eff_width = max(1, width - indent)
-            out.extend(wrap_hanging(opener, summary_text, eff_width, indent))
+            # Force inline: summary on same line as opener, continuation lines wrapped to full width
+            lines = wrap_hanging(" " * indent + opener, summary_text, width, indent)
+            lines[0] = lines[0][indent:]
+            out.extend(lines)
     else:
         out.append(opener)
 
@@ -365,7 +371,7 @@ def format_docstring(
     if not content or not content.strip():
         return f"{prefix}{quotes}{quotes}"
     text = content.strip()
-    has_section = any(f"{s}:" in text for s in SECTIONS)
+    has_section = any(header_name(line) for line in text.splitlines())
     has_list = any(is_list_item(line) for line in text.splitlines())
     single_ok = ("\n" not in text) and not has_section and not has_list
     if single_ok:
@@ -422,8 +428,30 @@ class Visitor(ast.NodeVisitor):
             else "\n".join([self.src[sl][sc:], *self.src[sl + 1 : el], self.src[el][:ec]])
         )
         prefix, quotes, _ = detect_opener(original)
-        formatted = format_docstring(doc, sc, self.width, quotes, prefix, self.start_newline)
+        stripped = original.lstrip()
+        i = 0
+        while i < len(stripped) and stripped[i] in "rRuUbBfF":
+            i += 1
+        # Extract raw source text so escape sequences (e.g. \\, \"\"\") are preserved rather than evaluated by AST
+        if stripped[i : i + 3] in ('"""', "'''") and stripped.endswith(stripped[i : i + 3]) and len(stripped) >= i + 6:
+            raw_content = stripped[i + 3 : -3]
+        elif (
+            stripped[i : i + 1] in ('"', "'")
+            and stripped.endswith(stripped[i : i + 1])
+            and len(stripped) >= i + 2
+            and "\\" not in stripped[i + 1 : -1]
+            and quotes not in stripped[i + 1 : -1]
+            and stripped[i : i + 1] not in stripped[i + 1 : -1]  # skip implicitly concatenated string literals
+        ):
+            raw_content = stripped[i + 1 : -1]
+        else:
+            return
+        formatted = format_docstring(raw_content, sc, self.width, quotes, prefix, self.start_newline)
         if formatted.strip() != original.strip():
+            try:
+                ast.parse(formatted)  # never emit a literal that introduces a SyntaxError
+            except SyntaxError:
+                return
             self.repl.append((sl, el, sc, ec, formatted))
 
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import signal
+from collections import deque
 from datetime import datetime
 from typing import Literal
 
@@ -23,9 +24,11 @@ GENERIC_ERRORS = (  # annotations that name no cause: GitHub's for every failed 
 MAX_LOG_JOBS = 10  # jobs whose logs are read; every failed job is still listed with its URL
 LOG_CHARS = 60000  # log tail budget shared by the jobs read, so a single failure gets a deeper tail
 MAX_JOB_LOG_CHARS = 20000
+MAX_RAW_LOG_BYTES = 4_000_000  # rolling download cap so 100 MB+ training/Playwright logs cannot OOM
 LOG_NOISE = re.compile(
     r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)[\d.]*Z |\x1b\[[0-9;]*[A-Za-z]", re.MULTILINE
 )  # timestamps, colors
+POST_CLEANUP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z Post job cleanup\.", re.MULTILINE)
 STALL_SECONDS = 300  # mark multi-minute gaps before stripping timestamps so hung downloads show up in triage
 PROMPT = """Triage this failed GitHub Actions run for the maintainers' chat alert, using the run details and failed job logs below.
 
@@ -44,12 +47,32 @@ Rules:
 NO_RERUN = """- Never suggest re-running this run: a re-run repeats its older commit and can undo newer work, such as rolling back a later deploy. To run it again, suggest a new run on the branch's current head."""
 
 
+def _read_bounded_bytes(response) -> bytes:
+    """Read at most the trailing MAX_RAW_LOG_BYTES of a streamed HTTP response (or raw content on mocks)."""
+    if not isinstance(response, requests.Response):
+        return response.content[-MAX_RAW_LOG_BYTES:]
+    buf, total = deque(), 0
+    try:
+        for chunk in response.iter_content(chunk_size=65536):
+            if not chunk:
+                continue
+            buf.append(chunk)
+            total += len(chunk)
+            while total > MAX_RAW_LOG_BYTES and len(buf) > 1:
+                total -= len(buf.popleft())
+    finally:
+        response.close()
+    return b"".join(buf)[-MAX_RAW_LOG_BYTES:]
+
+
 def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
     """Return the end of a job's log before post-job cleanup, led by the lines before each earlier error annotation, or
     the job's annotations when GitHub kept no log.
     """
-    r = event.get(f"{GITHUB_API_URL}/repos/{repo}/actions/jobs/{job_id}/logs")
+    r = event.get(f"{GITHUB_API_URL}/repos/{repo}/actions/jobs/{job_id}/logs", stream=True)
     if r.status_code != 200:  # a runner that lost contact uploads no log, but its annotation still says why
+        if isinstance(r, requests.Response):
+            r.close()
         notes = event.get(f"{GITHUB_API_URL}/repos/{repo}/check-runs/{job_id}/annotations")
         messages = [note["message"] for note in notes.json()] if notes.status_code == 200 else []
         return "\n".join([f"(log unavailable: HTTP {r.status_code})", *messages])
@@ -59,7 +82,7 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
         nonlocal prev
         if ts_str := m.group(1):
             try:
-                ts = datetime.strptime(ts_str, "%Y-%m-%dT%H:%M:%S")
+                ts = datetime.fromisoformat(ts_str)
             except ValueError:
                 return ""
             marker = (
@@ -72,8 +95,13 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
         return ""
 
     # Served as text/plain without a charset, which requests reads as Latin-1
-    log = LOG_NOISE.sub(_strip, r.content.decode(errors="replace").split("Post job cleanup.")[0])
-    errors = [m.end() for m in re.finditer(r"##\[error\].*", log[: -chars // 2])][: max(1, chars // 4000)]
+    raw = _read_bounded_bytes(r).decode(errors="replace")
+    # Only strip from the last anchored Post job cleanup line, and keep post-step logs if a post step itself failed
+    cleanups = list(POST_CLEANUP.finditer(raw))
+    if cleanups and "##[error]" not in raw[cleanups[-1].start() :]:
+        raw = raw[: cleanups[-1].start()]
+    log = LOG_NOISE.sub(_strip, raw)
+    errors = [m.end() for m in re.finditer(r"##\[error\].*", log[: -chars // 2])][-max(1, chars // 4000) :]
     if len(log) > chars and errors:  # a long log's tail misses failures annotated earlier, such as pytest's
         room, start, parts = chars // 2 // len(errors), 0, []
         for end in errors:
@@ -95,12 +123,12 @@ def get_failed_jobs(event: Action, run: dict) -> list[dict]:
     return [job for job in jobs if job.get("conclusion") in FAILED_CONCLUSIONS]
 
 
-def failure_signature(event: Action, run: dict) -> set | None:
+def failure_signature(event: Action, run: dict, failed: list[dict] | None = None) -> set | None:
     """Return a run attempt's failed jobs with their failed steps and error annotations, GitHub's record of each error,
     or None when a failed job's errors are unreadable or only generic lines, which tell no causes apart.
     """
     repo, signature = run["repository"]["full_name"], set()
-    for job in get_failed_jobs(event, run):
+    for job in get_failed_jobs(event, run) if failed is None else failed:
         notes = event.get(f"{GITHUB_API_URL}/repos/{repo}/check-runs/{job['id']}/annotations")
         errors = tuple(
             sorted(
@@ -116,10 +144,14 @@ def failure_signature(event: Action, run: dict) -> set | None:
     return signature or None  # no failed job, such as a manual cancel, matches nothing
 
 
-def repeats_previous_failure(event: Action, run: dict) -> bool:
+def repeats_previous_failure(
+    event: Action, run: dict, failed: list[dict] | None = None, rerun: bool | str = False
+) -> bool:
     """Return True when the workflow's previous completed run of this event and branch failed the same way in an attempt
     that alerted. A run cancelled at a job timeout never counts, so a job that times out every run alerts every run.
     """
+    if not run.get("head_branch"):  # tag/deleted-branch runs have no branch to compare against
+        return False
     url = f"{GITHUB_API_URL}/repos/{run['repository']['full_name']}/actions/workflows/{run['workflow_id']}/runs"
     params = {"event": run["event"], "branch": run["head_branch"], "status": "completed", "per_page": 10}
     runs = event.get(url, params=params, hard=True).json()["workflow_runs"]
@@ -130,18 +162,24 @@ def repeats_previous_failure(event: Action, run: dict) -> bool:
         # as run() gates: a manual rerun's attempt never alerts, only the first or the App's own rerun
         or not (
             previous["run_attempt"] == 1
-            or (previous["run_attempt"] == 2 and previous["triggering_actor"]["type"] == "Bot")
+            or (
+                previous["run_attempt"] == 2
+                and bool(rerun)
+                and (previous.get("triggering_actor") or {}).get("type") == "Bot"
+            )
         )
     ):
         return False
-    return (signature := failure_signature(event, run)) is not None and signature == failure_signature(event, previous)
+    return (signature := failure_signature(event, run, failed)) is not None and signature == failure_signature(
+        event, previous
+    )
 
 
-def analyze_run(event: Action, run: dict, rerun: bool | str = False) -> str:
+def analyze_run(event: Action, run: dict, rerun: bool | str = False, failed: list[dict] | None = None) -> str:
     """Return a Markdown triage of the run's failed jobs, or an empty string without an API key or a failed job."""
     if event.should_skip_llm():
         return ""
-    failed = get_failed_jobs(event, run)
+    failed = get_failed_jobs(event, run) if failed is None else failed
     if not failed:
         return ""
 
@@ -201,11 +239,16 @@ def resolve_file_links(event: Action, repo: str, sha: str, repo_url: str, markdo
     return link.sub(resolve, markdown)
 
 
+def _escape_slack(text: str) -> str:
+    """Escape Slack mrkdwn control characters."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def to_mrkdwn(markdown: str) -> str:
     """Convert the Markdown bullets, bold and links of a model reply to Slack mrkdwn."""
-    text = markdown.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")  # Slack control characters
+    text = _escape_slack(markdown)
     text = re.sub(r"^([ \t]*)[-*+] ", r"\1• ", text, flags=re.MULTILINE)
-    text = re.sub(r"\*\*(.+?)\*\*", r"*\1*", text)
+    text = re.sub(r"(`[^`\n]+`)|\*\*(.+?)\*\*", lambda m: m.group(1) or f"*{m.group(2)}*", text)
     return re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r"<\2|\1>", text)
 
 
@@ -223,16 +266,13 @@ def run(
     if source and (
         source["conclusion"] not in {*FAILED_CONCLUSIONS, "cancelled"}
         or source["run_attempt"] > 2
-        or (source["run_attempt"] == 2 and (not rerun or source["triggering_actor"]["type"] != "Bot"))
-        or (  # a cancelled run alerts only when a job hit its timeout-minutes, not on a manual or concurrency cancel
-            source["conclusion"] == "cancelled"
-            and all(job["conclusion"] != "timed_out" for job in get_failed_jobs(event, source))
-        )
+        or (source["run_attempt"] == 2 and (not rerun or (source.get("triggering_actor") or {}).get("type") != "Bot"))
     ):
         return
     if source:
+        workflow_name = _escape_slack(source["name"]).replace("*", "∗")
         text = (
-            f"{mention + ' ' if mention else ''}*{to_mrkdwn(source['name'])}* ❌ "
+            f"{mention + ' ' if mention else ''}*{workflow_name}* ❌ "
             f"`{source['repository']['full_name']}`  <{source['html_url']}|*Run*>"
         )
     else:
@@ -244,6 +284,7 @@ def run(
 
         previous_handler = signal.signal(signal.SIGALRM, expire_analysis)
         signal.alarm(analysis_timeout)
+    cancelled_skip = False
     try:
         run_info = (
             source
@@ -252,19 +293,31 @@ def run(
                 hard=True,
             ).json()
         )
-        if repeats_previous_failure(event, run_info):  # a persistent failure alerts once, until its errors change
+        always_rerun_first = bool(source and rerun == "always" and source["run_attempt"] == 1)
+        failed = (
+            None if always_rerun_first and source["conclusion"] != "cancelled" else get_failed_jobs(event, run_info)
+        )
+        # A cancelled run alerts only when a job hit its timeout-minutes, not on a manual or concurrency cancel
+        if source and source["conclusion"] == "cancelled" and all(j["conclusion"] != "timed_out" for j in failed or []):
+            cancelled_skip = True
+        elif not always_rerun_first and repeats_previous_failure(event, run_info, failed, rerun=rerun):
             print(f"Skipping alert for {run_info['html_url']}: the previous run failed the same way and alerted")
             return
-        analysis = (
-            "" if source and rerun == "always" and source["run_attempt"] == 1 else analyze_run(event, run_info, rerun)
-        )
+        elif always_rerun_first:
+            analysis = ""
+        else:
+            analysis = analyze_run(event, run_info, rerun, failed)
     except Exception as e:  # the alert matters more than its analysis
+        if source and source["conclusion"] == "cancelled":
+            return  # unverified cancelled run must not alert as a job timeout
         print(f"::warning::Failure analysis skipped: {e}")
         analysis = ""
     finally:
         if analysis_timeout:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous_handler)
+    if cancelled_skip:
+        return
     if source:
         if source["run_attempt"] == 2:
             text += f"\n*Failed on both attempts*: the automatic <{source['html_url']}/attempts/2|rerun> failed too."
@@ -284,7 +337,7 @@ def run(
                 text += "\nAutomatic rerun could not be confirmed; check the linked run."
     if analysis:
         if summary_file := os.getenv("GITHUB_STEP_SUMMARY"):
-            with open(summary_file, "a") as f:
+            with open(summary_file, "a", encoding="utf-8") as f:
                 f.write(f"## Failure Analysis\n\n{analysis}\n")
         text += "\n" + to_mrkdwn(analysis)
     print(text)

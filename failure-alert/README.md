@@ -8,7 +8,7 @@ Ultralytics repositories can opt in centrally through `FAILURE_ALERTS` in the [G
 
 The App passes the completed `workflow_run` and its installation token to this same module. An explicit `rerun=True` opt-in and an initial **Transient** verdict covering every failed job request one failed-jobs rerun. The App opts in CI/Playwright checks; deployment, publishing, and business/report workflows alert immediately because replaying older deployments can roll back newer ones and business outputs may repeat. **Bug**, **Unclear**, missing AI credentials, or failed analysis posts immediately. A rerun that passes posts nothing, and one that fails posts a single alert noting both attempts, with the triage of attempt 2; no further automatic retry is started. Manual reruns post nothing: they follow an alert, or whoever started them owns the result. A rejected verdict-based retry request posts an alert immediately. With `rerun="always"`, the App requests the rerun before analysis and leaves dispatch errors to Cloud Tasks. Only a failed automatic rerun posts to Slack.
 
-The App needs `Actions: write`, a `workflow_run` webhook subscription, and the configured Slack webhooks. See the [App deployment instructions](https://github.com/ultralytics/automations/blob/main/assistant/google/cloud/run/README.md#github-app-failure-alerts). Remove existing failure notifications when enabling this integration to avoid duplicates. Release announcements and other intentional Slack messages stay in their owners.
+The App needs `Actions: write`, `Checks: read` (for job-timeout detection, runner-lost fallback annotations, and persistent-failure deduplication), `Contents: read` (to verify source file links), a `workflow_run` webhook subscription, and the configured Slack webhooks. See the [App deployment instructions](https://github.com/ultralytics/automations/blob/main/assistant/google/cloud/run/README.md#github-app-failure-alerts). Remove existing failure notifications when enabling this integration to avoid duplicates. Release announcements and other intentional Slack messages stay in their owners.
 
 ## Composite action usage
 
@@ -27,6 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: read # read the failed job logs
+      checks: read # read job annotations for timeout detection and repeat-failure deduplication
+      contents: read # verify source file links on private repositories
     steps:
       - uses: ultralytics/actions/failure-alert@main
         with:
@@ -72,4 +74,5 @@ In Slack, Run, the job names and the source files are links. The triage is also 
 
 - **On the first attempt, the alert posts even if analysis fails**: without an API key, the action skips the analysis and posts the alert line alone. When the run or its job list can't be read, or the model call or uv setup fails, it does the same and logs a warning. A job log that can't be read is marked unavailable, and the analysis uses the rest.
 - **Run it in its own job**: a job's log is only readable once the job ends, so a `failure()` step inside the failing job cannot analyze that job.
+- **Persistent failures alert once**: if the previous completed run of the same workflow, event, and branch already alerted with the exact same failed jobs, steps, and non-generic failure annotations, the repeat alert is suppressed until the errors change.
 - **Data sent to the model**: the failed job log tails go to the chosen AI provider. GitHub masks registered secrets in logs; leave both API keys unset to send the alert without analysis.

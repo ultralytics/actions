@@ -67,10 +67,11 @@ SKIP_PATTERN_STRINGS = [
     r"\.(pt|pth|onnx|pb|tflite|mlmodel|safetensors|ckpt|weights|model)$",  # ML Models
     r"\.generated\.",  # Common generated file pattern
 ]
-SKIP_PATTERNS = tuple(re.compile(pattern) for pattern in SKIP_PATTERN_STRINGS)
+SKIP_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in SKIP_PATTERN_STRINGS)
 
 # Regex to extract file path from git diff header (handles quoted paths with spaces/renames)
 DIFF_FILE_PATTERN = re.compile(r' "?b/(.+?)"?$')
+_GIT_UNESCAPE = {b"a": b"\a", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v"}
 
 REQUESTS_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36",
@@ -230,6 +231,24 @@ def should_skip_file(path: str) -> bool:
     return any(pattern.search(candidate) for pattern in SKIP_PATTERNS for candidate in (normalized, filename))
 
 
+def parse_diff_path(line: str) -> str | None:
+    """Extract the destination path from a `diff --git` header, unquoting Git escapes and handling ` b/`."""
+    if not line.startswith("diff --git "):
+        return None
+    rest = line[11:]
+    if rest.endswith('"') and (idx := rest.rfind(' "b/')) != -1:
+        raw = re.sub(
+            rb"\\([0-7]{3}|.)",
+            lambda m: bytes([int(m[1], 8)]) if len(m[1]) == 3 else _GIT_UNESCAPE.get(m[1], m[1]),
+            rest[idx + 4 : -1].encode(),
+        )
+        return raw.decode("utf-8", errors="replace")
+    mid = (len(rest) - 1) // 2
+    if rest.startswith("a/") and len(rest) % 2 == 1 and rest[mid : mid + 3] == " b/" and rest[2:mid] == rest[mid + 3 :]:
+        return rest[mid + 3 :]
+    return match.group(1).rstrip('"') if (match := DIFF_FILE_PATTERN.search(line)) else None
+
+
 def filter_diff_text(diff_text: str) -> tuple[str, list[str]]:
     """Filter diff text to exclude lock files and other generated files.
 
@@ -246,12 +265,8 @@ def filter_diff_text(diff_text: str) -> tuple[str, list[str]]:
 
     for line in diff_text.split("\n"):
         if line.startswith("diff --git"):
-            # Extract file path from diff header using shared pattern
-            if match := DIFF_FILE_PATTERN.search(line):
-                current_file = match.group(1).rstrip('"')
-            else:
-                current_file = None
-            skip_current = current_file and should_skip_file(current_file)
+            current_file = parse_diff_path(line)
+            skip_current = bool(current_file and should_skip_file(current_file))
 
             if skip_current and current_file:
                 skipped_files.add(current_file)

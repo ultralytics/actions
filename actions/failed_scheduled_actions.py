@@ -6,6 +6,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import socket
 import time
 import urllib.error
 import urllib.parse
@@ -14,6 +15,20 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
 FAILED_CONCLUSIONS = {"failure", "timed_out", "action_required", "startup_failure", "cancelled"}
+
+
+def resolve_repo_visibility(repo_visibility=None, token=None):
+    """Return the calling repository's visibility, querying GitHub when schedule events omit it."""
+    if repo_visibility:
+        return repo_visibility
+    if repo := os.getenv("GITHUB_REPOSITORY"):
+        try:
+            data = github_get(f"/repos/{repo}", token=token, allow_skip=True)
+            if isinstance(data, dict) and data.get("visibility"):
+                return data["visibility"]
+        except Exception:
+            pass
+    return "public"
 
 
 def parse_visibility(visibility_input, repo_visibility):
@@ -30,7 +45,7 @@ def parse_visibility(visibility_input, repo_visibility):
         print("⚠️  No valid visibility values, defaulting to 'public'")
         return ["public"]
 
-    if repo_visibility == "public" and visibility_list != ["public"]:
+    if repo_visibility not in {"private", "internal"} and visibility_list != ["public"]:
         print("⚠️  Security: Public repo cannot inspect non-public repos. Restricting to public only.")
         return ["public"]
 
@@ -39,9 +54,6 @@ def parse_visibility(visibility_input, repo_visibility):
 
 def get_repo_filter(visibility_list):
     """Return filtering strategy for repository visibility."""
-    if len(visibility_list) == 1 and visibility_list[0] != "all":
-        return {"filter": None, "str": visibility_list[0]}
-
     filter_set = {"public", "private", "internal"} if "all" in visibility_list else set(visibility_list)
     return {"filter": filter_set, "str": "all" if "all" in visibility_list else ", ".join(sorted(visibility_list))}
 
@@ -82,7 +94,7 @@ def github_get(path, params=None, token=None, allow_skip=False):
                 print(f"Skipping {path}: {e.code}")
                 return None
             raise
-        except (urllib.error.URLError, http.client.IncompleteRead, TimeoutError, ConnectionError):
+        except (urllib.error.URLError, http.client.IncompleteRead, socket.timeout, TimeoutError, ConnectionError):
             if attempt == 2:  # a dropped connection or truncated body on a large runs page is transient
                 raise
             time.sleep(2**attempt)
@@ -137,7 +149,7 @@ def collect_failed_actions(
         ]
         failed = {(run["workflow_id"], run["event"]): run for run in sorted(runs, key=lambda run: run["created_at"])}
         for (workflow_id, event), run in sorted(failed.items()):
-            # Only a later success clears a failure: a skipped run is no pass, and a run still in progress may yet fail
+            # Only a later success from this repository clears a failure (never a fork PR run or skipped run)
             passed = github_get(
                 f"/repos/{full_name}/actions/workflows/{workflow_id}/runs",
                 {
@@ -145,12 +157,15 @@ def collect_failed_actions(
                     "event": event,
                     "status": "success",
                     "created": f">{run['created_at']}",
-                    "per_page": 1,
+                    "per_page": 10,
                 },
                 token=token,
                 allow_skip=True,
             )
-            if (passed or {}).get("workflow_runs"):
+            if any(
+                (r.get("head_repository") or {}).get("full_name") == full_name
+                for r in (passed or {}).get("workflow_runs", [])
+            ):
                 continue
             failures.append(
                 {
@@ -228,7 +243,7 @@ def run():
         collect_failed_actions(
             org,
             visibility=os.getenv("VISIBILITY", "public"),
-            repo_visibility=os.getenv("REPO_VISIBILITY", "public"),
+            repo_visibility=resolve_repo_visibility(os.getenv("REPO_VISIBILITY")),
             max_run_pages=max_run_pages,
             days=days,
         ),
@@ -236,7 +251,7 @@ def run():
     )
     print(report)
     if summary_file := os.getenv("GITHUB_STEP_SUMMARY"):
-        with open(summary_file, "a") as f:
+        with open(summary_file, "a", encoding="utf-8") as f:
             f.write("\n" + report)
 
 

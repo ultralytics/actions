@@ -64,14 +64,9 @@ def collect_repos(org, visibility="public", repo_visibility="public"):
     visibility_list = failed_scheduled_actions.parse_visibility(visibility, repo_visibility)
     filter_config = failed_scheduled_actions.get_repo_filter(visibility_list)
     repos = gh_json(["repo", "list", org, "--limit", "1000", "--json", "name,url,isArchived,visibility"])
-    if len(visibility_list) == 1 and visibility_list[0] != "all":
-        allowed = {visibility_list[0]}
-    else:
-        allowed = filter_config["filter"]
+    allowed = filter_config["filter"]
     return {
-        repo["name"]: repo["url"]
-        for repo in repos
-        if not repo["isArchived"] and (not allowed or repo["visibility"].lower() in allowed)
+        repo["name"]: repo["url"] for repo in repos if not repo["isArchived"] and repo["visibility"].lower() in allowed
     }, filter_config["str"]
 
 
@@ -135,10 +130,10 @@ def format_pr_report(prs, repos, visibility, org="ultralytics"):
     return "\n".join(lines) + "\n"
 
 
-def dependabot_pr_state(org, repo, number, branch, head):
-    """Return (owned, opted_in) for a Dependabot PR: whether Dependabot made the last push to its branch, at head, on an
+def dependabot_pr_state(org, repo, number, branch, head, expected_actor="dependabot[bot]"):
+    """Return (owned, opted_in) for a bot PR: whether `expected_actor` made the last push to its branch, at head, on an
     unchanged base, and whether Dependabot itself last labeled it automerge, so no person can opt a PR in or change
-    what merges. Dependabot never keeps others' commits: it recreates an edited PR from scratch.
+    what merges.
     """
     events = gh_json(["api", f"repos/{org}/{repo}/issues/{number}/events?per_page=100"], check=False)
     pushes = gh_json(["api", f"repos/{org}/{repo}/activity?ref=refs/heads/{quote(branch)}&per_page=1"], check=False)
@@ -148,7 +143,7 @@ def dependabot_pr_state(org, repo, number, branch, head):
         and not any(e.get("event") == "base_ref_changed" for e in events)
         and bool(pushes)
         and pushes[0]["after"] == head
-        and (pushes[0].get("actor") or {}).get("login") == "dependabot[bot]"
+        and (pushes[0].get("actor") or {}).get("login") == expected_actor
     )
     labels = [
         e
@@ -156,24 +151,35 @@ def dependabot_pr_state(org, repo, number, branch, head):
         if e.get("event") in {"labeled", "unlabeled"} and e["label"]["name"].lower() == "automerge"
     ]
     opted_in = (
-        bool(labels)
+        expected_actor == "dependabot[bot]"
+        and bool(labels)
         and labels[-1]["event"] == "labeled"
         and (labels[-1].get("actor") or {}).get("login") == "dependabot[bot]"
     )
     return owned, opted_in
 
 
-def ci_passed(org, repo, head):
-    """Return whether every run of the repository's `CI` workflow on head has finished and the newest one passed."""
+def ci_passed(org, repo, head, require_ci=True):
+    """Return whether every workflow run on head has finished without failure, and (when `require_ci`) `CI` passed."""
     runs = gh_json(["api", f"repos/{org}/{repo}/actions/runs?head_sha={head}&per_page=100"], check=False) or {}
     workflow_runs = runs.get("workflow_runs", [])
+    if runs.get("total_count") != len(workflow_runs) or not workflow_runs:
+        return False
+    if not all(r["status"] == "completed" for r in workflow_runs):
+        return False
+    # Check newest run per workflow name/id (GitHub returns newest first); none may end in a failing conclusion
+    newest_by_workflow = {}
+    for run in workflow_runs:
+        newest_by_workflow.setdefault(run.get("workflow_id") or run["name"], run)
+    if any(
+        r.get("conclusion") in {"failure", "startup_failure", "timed_out", "action_required"}
+        for r in newest_by_workflow.values()
+    ):
+        return False
+    if not require_ci:
+        return True
     ci = [r for r in workflow_runs if r["name"] == "CI"]
-    return (
-        runs.get("total_count") == len(workflow_runs)  # every run on head fits on the page read
-        and bool(ci)
-        and all(r["status"] == "completed" for r in ci)
-        and ci[0]["conclusion"] == "success"  # the newest run; earlier ones may have been cancelled or retried
-    )
+    return bool(ci) and ci[0]["conclusion"] == "success"
 
 
 def auto_merge_actions_prs(org, repos):
@@ -200,7 +206,7 @@ def auto_merge_actions_prs(org, repos):
                     "--limit",
                     "100",
                     "--json",
-                    "number,title,url,files,labels,headRefName,headRefOid,isDraft,reviewDecision,mergeable,statusCheckRollup",
+                    "number,title,url,files,labels,headRefName,headRefOid,isCrossRepository,isDraft,reviewDecision,latestReviews,mergeable,statusCheckRollup",
                 ],
                 capture_output=True,
                 text=True,
@@ -212,7 +218,12 @@ def auto_merge_actions_prs(org, repos):
         merged = 0
         for pr in prs:
             title = pr.get("title", "").lower()
-            if pr.get("isDraft") or pr.get("reviewDecision") == "CHANGES_REQUESTED":
+            if (
+                pr.get("isDraft")
+                or pr.get("isCrossRepository")
+                or pr.get("reviewDecision") == "CHANGES_REQUESTED"
+                or any(r.get("state") == "CHANGES_REQUESTED" for r in pr.get("latestReviews") or [])
+            ):
                 continue
             # Repos opt Dependabot package updates in through the `automerge` label in their .github/dependabot.yml
             actions_update = "bump" in title and "/.github/workflows" in title
@@ -220,10 +231,9 @@ def auto_merge_actions_prs(org, repos):
             labeled = dependabot and any(x["name"].lower() == "automerge" for x in pr.get("labels") or [])
             if not (labeled or actions_update):
                 continue
-            owned, opted_in = (
-                dependabot_pr_state(org, repo_name, pr["number"], pr["headRefName"], pr["headRefOid"])
-                if dependabot
-                else (True, False)
+            expected_actor = "dependabot[bot]" if dependabot else pr["author"]
+            owned, opted_in = dependabot_pr_state(
+                org, repo_name, pr["number"], pr["headRefName"], pr["headRefOid"], expected_actor
             )
             labeled = labeled and opted_in
             if not (labeled or actions_update):
@@ -232,8 +242,8 @@ def auto_merge_actions_prs(org, repos):
             total_found += 1
             pr_ref = f"{org}/{repo_name}#{pr['number']}"
             if not owned:
-                print("    ❌ Skipped (not verifiably Dependabot's own: commits, base branch or history)")
-                lines.append(f"- ❌ {pr_ref}: not verifiably Dependabot's own (commits, base branch or history)")
+                print("    ❌ Skipped (not verifiably the bot's own: commits, base branch or history)")
+                lines.append(f"- ❌ {pr_ref}: not verifiably the bot's own (commits, base branch or history)")
                 total_skipped += 1
                 continue
             paths = [file["path"] for file in (pr.get("files") or [])]
@@ -241,7 +251,10 @@ def auto_merge_actions_prs(org, repos):
                 not paths
                 or len(paths) >= 100  # gh lists at most 100 files, so more may hide other changes
                 or any(
-                    not (path.startswith(".github/workflows/") or path.endswith(("action.yml", "action.yaml")))
+                    not (
+                        path.startswith(".github/workflows/")
+                        or path.rsplit("/", 1)[-1] in {"action.yml", "action.yaml"}
+                    )
                     for path in paths
                 )
             ):
@@ -272,9 +285,14 @@ def auto_merge_actions_prs(org, repos):
                 total_skipped += 1
                 continue
 
-            if labeled and not ci_passed(org, repo_name, pr["headRefOid"]):
-                print("    ❌ Skipped (the repository's CI workflow has not passed)")
-                lines.append(f"- ❌ {pr_ref}: the repository's CI workflow has not passed")
+            if not ci_passed(org, repo_name, pr["headRefOid"], require_ci=labeled):
+                reason = (
+                    "the repository's CI workflow has not passed"
+                    if labeled
+                    else "workflow runs on head have not all completed cleanly"
+                )
+                print(f"    ❌ Skipped ({reason})")
+                lines.append(f"- ❌ {pr_ref}: {reason}")
                 total_skipped += 1
                 continue
 
@@ -335,7 +353,8 @@ def auto_merge_actions_prs(org, repos):
 def run_pr_report():
     """Write open PR and optional auto-merge reports to stdout and the GitHub step summary."""
     org = os.getenv("ORG", "ultralytics")
-    repos, visibility = collect_repos(org, os.getenv("VISIBILITY", "public"), os.getenv("REPO_VISIBILITY", "public"))
+    repo_visibility = failed_scheduled_actions.resolve_repo_visibility(os.getenv("REPO_VISIBILITY"))
+    repos, visibility = collect_repos(org, os.getenv("VISIBILITY", "public"), repo_visibility)
     print(f"🔍 Scanning {visibility} repositories in {org} organization...")
     report = format_pr_report(collect_open_prs(org, repos) if repos else [], repos, visibility, org)
 
@@ -346,7 +365,7 @@ def run_pr_report():
 
     print(report)
     if summary_file := os.getenv("GITHUB_STEP_SUMMARY"):
-        with open(summary_file, "a") as f:
+        with open(summary_file, "a", encoding="utf-8") as f:
             f.write(report)
 
 

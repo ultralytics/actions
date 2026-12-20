@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import base64
 import os
+import re
 import time
 from datetime import datetime, timezone
 
 from .utils import ACTIONS_CREDIT, GITHUB_API_URL, Action
+from .utils.common_utils import CODE_PATTERN
 
 # Configuration
 RUN_CI_KEYWORD = "@ultralytics/run-ci"
@@ -28,50 +31,56 @@ def get_pr_branch(event) -> tuple[str, str | None]:
     pr_data = event.get_repo_data(f"pulls/{pr_number}")
     head = pr_data.get("head", {})
 
-    # Check if PR is from a fork
-    if head.get("repo") and head["repo"]["id"] != pr_data["base"]["repo"]["id"]:  # is from a fork
-        # Create temp branch in base repo by pushing fork code
+    # Check if PR is from a fork (including deleted forks, where head["repo"] is None)
+    if (head.get("repo") or {}).get("id") != pr_data["base"]["repo"]["id"]:
+        # Create temp branch in base repo from GitHub's immutable PR ref (works for private and deleted forks too)
         temp_branch = f"temp-ci-{pr_number}"  # stable per PR so CI concurrency groups can supersede older runs
-        fork_repo = head["repo"]["full_name"]
-        fork_branch = head["ref"]
         base_repo = event.repository
         token = event.token
         if not token:
             raise ValueError("A GitHub token is required to push the temporary branch")
 
+        auth = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        git_env = {
+            **os.environ,
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+            "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {auth}",
+        }
+        base_url = f"https://github.com/{base_repo}.git"
+
         with tempfile.TemporaryDirectory() as tmp_dir:
             repo_dir = os.path.join(tmp_dir, "repo")
-            base_url = f"https://x-access-token:{token}@github.com/{base_repo}.git"
-            fork_url = f"https://github.com/{fork_repo}.git"
-
             try:
-                # Clone base repo (minimal)
-                subprocess.run(["git", "clone", "--depth", "1", base_url, repo_dir], check=True, capture_output=True)
-
-                # Add fork as remote and fetch the PR branch
                 subprocess.run(
-                    ["git", "remote", "add", "fork", fork_url], cwd=repo_dir, check=True, capture_output=True
+                    ["git", "clone", "--depth", "1", base_url, repo_dir], check=True, capture_output=True, env=git_env
                 )
                 subprocess.run(
-                    ["git", "fetch", "fork", f"{fork_branch}:{temp_branch}"],
+                    ["git", "fetch", "origin", f"refs/pull/{pr_number}/head:refs/heads/{temp_branch}"],
                     cwd=repo_dir,
                     check=True,
                     capture_output=True,
+                    env=git_env,
                 )
-
-                # Push temp branch to base repo, overwriting any leftover temp-ci-<PR> ref
                 subprocess.run(
-                    ["git", "push", "--force", "origin", temp_branch], cwd=repo_dir, check=True, capture_output=True
+                    ["git", "push", "--force", "origin", temp_branch],
+                    cwd=repo_dir,
+                    check=True,
+                    capture_output=True,
+                    env=git_env,
                 )
             except subprocess.CalledProcessError as e:
-                # Sanitize error output to prevent token leakage
-                stderr = e.stderr.decode() if e.stderr else "No stderr output"
-                stderr = stderr.replace(token, "***TOKEN***")
-                raise RuntimeError(f"Failed to create tmp branch from fork (exit code {e.returncode}): {stderr}") from e
+                stderr = e.stderr.decode(errors="replace") if e.stderr else "No stderr output"
+                stderr = stderr.replace(token, "***TOKEN***").replace(auth, "***TOKEN***")
+                raise RuntimeError(
+                    f"Failed to create tmp branch from fork (exit code {e.returncode}): {stderr}"
+                ) from None
 
         return temp_branch, temp_branch
 
-    return head.get("ref", "main"), None
+    if not head.get("ref"):
+        raise ValueError(f"Could not determine head ref for PR #{pr_number}")
+    return head["ref"], None
 
 
 def trigger_and_get_workflow_info(
@@ -154,7 +163,7 @@ Commands: `{RUN_ALL_KEYWORD}`, `{RUN_CI_KEYWORD}`, `{RUN_DOCKER_KEYWORD}`.
             run_info = f" run {action['run_number']}" if action["run_number"] else ""
             summary += f"* ✅ [{action['name']}]({action['url']}): `{action['file']}`{run_info}\n"
 
-    new_body = comment_body.replace(command, summary).strip()
+    new_body = re.sub(rf"(?<!`){re.escape(command)}(?!`)", lambda _: summary, comment_body, count=1).strip()
     comment_id = event.event_data["comment"]["id"]
     event.patch(f"{GITHUB_API_URL}/repos/{event.repository}/issues/comments/{comment_id}", json={"body": new_body})
 
@@ -171,29 +180,26 @@ def main(*args, **kwargs):
     ):
         return
 
-    # Get comment info
+    # Get comment info (strip code blocks/spans and > blockquotes so quoted commands never trigger workflows)
     comment_body = event.event_data["comment"].get("body") or ""
-    username = event.event_data["comment"]["user"]["login"]
-
-    command = next(
-        (
-            keyword
-            for keyword in WORKFLOW_FILES
-            if keyword in comment_body and comment_body.count(keyword) > comment_body.count(f"`{keyword}`")
-        ),
-        None,
+    username = (event.event_data["comment"].get("user") or {}).get("login") or ""
+    unquoted = "\n".join(
+        line for line in CODE_PATTERN.sub("", comment_body).splitlines() if not line.lstrip().startswith(">")
     )
+
+    command = next((keyword for keyword in WORKFLOW_FILES if keyword in unquoted), None)
     if not command or not event.is_org_member(username):
         return
 
     # Get branch, trigger workflows, and update comment
     event.toggle_eyes_reaction(True)
-    branch, temp_branch = get_pr_branch(event)
-    print(f"Triggering workflows on branch: {branch}" + (" (temp)" if temp_branch else ""))
-
-    triggered_actions = trigger_and_get_workflow_info(event, branch, WORKFLOW_FILES[command], temp_branch)
-    update_comment(event, comment_body, command, triggered_actions)
-    event.toggle_eyes_reaction(False)
+    try:
+        branch, temp_branch = get_pr_branch(event)
+        print(f"Triggering workflows on branch: {branch}" + (" (temp)" if temp_branch else ""))
+        triggered_actions = trigger_and_get_workflow_info(event, branch, WORKFLOW_FILES[command], temp_branch)
+        update_comment(event, comment_body, command, triggered_actions)
+    finally:
+        event.toggle_eyes_reaction(False)
 
 
 if __name__ == "__main__":
