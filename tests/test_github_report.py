@@ -498,7 +498,7 @@ def test_auto_merge_actions_prs_skips_mixed_files(monkeypatch):
     """GitHub Actions update PRs with unrelated files should not be auto-merged."""
     commands = []
 
-    def fake_run(cmd, capture_output=True, text=True, check=False):
+    def fake_run(cmd, **kwargs):
         commands.append(cmd)
         if cmd[:4] == ["gh", "pr", "list", "--repo"]:
             if "app/dependabot" not in cmd:

@@ -502,7 +502,7 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
         content_lead = len(content) - len(content.lstrip(" ")) - (0 if off else base)
         if off and content_lead >= 4:
             lines[k] = " " * len(line)
-            in_table = False
+            can_indent, in_table = True, False
             continue
         if blockquotes and content_lead <= 3 and content.lstrip(" ").startswith(">"):
             lines[k] = " " * len(line)

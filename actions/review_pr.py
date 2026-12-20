@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import threading
@@ -50,11 +51,25 @@ def _clip_tool_output(text: str, limit: int = MAX_TOOL_OUTPUT_CHARS) -> str:
 
 
 def _match_glob(path: str, pattern: str | None) -> bool:
-    """Match a repo-relative path against a glob, supporting `**/` for zero directories."""
+    """Match a repo-relative path against a glob, supporting independent `**` segments for zero or more directories."""
     if not pattern:
         return True
     pat = (pattern[2:] if pattern.startswith("./") else pattern) + ("*" if pattern.endswith("/") else "")
-    return fnmatch(path, pat) or ("**/" in pat and fnmatch(path, pat.replace("**/", "")))
+    if "**" not in (parts := pat.split("/")):
+        return fnmatch(path, pat)
+    states = {0}
+    for seg in [*path.split("/"), None]:
+        while nxt := {i + 1 for i in states if i < len(parts) and parts[i] == "**"} - states:
+            states |= nxt
+        if seg is None:
+            return len(parts) in states
+        states = {
+            t
+            for i in states
+            if i < len(parts)
+            for t in ((i,) if parts[i] == "**" else (i + 1,) if fnmatch(seg, parts[i]) else ())
+        }
+    return False
 
 
 def _head_blobs(event: Action | None, head_sha: str | None, local_checkout: bool) -> tuple[dict[str, int | None], bool]:
@@ -1017,10 +1032,10 @@ def main(*args, **kwargs):
         event.event_name in {"pull_request", "pull_request_target"}
         and event.event_data.get("action") == "review_requested"
     ):
-        bot_username = event.get_username()
-        if not bot_username or (event.event_data.get("requested_reviewer") or {}).get("login") != bot_username:
+        reviewer = os.getenv("GITHUB_USERNAME") or os.getenv("INPUTS_GITHUB_USERNAME") or event.get_username()
+        if not reviewer or (event.event_data.get("requested_reviewer") or {}).get("login") != reviewer:
             return
-        print(f"Review requested from {bot_username}")
+        print(f"Review requested from {reviewer}")
 
     if not event.pr or event.pr.get("state") != "open":
         print(f"Skipping: PR state is {event.pr.get('state') if event.pr else 'None'}")
