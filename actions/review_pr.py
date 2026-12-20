@@ -819,7 +819,11 @@ def generate_pr_review(
                 or hunk_map.get(start_line) != hunk_map.get(line_num)
             ):
                 c.pop("start_line", None)
-            if side == "LEFT" or (start_line and start_line != line_num):
+            if (
+                side == "LEFT"
+                or (start_line and start_line != line_num)
+                or len((c.get("suggestion") or "").rstrip("\r\n").splitlines()) > 1
+            ):
                 c.pop("suggestion", None)
             key = f"{file_path}:{side}:{line_num}"
             if key not in unique_comments or SEVERITY_RANK.get(c.get("severity"), 5) < SEVERITY_RANK.get(
@@ -870,8 +874,8 @@ def _verified_local_checkout(head_sha: str | None) -> bool:
     )
 
 
-def clear_previous_review(event: Action) -> tuple[dict, list[tuple[str, str | None]], list[str]]:
-    """Capture prior bot reviews and return `(history, dismissals, stale_comment_urls)` without mutating yet."""
+def clear_previous_review(event: Action) -> tuple[dict, list[str]]:
+    """Capture prior bot reviews, dismiss their decisions, and return stale inline comment URLs."""
     pr_number, bot_username = event.pr.get("number"), event.get_username()
     reviews_base = f"{GITHUB_API_URL}/repos/{event.repository}/pulls/{pr_number}/reviews"
     reviews = event.paginate(reviews_base, hard=True)
@@ -885,27 +889,22 @@ def clear_previous_review(event: Action) -> tuple[dict, list[tuple[str, str | No
     comments = event.paginate(f"{GITHUB_API_URL}/repos/{event.repository}/pulls/{pr_number}/comments", hard=True)
     history, replied = _build_review_history(owned, comments, bot_username, reviews)
     owned_ids = {r["id"] for r in owned}
-    dismiss_urls = [
-        (f"{reviews_base}/{r['id']}/dismissals", r.get("commit_id"))
-        for r in owned
-        if r.get("state") in ("APPROVED", "CHANGES_REQUESTED")
-    ]
+    for r in owned:
+        if r.get("state") in ("APPROVED", "CHANGES_REQUESTED"):
+            event.put(f"{reviews_base}/{r['id']}/dismissals", json={"message": "Superseded by new review"}, hard=True)
     stale = [
         f"{GITHUB_API_URL}/repos/{event.repository}/pulls/comments/{c['id']}"
         for c in comments
         if c.get("pull_request_review_id") in owned_ids and c.get("id") not in replied
     ]
-    return history, dismiss_urls, stale
+    return history, stale
 
 
-def post_review_summary(
-    event: Action, review_data: dict, review_number: int = 1, same_head_dismiss: list[str] | tuple = ()
-) -> None:
-    """Post overall review summary and inline comments as a single PR review, superseding prior same-head reviews."""
+def post_review_summary(event: Action, review_data: dict, review_number: int = 1) -> None:
+    """Post overall review summary and inline comments as a single PR review."""
     pr_number = event.pr["number"]
     commit_sha = review_data["head_sha"]
-    live_head = event.get_pr_head_sha()
-    if head_moved := live_head != commit_sha:
+    if head_moved := event.get_pr_head_sha() != commit_sha:
         print(f"PR head moved during review; anchoring findings to reviewed commit {commit_sha[:7]}")
 
     comments = review_data.get("comments", [])
@@ -928,15 +927,6 @@ def post_review_summary(
         or review_data.get("diff_truncated")
     )
     event_type = "COMMENT" if block_approve else "APPROVE"
-
-    def _dismiss_same_head() -> None:
-        if not errored or head_moved:  # dismiss if review succeeded or head moved (or live_head unknown)
-            for durl in same_head_dismiss:
-                event.put(durl, json={"message": "Superseded by new review"}, hard=True)
-
-    # Dismiss prior same-head approvals before POST when the new review cannot approve, so a failed POST cannot keep one
-    if block_approve:
-        _dismiss_same_head()
 
     title = REVIEW_MARKER if review_number < 2 else f"{REVIEW_MARKER} {review_number}"  # first review carries no number
     body = f"{title}\n\n{ACTIONS_CREDIT}\n\n{summary[:8000]}\n\n"
@@ -988,12 +978,10 @@ def post_review_summary(
             1,
         )
     event.post(url, json=payload, hard=True)
-    if not block_approve:
-        _dismiss_same_head()
 
 
 def run_review(event: Action, pr_title: str | None = None, pr_description: str | None = None) -> None:
-    """Generate and publish the next numbered review of the PR head, then supersede prior valid reviews."""
+    """Supersede prior reviews, then generate and publish the next numbered review of the PR head."""
     diff = event.get_pr_diff()
     if event.pr.get("state") and event.pr.get("state") != "open":
         print(f"Skipping: PR state is {event.pr.get('state')}")
@@ -1001,17 +989,10 @@ def run_review(event: Action, pr_title: str | None = None, pr_description: str |
     head_sha = event.pr["head"]["sha"]
     title = event.pr.get("title") or "" if pr_title is None else pr_title
     description = event.pr.get("body") or "" if pr_description is None else pr_description
-    history, dismiss_urls, stale_comments = clear_previous_review(event)
-    # Dismiss prior decisions for older commits upfront so an exception during review cannot retain a stale approval
-    same_head_dismiss = []
-    for url, commit_id in dismiss_urls:
-        if commit_id != head_sha:
-            event.put(url, json={"message": "Superseded by new review"}, hard=True)
-        else:
-            same_head_dismiss.append(url)
+    history, stale_comments = clear_previous_review(event)
     review = generate_pr_review(event.repository, diff, title, description, event, head_sha, history)
     review_number = history.get("total_reviews", len(history["reviews"])) + 1
-    post_review_summary(event, review, review_number=review_number, same_head_dismiss=same_head_dismiss)
+    post_review_summary(event, review, review_number=review_number)
     if ERROR_MARKER not in (review.get("summary") or ""):  # keep prior inline comments if this run errored
         for url in stale_comments:  # 404: already deleted by a person or run
             event.delete(url, expected_status=[200, 204, 404], hard=True)

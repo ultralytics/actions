@@ -364,7 +364,7 @@ def test_clear_previous_review_captures_history_and_defers_inline_comment_deleti
         ],
     ]
 
-    history, dismiss_urls, stale_comments = review_pr.clear_previous_review(event)
+    history, stale_comments = review_pr.clear_previous_review(event)
 
     assert [r["number"] for r in history["reviews"]] == [1, 2]
     assert history["reviews"][1]["commit"] == "b" * 7
@@ -376,9 +376,12 @@ def test_clear_previous_review_captures_history_and_defers_inline_comment_deleti
         "- review (APPROVED) @human (NONE): Human review",
         "- b.py:9 @human (NONE): unrelated comment on someone else's review",
     ]
-    assert dismiss_urls == [("https://api.github.com/repos/org/repo/pulls/7/reviews/1/dismissals", "a" * 40)]
     assert stale_comments == ["https://api.github.com/repos/org/repo/pulls/comments/10"]  # replied #4 preserved
-    event.put.assert_not_called()  # dismissed by run_review only after the new review posts
+    event.put.assert_called_once_with(
+        "https://api.github.com/repos/org/repo/pulls/7/reviews/1/dismissals",
+        json={"message": "Superseded by new review"},
+        hard=True,
+    )
     event.delete.assert_not_called()  # deleted by run_review only after the new review posts
 
 
