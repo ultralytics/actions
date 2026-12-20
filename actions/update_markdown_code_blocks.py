@@ -10,13 +10,16 @@ import unicodedata
 from pathlib import Path
 
 from actions.utils import COMMON_EXCLUDED_DIRS
-from actions.utils.common_utils import iter_markdown_fences
 
 TABLE_ROW = re.compile(r"^( {4,})\|(.*)$")
 DIVIDER = re.compile(r"^:?-+:?$")
+FENCE = re.compile(r"^( *)(`{3,}|~{3,})")
+FENCE_CLOSE = re.compile(r"^( *)(`{3,}|~{3,})[ \t]*$")
 CONTAINER = re.compile(r"^(?:(?:!!!|\?\?\?\+?)\s+\S|===[+!]?\s+([\"']).+\1\s*$)")
-PY_LANG = re.compile(r"^(?:python|py|\{[ ]*\.py[ ]*\.annotate[ ]*\})$")
-BASH_LANG = re.compile(r"^(?:bash|sh|shell)$")
+CODE_BLOCK = re.compile(
+    r"^( *)```(?P<lang>python|py|\{[ ]*\.py[ ]*\.annotate[ ]*\}|bash|sh|shell)\n(?P<body>.*?)\n\1```[ \t]*$",
+    re.DOTALL | re.MULTILINE,
+)
 
 
 def _width(text: str) -> int:
@@ -91,36 +94,42 @@ def _align_table(lines: list[str]) -> list[str]:
     return result
 
 
-def format_markdown_tables(content: str, fenced: set[int] | None = None) -> str:
+def format_markdown_tables(content: str) -> str:
     """Align tables in MkDocs containers while leaving code blocks untouched."""
     lines = content.split("\n")
-    if fenced is None:
-        fenced = {k for start, end, *_ in iter_markdown_fences(lines, max_indent=None) for k in range(start, end + 1)}
-    output, containers = [], []
+    output, containers, fence = [], [], None
     i = 0
     while i < len(lines):
         line = lines[i]
+        if fence:
+            close = FENCE_CLOSE.match(line)
+            if (
+                close
+                and close.group(2)[0] == fence[0]
+                and len(close.group(2)) >= fence[1]
+                and len(close.group(1)) <= fence[2]
+            ):
+                fence = None
+            output.append(line)
+            i += 1
+            continue
+
         indent = len(line) - len(line.lstrip(" "))
         if line.strip():
             while containers and indent <= containers[-1]:
                 containers.pop()
-        if i in fenced:
-            output.append(line)
-            i += 1
-            continue
         marker = CONTAINER.match(line[indent:])
         if marker and (indent == 0 or (containers and indent == containers[-1] + 4)):
             containers.append(indent)
+        opened = FENCE.match(line)
+        base = containers[-1] + 4 if containers else 0
+        if opened and base <= indent <= base + 3 and not (opened.group(2)[0] == "`" and "`" in line[opened.end() :]):
+            fence = (opened.group(2)[0], len(opened.group(2)), base + 3)
 
         row = TABLE_ROW.match(line)
         if row and containers and len(row.group(1)) == containers[-1] + 4:
             end = i + 1
-            while (
-                end < len(lines)
-                and end not in fenced
-                and (next_row := TABLE_ROW.match(lines[end]))
-                and next_row.group(1) == row.group(1)
-            ):
+            while end < len(lines) and (next_row := TABLE_ROW.match(lines[end])) and next_row.group(1) == row.group(1):
                 end += 1
             output.extend(_align_table(lines[i:end]))
             i = end
@@ -130,21 +139,14 @@ def format_markdown_tables(content: str, fenced: set[int] | None = None) -> str:
     return "\n".join(output)
 
 
-def extract_code_blocks(
-    markdown_content: str, fenced: set[int] | None = None
-) -> dict[str, list[tuple[str, str, tuple[int, int]]]]:
-    """Scan Markdown fences once, returning Python/Bash `(indent, body, range)` entries and optional fenced indices."""
+def extract_code_blocks(markdown_content: str) -> dict[str, list[tuple[str, str, tuple[int, int]]]]:
+    """Extracts Python and Bash code blocks as `(indent, body, (start_line, end_line))` entries."""
     blocks: dict[str, list[tuple[str, str, tuple[int, int]]]] = {"python": [], "bash": []}
-    lines = markdown_content.split("\n")
-    for start, end, indent, marker, tag, close in iter_markdown_fences(lines, max_indent=None):
-        if fenced is not None:
-            fenced.update(range(start, end + 1))
-        if close and marker == "```" and close.group(1) == indent and end > start + 1:
-            body = "\n".join(lines[start + 1 : end])
-            if PY_LANG.fullmatch(tag):
-                blocks["python"].append((indent, body, (start + 1, end)))
-            elif BASH_LANG.fullmatch(tag):
-                blocks["bash"].append((indent, body, (start + 1, end)))
+    for m in CODE_BLOCK.finditer(markdown_content):
+        start = markdown_content.count("\n", 0, m.start("body"))
+        body = m.group("body")
+        key = "bash" if m.group("lang") in {"bash", "sh", "shell"} else "python"
+        blocks[key].append((m.group(1), body, (start, start + body.count("\n") + 1)))
     return blocks
 
 
@@ -240,13 +242,11 @@ def generate_temp_filename(file_path, index, code_type):
     return f"{stem}_{code_type[0]}{index}_{next(_SNIPPET_COUNTER)}{ext}"
 
 
-def process_markdown_file(
-    file_path, temp_dir, process_python=True, process_bash=True, verbose=False, fenced: set[int] | None = None
-):
+def process_markdown_file(file_path, temp_dir, process_python=True, process_bash=True, verbose=False):
     """Processes a Markdown file, extracting code blocks into temp files and returning the content and file info."""
     try:
         markdown_content = Path(file_path).read_text(encoding="utf-8")
-        code_blocks_by_type = extract_code_blocks(markdown_content, fenced=fenced)
+        code_blocks_by_type = extract_code_blocks(markdown_content)
         temp_files = []
         for code_type in (t for t, on in (("python", process_python), ("bash", process_bash)) if on):
             for i, (spaces, code_block, line_range) in enumerate(code_blocks_by_type[code_type]):
@@ -303,14 +303,11 @@ def main(root_dir=None, process_python=True, process_bash=True, verbose=False):
                 print(f"Processing {markdown_file}")
             parts = markdown_file.relative_to(root_path).parts
             skip_tables = parts[0] == "docs" and "reference" in parts[1:-1]
-            fenced: set[int] | None = None if skip_tables else set()
             markdown_content, temp_files = process_markdown_file(
-                markdown_file, temp_dir, process_python, process_bash, verbose, fenced=fenced
+                markdown_file, temp_dir, process_python, process_bash, verbose
             )
             if markdown_content:
-                formatted_markdown = (
-                    markdown_content if skip_tables else format_markdown_tables(markdown_content, fenced)
-                )
+                formatted_markdown = markdown_content if skip_tables else format_markdown_tables(markdown_content)
                 if temp_files or formatted_markdown != markdown_content:
                     all_temp_files.append((markdown_file, formatted_markdown, temp_files))
 

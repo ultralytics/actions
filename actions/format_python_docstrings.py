@@ -11,7 +11,6 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 from actions.utils import COMMON_EXCLUDED_DIRS
-from actions.utils.common_utils import iter_markdown_fences
 
 URLS = {"https", "http", "ftp"}
 SECTIONS = (
@@ -125,9 +124,10 @@ def is_list_item(s: str) -> bool:
     return bool(LIST_RX.match(s.lstrip()))
 
 
-def _fenced_lines(lines: list[str]) -> set[int]:
-    """Return 0-based line indices belonging to Markdown fenced code blocks in `lines`."""
-    return {k for start, end, *_ in iter_markdown_fences(lines, max_indent=None) for k in range(start, end + 1)}
+def is_fence_line(s: str) -> bool:
+    """Return True if s is a Markdown code-fence line."""
+    t = s.lstrip()
+    return t.startswith("```") and "`" not in t.lstrip("`")
 
 
 def is_table_like(s: str) -> bool:
@@ -177,8 +177,7 @@ def emit_paragraphs(
     """Wrap text while preserving lists, fenced code, doctests, tables, trees, and deeply-indented blocks."""
     out: list[str] = []
     buf: list[str] = []
-    in_doctest = False
-    fenced = _fenced_lines(src)
+    in_fence = in_doctest = False
 
     def flush():
         """Flush buffered paragraph with wrapping."""
@@ -187,22 +186,23 @@ def emit_paragraphs(
             out.extend(wrap_words(" ".join(buf).split(), width, indent, min_words_per_line=orphan_min))
             buf = []
 
-    for idx, raw in enumerate(src):
+    for raw in src:
         s = raw.rstrip("\n")
         if not s.strip():
             flush()
             in_doctest = False
             out.append("")
             continue
-        if idx in fenced:
+        if is_fence_line(s):
             flush()
             in_doctest = False
             out.append(s.rstrip())
+            in_fence = not in_fence
             continue
-        if is_doctest_prompt(s):
+        if not in_fence and is_doctest_prompt(s):
             flush()
             in_doctest = True
-        if in_doctest or is_table_like(s) or is_tree_like(s) or is_indented_block_line(s):
+        if in_fence or in_doctest or is_table_like(s) or is_tree_like(s) or is_indented_block_line(s):
             flush()
             out.append(s.rstrip())
             continue
@@ -221,14 +221,14 @@ def parse_sections(text: str) -> dict[str, list[str]]:
     """Parse Google-style docstring into sections."""
     parts = {k: [] for k in ("summary", "description", *SECTIONS)}
     cur = "summary"
-    lines = text.splitlines()
-    fenced = _fenced_lines(lines)
-    for idx, raw in enumerate(lines):
+    in_fence = False
+    for raw in text.splitlines():
         line = raw.rstrip("\n")
-        in_fence = idx in fenced
-        if in_fence and cur == "summary":
-            cur = "description"
-        if not in_fence and (h := header_name(line)):
+        if is_fence_line(line):
+            in_fence = not in_fence
+            if cur == "summary":
+                cur = "description"
+        elif not in_fence and (h := header_name(line)):
             cur = h
             continue
         if not line.strip():
@@ -281,14 +281,13 @@ def format_structured_block(lines: list[str], width: int, base: int) -> list[str
             continue
         # Join continuation lines that aren't new paragraphs into desc
         parts = [desc] if desc else []
-        fenced = _fenced_lines(item[1:])
         tail, i = [], 1
         while i < len(item):
             line = item[i].strip()
             if (
                 not line
                 or is_list_item(item[i])
-                or (i - 1) in fenced
+                or is_fence_line(item[i])
                 or is_table_like(item[i])
                 or is_doctest_prompt(item[i])
             ):
@@ -304,14 +303,6 @@ def format_structured_block(lines: list[str], width: int, base: int) -> list[str
         if tail and (body := emit_paragraphs(tail, width, cont + 4, lst, orphan_min=2)):
             out.extend(body)
     return out
-
-
-def detect_opener(original_literal: str) -> tuple[str, str]:
-    """Return (prefix, quotes) from the original string token safely."""
-    s = original_literal.lstrip()
-    body = s.lstrip("rRuUbBfF")
-    keep = "".join(ch for ch in s[: len(s) - len(body)] if ch in "rRuU")
-    return keep, body[:3] if body[:3] in ('"""', "'''") else '"""'
 
 
 def format_google(text: str, indent: int, width: int, quotes: str, prefix: str, start_newline: bool) -> str:
@@ -433,18 +424,19 @@ class Visitor(ast.NodeVisitor):
             if sl == el
             else "\n".join([self.src[sl][sc:], *self.src[sl + 1 : el], self.src[el][:ec]])
         )
-        prefix, quotes = detect_opener(original)
-        body = original.lstrip().lstrip("rRuUbBfF")
+        s = original.lstrip()
+        body = s.lstrip("rRuUbBfF")
+        prefix = "".join(ch for ch in s[: len(s) - len(body)] if ch in "rRuU")
         # Extract raw source text so escape sequences (e.g. \\, \"\"\") are preserved rather than evaluated by AST
         if body[:3] in ('"""', "'''") and body.endswith(body[:3]) and len(body) >= 6:
-            raw_content = body[3:-3]
+            quotes, raw_content = body[:3], body[3:-3]
         elif (
             body[:1] in ('"', "'")
             and body.endswith(body[:1])
             and len(body) >= 2
-            and not any(x in body[1:-1] for x in ("\\", quotes, body[:1]))
+            and not any(x in body[1:-1] for x in ("\\", '"""', body[:1]))
         ):
-            raw_content = body[1:-1]
+            quotes, raw_content = '"""', body[1:-1]
         else:
             return
         if "r" not in prefix.lower() and [c for c in raw_content if c.isspace()] != [c for c in doc if c.isspace()]:

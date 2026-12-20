@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import requests
 
-from actions.utils.common_utils import check_links_in_string, format_skipped_files_note, iter_markdown_fences
+from actions.utils.common_utils import check_links_in_string, format_skipped_files_note
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
@@ -93,9 +93,9 @@ def remove_outer_codeblocks(string):
     """Removes outer code block markers and language identifiers from a string while preserving inner content."""
     string = string.strip()
     lines = re.split(r"\r\n?|\n", string)  # preserve Unicode line separators (U+2028/U+2029) inside JSON strings
-    if len(lines) >= 2 and lines[0].startswith("```"):
-        fences = list(iter_markdown_fences(lines, max_indent=3))
-        if len(fences) == 1 and fences[0][0] == 0 and fences[0][1] == len(lines) - 1 and fences[0][5] is not None:
+    if len(lines) >= 2 and (open_m := re.match(r"^(`{3,})[^`]*$", lines[0])):
+        close_rx = re.compile(rf" {{0,3}}`{{{len(open_m.group(1))},}}[ \t]*")
+        if close_rx.fullmatch(lines[-1]) and not any(close_rx.fullmatch(line) for line in lines[1:-1]):
             return "\n".join(lines[1:-1]).strip()
     return string
 
