@@ -64,25 +64,43 @@ def _match_glob(path: str, pattern: str | None) -> bool:
     return not pattern or bool(_compile_glob(pattern).fullmatch(path))
 
 
+_HEAD_BLOBS_LOCK = threading.Lock()
+
+
 def _head_blobs(event: Action | None, head_sha: str | None, local_checkout: bool) -> tuple[dict[str, int | None], bool]:
-    """Return `({path: size}, truncated)` for every blob at `head_sha` from local Git objects or the GitHub tree API."""
-    if local_checkout:
-        result = subprocess.run(["git", "ls-tree", "-rlz", head_sha], capture_output=True, check=True)
-        return {
-            path.decode("utf-8", errors="replace"): int(meta.split()[-1])
-            for entry in result.stdout.split(b"\0")
-            for meta, _, path in (entry.partition(b"\t"),)
-            if path and meta.split()[1] == b"blob"
-        }, False
-    response = event.get(f"{GITHUB_API_URL}/repos/{event.repository}/git/trees/{head_sha}?recursive=1")
-    if response.status_code != 200:
-        raise RuntimeError(f"list_files failed: HTTP {response.status_code}")
-    payload = response.json()
-    return {
-        t["path"]: t["size"] if isinstance(t.get("size"), int) else None
-        for t in payload.get("tree", [])
-        if t.get("type") == "blob"
-    }, bool(payload.get("truncated"))
+    """Return `({path: size}, truncated)` for every blob at `head_sha`, cached per `Action` event."""
+    cache = getattr(event, "_head_blobs_cache", None)
+    key = (head_sha, local_checkout)
+    with _HEAD_BLOBS_LOCK:
+        if isinstance(cache, dict) and key in cache:
+            return cache[key]
+        if local_checkout:
+            result = subprocess.run(["git", "ls-tree", "-rlz", head_sha], capture_output=True, check=True)
+            value = (
+                {
+                    path.decode("utf-8", errors="replace"): int(meta.split()[-1])
+                    for entry in result.stdout.split(b"\0")
+                    for meta, _, path in (entry.partition(b"\t"),)
+                    if path and meta.split()[1] == b"blob"
+                },
+                False,
+            )
+        else:
+            response = event.get(f"{GITHUB_API_URL}/repos/{event.repository}/git/trees/{head_sha}?recursive=1")
+            if response.status_code != 200:
+                raise RuntimeError(f"list_files failed: HTTP {response.status_code}")
+            payload = response.json()
+            value = (
+                {
+                    t["path"]: t["size"] if isinstance(t.get("size"), int) else None
+                    for t in payload.get("tree", [])
+                    if t.get("type") == "blob"
+                },
+                bool(payload.get("truncated")),
+            )
+        if isinstance(cache, dict):
+            cache[key] = value
+        return value
 
 
 def _clip(text: str, limit: int | None) -> str:
@@ -254,7 +272,6 @@ def _find_oversized_added_files(
     event: Action | None,
     head_sha: str | None,
     local_checkout: bool,
-    blob_cache: list | None = None,
     limit: int = 1_000_000,
 ) -> list[tuple[str, int]] | None:
     """Return newly added files larger than `limit` bytes, or None when candidate sizes could not be verified."""
@@ -264,9 +281,7 @@ def _find_oversized_added_files(
     if not head_sha or (not local_checkout and not event):
         return None
     try:
-        blobs, truncated = _head_blobs(event, head_sha, local_checkout)
-        if blob_cache is not None:
-            blob_cache.append((blobs, truncated))
+        blobs, _ = _head_blobs(event, head_sha, local_checkout)
         oversized = []
         for p in candidates:
             if (sz := blobs.get(p)) is None:
@@ -286,22 +301,17 @@ def build_review_agent_tools(
     local_checkout: bool = False,
     review_history: dict | None = None,
     skipped_files: list[str] | None = None,
-    blob_cache: list | None = None,
 ) -> tuple[list[dict], dict]:
     """Build read-only tools for the review commit, using local Git objects when available."""
     diff_files = diff_files or {}
     review_history = review_history or {}
     diff_chunks = _split_augmented_diff_by_file(augmented_diff)
     lock = threading.Lock()
-    blobs_cache = list(blob_cache or [])  # cached [(blobs_dict, truncated)] for head_sha
     discussion = []  # cached PR discussion comments
 
     def _reviewable_blobs(path_glob=None) -> tuple[list[tuple[str, int]], bool]:
         """Return cached reviewable `(path, size)` entries and API truncation flag for `head_sha`."""
-        with lock:
-            if not blobs_cache:
-                blobs_cache.append(_head_blobs(event, head_sha, local_checkout))
-            blobs, truncated = blobs_cache[0]
+        blobs, truncated = _head_blobs(event, head_sha, local_checkout)
         return [
             (p, sz)
             for p, sz in blobs.items()
@@ -600,8 +610,7 @@ def generate_pr_review(
     if head_sha:
         print(f"Reviewing PR head {head_sha[:7]} ({'local checkout' if local_checkout else 'via GitHub API'})")
     guidelines_section = get_repo_guidelines(review_model, event, head_sha, local_checkout)
-    blob_cache = []
-    oversized_added_files = _find_oversized_added_files(event, head_sha, local_checkout, blob_cache)
+    oversized_added_files = _find_oversized_added_files(event, head_sha, local_checkout)
 
     # Carry prior reviews and human comments forward so findings are not repeated, contradicted, or silently reversed
     history_section = ""
@@ -769,7 +778,6 @@ def generate_pr_review(
             local_checkout,
             review_history,
             skipped_files,
-            blob_cache,
         )
         response = get_agent_response(
             messages,
@@ -949,10 +957,7 @@ def post_review_summary(
             orig = review_data.get("diff_files", {}).get(path, {}).get(side, {}).get(line)
             if orig:
                 indent = orig[: len(orig) - len(orig.lstrip())]
-                if "\n" not in suggestion:
-                    suggestion = indent + suggestion.strip()
-                elif not suggestion[0].isspace():
-                    suggestion = "\n".join(indent + s if s.strip() else s for s in suggestion.splitlines())
+                suggestion = indent + suggestion.strip()  # keep tabs as tabs
             if suggestion != orig:
                 comment_body += f"\n\n**Suggested change:**\n```suggestion\n{suggestion}\n```"
         rc = {"path": path, "line": line, "body": comment_body, "side": side}

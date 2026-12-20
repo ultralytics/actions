@@ -78,7 +78,7 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
             return marker
         return ""
 
-    def _consume(raw_line: str) -> bool:
+    def _consume(raw_line: str, inherited_err: str | None = None) -> bool:
         nonlocal tail_len, pos
         if POST_CLEANUP.match(raw_line):
             if marker := LOG_NOISE.sub(_strip, raw_line.split("Post job cleanup.", 1)[0]):
@@ -94,18 +94,21 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
         pos += len(cleaned)
         while len(tail) > 1 and tail_len - len(tail[0]) >= tail_cap:
             tail_len -= len(tail.popleft())
-        if err_match := re.search(r"##\[error\][^\n]*", cleaned):
-            target = generic if any(g in err_match.group(0) for g in GENERIC_ERRORS) else substantive
+        if (err_match := re.search(r"##\[error\][^\n]*", cleaned)) or inherited_err:
+            is_generic = (
+                any(g in err_match.group(0) for g in GENERIC_ERRORS) if err_match else inherited_err == "generic"
+            )
+            target = generic if is_generic else substantive
             if len(target) < max_errors:
                 snap = "".join(tail)
-                err_start = pos - (len(cleaned) - err_match.start())
-                err_end = pos - (len(cleaned) - err_match.end())
+                err_start = pos - (len(cleaned) - err_match.start()) if err_match else pos - len(cleaned)
+                err_end = pos - (len(cleaned) - err_match.end()) if err_match else pos - cleaned.endswith("\n")
                 excerpt = snap[: len(snap) - (pos - err_end)][-max(1, chars // 2) :]
                 target.append((err_start, err_end, excerpt))
         return False
 
     # Stream line-by-line with bounded tail & error snapshots so multi-MB logs cannot OOM or hide earlier errors
-    carry, stopped = b"", False
+    carry, long_line, long_err, stopped = b"", False, None, False
     try:
         for chunk in r.iter_content(chunk_size=65536):
             if not chunk:
@@ -113,18 +116,27 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
             parts = (carry + chunk).split(b"\n")
             carry = parts.pop()
             for part in parts:
-                if _consume(part.decode(errors="replace") + "\n"):
+                if _consume(part.decode(errors="replace") + "\n", long_err):
                     stopped = True
                     break
+                long_line, long_err = False, None
             if stopped:
                 break
-            if len(carry) >= tail_cap:  # guard against a multi-MB single line without newlines
-                if _consume(carry.decode(errors="replace")):
+            if len(carry) > tail_cap:  # keep rolling suffix of an oversized single line without truncating its ending
+                dropped = carry[: len(carry) - tail_cap]
+                carry = carry[-tail_cap:]
+                dropped_text = dropped.decode(errors="replace")
+                probe = dropped_text + carry[:256].decode(errors="replace")
+                if not long_line and POST_CLEANUP.match(probe):
+                    _consume(probe)
                     stopped = True
                     break
-                carry = b""
+                if long_err is None and (m := re.search(r"##\[error\][^\n]*", probe)):
+                    long_err = "generic" if any(g in m.group(0) for g in GENERIC_ERRORS) else "substantive"
+                pos += len(dropped_text if long_line else LOG_NOISE.sub(_strip, dropped_text))
+                long_line = True
         if not stopped and carry:
-            _consume(carry.decode(errors="replace"))
+            _consume(carry.decode(errors="replace"), long_err)
     finally:
         r.close()
 

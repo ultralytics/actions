@@ -79,6 +79,7 @@ class Action:
         self._pr_diff_cache = None
         self._added_files = None
         self._diff_incomplete = False
+        self._head_blobs_cache = {}
         self._username_cache = None
         self._default_status = {
             "get": [200, 204],
