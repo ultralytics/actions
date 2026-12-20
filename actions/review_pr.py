@@ -7,7 +7,7 @@ import os
 import re
 import subprocess
 import threading
-from fnmatch import fnmatch
+from fnmatch import translate as glob_to_regex
 from pathlib import Path
 from urllib.parse import quote
 
@@ -54,11 +54,8 @@ def _match_glob(path: str, pattern: str | None) -> bool:
     if not pattern:
         return True
     pat = (pattern[2:] if pattern.startswith("./") else pattern) + ("*" if pattern.endswith("/") else "")
-    return (
-        fnmatch(path, pat)
-        or (pat.startswith("**/") and fnmatch(path, pat[3:]))
-        or ("/**/" in pat and fnmatch(path, pat.replace("/**/", "/")))
-    )
+    regex = "(?:.*/)?".join(re.sub(r"\\[Zz]$", "", glob_to_regex(p)) for p in re.split(r"(?:^|(?<=/))\*\*/", pat))
+    return bool(re.fullmatch(regex, path))
 
 
 def _head_blobs(event: Action | None, head_sha: str | None, local_checkout: bool) -> tuple[dict[str, int | None], bool]:
