@@ -539,10 +539,7 @@ def _inline_block_end(
     if ln in table_lines:
         p = pos
         while p < le:
-            if text[p] == "\\" and p + 1 < le:
-                p += 2
-                continue
-            if text[p] == "|":
+            if text[p] == "|" and (p == line_starts[ln] or text[p - 1] != "\\"):
                 return p
             p += 1
         return le
@@ -1167,11 +1164,12 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                 i += 1
                 continue
             limit = _ensure_block(i)
-            bracket_depth = max(0, bracket_depth - 1)
-            if end := _inline_link_dest_end(joined, i, limit):
-                _blank(i + 1, end)
-                i = end
-                continue
+            if bracket_depth:
+                bracket_depth -= 1
+                if end := _inline_link_dest_end(joined, i, limit):
+                    _blank(i + 1, end)
+                    i = end
+                    continue
         i += 1
     container_spans.extend((start_pos, fallback) for _, start_pos, fallback in open_containers)
     if container_spans:

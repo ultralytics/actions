@@ -977,30 +977,22 @@ def post_review_summary(
         label, msg = f"{EMOJI_MAP.get(sev, '💭')} **{sev}**", (c.get("message") or "")[:3000]
         findings.append(f"- {label} `{path}:{line}` {msg.strip()}")
         comment_body = f"{label}: {msg}"
-        start_line = c.get("start_line")
-        is_range = bool(start_line and start_line < line)
         if (
             (suggestion := (c.get("suggestion") or "").rstrip("\r\n"))
             and len(suggestion) <= 3000
             and "```" not in suggestion
         ):
-            side_lines = review_data.get("diff_files", {}).get(path, {}).get(side, {})
-            orig = side_lines.get(start_line if is_range else line)
+            orig = review_data.get("diff_files", {}).get(path, {}).get(side, {}).get(line)
             if orig:
                 indent = orig[: len(orig) - len(orig.lstrip())]
-                if "\n" not in suggestion and not is_range:
+                if "\n" not in suggestion:
                     suggestion = indent + suggestion.strip()
                 elif not suggestion[0].isspace():
                     suggestion = "\n".join(indent + s if s.strip() else s for s in suggestion.splitlines())
-            orig_block = (
-                "\n".join(side_lines[ln] for ln in range(start_line, line + 1))
-                if is_range and all(ln in side_lines for ln in range(start_line, line + 1))
-                else (None if is_range else orig)
-            )
-            if suggestion != orig_block:
+            if suggestion != orig:
                 comment_body += f"\n\n**Suggested change:**\n```suggestion\n{suggestion}\n```"
         rc = {"path": path, "line": line, "body": comment_body, "side": side}
-        if is_range:
+        if (start_line := c.get("start_line")) and start_line < line:
             rc.update(start_line=start_line, start_side=side)
         review_comments.append(rc)
 
