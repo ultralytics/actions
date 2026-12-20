@@ -185,6 +185,8 @@ runs:
     # D413: Missing blank line after last section
     - name: Run Python
       if: steps.format.outputs.run == 'true' && inputs.python == 'true'
+      env:
+        INPUTS_PYTHON_DOCSTRINGS: ${{ inputs.python_docstrings }}
       run: |
         echo "::group::Run Python"
         trap 'echo "::endgroup::"' EXIT
@@ -197,7 +199,7 @@ runs:
         ruff format \
         --line-length 120 \
         . || true
-        if [ "${{ inputs.python_docstrings }}" = "true" ]; then
+        if [ "$INPUTS_PYTHON_DOCSTRINGS" = "true" ]; then
           ultralytics-actions-format-python-docstrings . || true
         fi
       shell: bash
@@ -246,8 +248,10 @@ runs:
     # Flutter bundles Dart and resolves Flutter packages; without `pub get`, `dart format` cannot read the package
     # language version and silently falls back to the pre-3.7 short style.
     - name: Setup Flutter SDK
+      id: flutter
       if: steps.format.outputs.run == 'true' && inputs.dart == 'true'
       uses: ultralytics/actions/retry@main
+      continue-on-error: true
       with:
         retries: 2
         timeout_minutes: 15
@@ -259,7 +263,7 @@ runs:
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
 
     - name: Run Dart Formatter
-      if: steps.format.outputs.run == 'true' && inputs.dart == 'true'
+      if: steps.format.outputs.run == 'true' && inputs.dart == 'true' && steps.flutter.outcome == 'success'
       run: |
         echo "::group::Run Dart Formatter"
         trap 'echo "::endgroup::"' EXIT
@@ -392,6 +396,7 @@ runs:
         github.event.requested_reviewer.login == inputs.github_username
       env:
         GITHUB_TOKEN: ${{ inputs.token }}
+        GITHUB_USERNAME: ${{ inputs.github_username }}
         OPENAI_API_KEY: ${{ inputs.openai_api_key }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic_api_key }}
         MODEL: ${{ inputs.model }}
@@ -425,6 +430,7 @@ runs:
           Linux-aarch64) target=aarch64-unknown-linux-gnu ;;
           Darwin-arm64) target=aarch64-apple-darwin ;;
           Darwin-x86_64) target=x86_64-apple-darwin ;;
+          *) echo "::error::Unsupported runner platform: $(uname -s)-$(uname -m)"; exit 1 ;;
         esac
         mkdir -p "$RUNNER_TEMP/lychee"
         archive="lychee-${target}.tar.gz"

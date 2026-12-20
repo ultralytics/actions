@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: ultralytics/actions/dependabot@main
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.GH_TOKEN }} # PAT or GitHub App token with contents:write, pull-requests:write, workflow
 ```
 
 ## Inputs

@@ -6,6 +6,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import socket
 import time
 import urllib.error
 import urllib.parse
@@ -14,36 +15,42 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
 FAILED_CONCLUSIONS = {"failure", "timed_out", "action_required", "startup_failure", "cancelled"}
+VALID_VISIBILITIES = {"public", "private", "internal", "all"}
 
 
-def parse_visibility(visibility_input, repo_visibility):
-    """Parse and validate repository visibility settings."""
-    valid = {"public", "private", "internal", "all"}
-    stripped = [v.strip() for v in visibility_input.lower().split(",") if v.strip()]
-    repo_visibility = (repo_visibility or "").lower()
+def parse_visibility(visibility_input, repo_visibility, token=None):
+    """Validate requested visibility against the repository receiving the report."""
+    values = dict.fromkeys(v.strip() for v in visibility_input.lower().split(",") if v.strip())
+    allowed = [v for v in values if v in VALID_VISIBILITIES]
+    warnings = []
+    if invalid := [v for v in values if v not in VALID_VISIBILITIES]:
+        warnings.append(f"Invalid visibility values: {', '.join(invalid)} - ignoring")
+    if not allowed:
+        warnings.append("No valid visibility values, defaulting to 'public'")
+    elif allowed != ["public"]:
+        if not repo_visibility:  # Scheduled events can omit repository visibility
+            if not (repo := os.getenv("GITHUB_REPOSITORY")):
+                raise RuntimeError("REPO_VISIBILITY or GITHUB_REPOSITORY is required for non-public visibility")
+            data = github_get(f"/repos/{repo}", token=token)
+            if not isinstance(data, dict) or not (repo_visibility := data.get("visibility")):
+                raise RuntimeError(f"Could not resolve repository visibility for {repo}")
+        if repo_visibility.lower() not in {"private", "internal"}:
+            warnings.append("Security: Public repo cannot inspect non-public repos. Restricting to public only.")
+            allowed = []
+    if warnings:
+        print("⚠️  " + " ".join(warnings))
+    return allowed or ["public"]
 
-    if invalid := [v for v in stripped if v not in valid]:
-        print(f"⚠️  Invalid visibility values: {', '.join(invalid)} - ignoring")
 
-    visibility_list = [v for v in stripped if v in valid]
-    if not visibility_list:
-        print("⚠️  No valid visibility values, defaulting to 'public'")
-        return ["public"]
-
-    if repo_visibility == "public" and visibility_list != ["public"]:
-        print("⚠️  Security: Public repo cannot inspect non-public repos. Restricting to public only.")
-        return ["public"]
-
-    return visibility_list
-
-
-def get_repo_filter(visibility_list):
-    """Return filtering strategy for repository visibility."""
-    if len(visibility_list) == 1 and visibility_list[0] != "all":
-        return {"filter": None, "str": visibility_list[0]}
-
-    filter_set = {"public", "private", "internal"} if "all" in visibility_list else set(visibility_list)
-    return {"filter": filter_set, "str": "all" if "all" in visibility_list else ", ".join(sorted(visibility_list))}
+def get_repo_filter(visibility=None, repo_visibility=None, token=None):
+    """Return allowed repository visibilities and their display label for a report or standalone scan."""
+    if visibility is None and repo_visibility is None:
+        visibility = os.getenv("VISIBILITY", "public")
+        repo_visibility = os.getenv("REPO_VISIBILITY")
+    values = parse_visibility(visibility, repo_visibility, token)
+    if "all" in values:
+        return VALID_VISIBILITIES - {"all"}, "all"
+    return set(values), ", ".join(sorted(values))
 
 
 def format_repo_heading(repo_name, repo_url):
@@ -82,14 +89,14 @@ def github_get(path, params=None, token=None, allow_skip=False):
                 print(f"Skipping {path}: {e.code}")
                 return None
             raise
-        except (urllib.error.URLError, http.client.IncompleteRead, TimeoutError, ConnectionError):
+        except (urllib.error.URLError, http.client.IncompleteRead, socket.timeout, TimeoutError, ConnectionError):
             if attempt == 2:  # a dropped connection or truncated body on a large runs page is transient
                 raise
             time.sleep(2**attempt)
 
 
-def paginate(path, params=None, key=None, max_pages=100, token=None, allow_skip=False):
-    """Collect paginated GitHub API results."""
+def paginate(path, params=None, key=None, max_pages=100, token=None, allow_skip=False, stop=None):
+    """Collect paginated GitHub API results, stopping early once `stop(item)` matches."""
     items = []
     for page in range(1, max_pages + 1):
         data = github_get(path, {**(params or {}), "per_page": 100, "page": page}, token=token, allow_skip=allow_skip)
@@ -97,29 +104,39 @@ def paginate(path, params=None, key=None, max_pages=100, token=None, allow_skip=
             break
         page_items = data[key] if key else data
         items.extend(page_items)
-        if len(page_items) < 100:
+        if len(page_items) < 100 or (stop and any(stop(item) for item in page_items)):
             break
         time.sleep(0.2)
     return items
 
 
 def collect_failed_actions(
-    org="ultralytics", visibility="public", repo_visibility="public", max_run_pages=3, days=1, token=None
+    org="ultralytics",
+    visibility="public",
+    repo_visibility="public",
+    max_run_pages=3,
+    days=1,
+    token=None,
+    repo_filter=None,
 ):
     """Collect each workflow's newest failed run, per trigger, on a non-archived repo's default branch unless a later
     run of the same workflow and trigger passed.
     """
+    allowed, _ = get_repo_filter(visibility, repo_visibility, token) if repo_filter is None else repo_filter
     window = {"created": f">={datetime.now(timezone.utc) - timedelta(days=days):%Y-%m-%dT%H:%M:%SZ}"} if days else {}
-    filter_config = get_repo_filter(parse_visibility(visibility, repo_visibility))
     repos = [
         r
         for r in paginate(f"/orgs/{org}/repos", {"type": "all"}, token=token)
-        if not r.get("archived") and (not filter_config["filter"] or r["visibility"].lower() in filter_config["filter"])
+        if not r.get("archived") and r["visibility"].lower() in allowed
     ]
     failures = []
     for repo in repos:
         full_name = repo["full_name"]
         branch = repo.get("default_branch") or "main"
+
+        def is_own_run(run, target=full_name):
+            return (run.get("head_repository") or {}).get("full_name") == target
+
         # GitHub filters runs by one status per request; asking only for failures covers the whole window of a busy repo.
         # A fork's PR from its own default branch matches the branch filter too, so only the repository's own runs count
         runs = [
@@ -133,24 +150,20 @@ def collect_failed_actions(
                 token=token,
                 allow_skip=True,
             )
-            if (run.get("head_repository") or {}).get("full_name") == full_name
+            if is_own_run(run)
         ]
         failed = {(run["workflow_id"], run["event"]): run for run in sorted(runs, key=lambda run: run["created_at"])}
         for (workflow_id, event), run in sorted(failed.items()):
-            # Only a later success clears a failure: a skipped run is no pass, and a run still in progress may yet fail
-            passed = github_get(
+            # Only a later success from this repository clears a failure (never a fork PR run or skipped run)
+            passed = paginate(
                 f"/repos/{full_name}/actions/workflows/{workflow_id}/runs",
-                {
-                    "branch": branch,
-                    "event": event,
-                    "status": "success",
-                    "created": f">{run['created_at']}",
-                    "per_page": 1,
-                },
+                {"branch": branch, "event": event, "status": "success", "created": f">{run['created_at']}"},
+                key="workflow_runs",
                 token=token,
                 allow_skip=True,
+                stop=is_own_run,
             )
-            if (passed or {}).get("workflow_runs"):
+            if any(is_own_run(r) for r in passed):
                 continue
             failures.append(
                 {
@@ -180,46 +193,31 @@ def format_report(failures, org="ultralytics"):
         "",
     ]
     if not failures:
-        lines.append("No failed default-branch workflow runs found.")
-        return "\n".join(lines) + "\n"
+        return "\n".join([*lines, "No failed default-branch workflow runs found."]) + "\n"
 
-    repo_count = len({failure["repo"] for failure in failures})
-    run_word = "run" if len(failures) == 1 else "runs"
-    repo_word = "repository" if repo_count == 1 else "repositories"
-    event_counts = Counter(failure.get("event") or "unknown" for failure in failures)
+    grouped = defaultdict(list)
+    for f in failures:
+        grouped[f["repo"]].append(f)
+    event_counts = Counter(f.get("event") or "unknown" for f in failures)
     lines.extend(
         [
-            f"**{len(failures)} failing default-branch workflow {run_word}** across **{repo_count} {repo_word}**.",
-            "**By Event:** " + " | ".join(f"`{event}` {event_counts[event]}" for event in sorted(event_counts)),
+            f"**{len(failures)} failing default-branch workflow {'run' if len(failures) == 1 else 'runs'}** across **{len(grouped)} {'repository' if len(grouped) == 1 else 'repositories'}**.",
+            "**By Event:** " + " | ".join(f"`{ev}` {event_counts[ev]}" for ev in sorted(event_counts)),
         ]
     )
-    grouped = defaultdict(list)
-    for failure in failures:
-        grouped[failure["repo"]].append(failure)
-
     for repo, repo_failures in grouped.items():
-        lines.extend(
-            [
-                "",
-                format_repo_heading(
-                    repo,
-                    repo_failures[0].get("repo_url") or f"https://github.com/{repo}",
-                ),
-            ]
-        )
-        for failure in repo_failures:
-            failed_at = failure["failed_at"].replace("T", " ").replace("Z", " UTC")
-            details = f" @ `{failure['sha']}`" if failure["sha"] else ""
-            details += f" - {failure['title']}" if failure["title"] else ""
+        lines.extend(["", format_repo_heading(repo, repo_failures[0].get("repo_url") or f"https://github.com/{repo}")])
+        for f in repo_failures:
+            failed_at = f["failed_at"].replace("T", " ").replace("Z", " UTC")
+            details = (f" @ `{f['sha']}`" if f["sha"] else "") + (f" - {f['title']}" if f["title"] else "")
             lines.append(
-                f"- **{failure['workflow']}** (`{failure.get('event') or 'unknown'}`) on `{failure['branch']}` "
-                f"failed at {failed_at}{details}. "
-                f"[Run #{failure['run_number']}]({failure['url']})"
+                f"- **{f['workflow']}** (`{f.get('event') or 'unknown'}`) on `{f['branch']}` "
+                f"failed at {failed_at}{details}. [Run #{f['run_number']}]({f['url']})"
             )
     return "\n".join(lines) + "\n"
 
 
-def run():
+def run(repo_filter=None):
     """Write failed Actions report to stdout and the GitHub step summary."""
     org = os.getenv("ORG", "ultralytics")
     max_run_pages = int(os.getenv("MAX_RUN_PAGES", "3"))
@@ -227,16 +225,15 @@ def run():
     report = format_report(
         collect_failed_actions(
             org,
-            visibility=os.getenv("VISIBILITY", "public"),
-            repo_visibility=os.getenv("REPO_VISIBILITY", "public"),
             max_run_pages=max_run_pages,
             days=days,
+            repo_filter=get_repo_filter() if repo_filter is None else repo_filter,
         ),
         org,
     )
     print(report)
     if summary_file := os.getenv("GITHUB_STEP_SUMMARY"):
-        with open(summary_file, "a") as f:
+        with open(summary_file, "a", encoding="utf-8") as f:
             f.write("\n" + report)
 
 

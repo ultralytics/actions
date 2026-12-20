@@ -3,8 +3,6 @@
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from actions.dispatch_actions import (
     RUN_ALL_KEYWORD,
     RUN_CI_KEYWORD,
@@ -33,7 +31,7 @@ def test_get_pr_branch():
 
 
 def test_get_pr_branch_fork():
-    """Test getting PR branch name for fork PRs."""
+    """Test creating or force-updating a temp branch from a fork PR's head SHA via the Git Data API."""
     mock_event = MagicMock()
     mock_event.event_data = {"issue": {"number": 456}}
     mock_event.repository = "base/repo"
@@ -42,52 +40,23 @@ def test_get_pr_branch_fork():
         "base": {"repo": {"id": 1}},
     }
 
-    mock_event.token = "test-token"
-    with patch("subprocess.run") as mock_run:
-        branch, temp_branch = get_pr_branch(mock_event)
+    mock_event.post.return_value.status_code = 201
+    assert get_pr_branch(mock_event) == ("temp-ci-456", "temp-ci-456")
+    mock_event.post.assert_called_once_with(
+        "https://api.github.com/repos/base/repo/git/refs",
+        json={"ref": "refs/heads/temp-ci-456", "sha": "abc123"},
+        expected_status=[201, 422],
+        hard=True,
+    )
+    mock_event.patch.assert_not_called()
 
-    assert branch == "temp-ci-456"
-    assert temp_branch == "temp-ci-456"
-    # Verify git commands were called
-    assert mock_run.call_count == 4  # clone, remote add, fetch, push
-
-
-def test_get_pr_branch_fork_requires_token():
-    """Fork PRs need a token to push the temporary branch."""
-    mock_event = MagicMock()
-    mock_event.event_data = {"issue": {"number": 456}}
-    mock_event.get_repo_data.return_value = {
-        "head": {"ref": "fork-branch", "repo": {"id": 2, "full_name": "fork/repo"}},
-        "base": {"repo": {"id": 1}},
-    }
-
-    mock_event.token = None
-    with pytest.raises(ValueError, match="token is required"):
-        get_pr_branch(mock_event)
-
-
-def test_get_pr_branch_fork_sanitizes_git_errors():
-    """Git errors should not leak the GitHub token."""
-    import subprocess
-
-    mock_event = MagicMock()
-    mock_event.event_data = {"issue": {"number": 456}}
-    mock_event.repository = "base/repo"
-    mock_event.get_repo_data.return_value = {
-        "head": {"ref": "fork-branch", "repo": {"id": 2, "full_name": "fork/repo"}},
-        "base": {"repo": {"id": 1}},
-    }
-    error = subprocess.CalledProcessError(128, ["git"], stderr=b"https://x-access-token:test-token@github.com")
-
-    mock_event.token = "test-token"
-    try:
-        with patch("subprocess.run", side_effect=error):
-            get_pr_branch(mock_event)
-    except RuntimeError as e:
-        assert "test-token" not in str(e)
-        assert "***TOKEN***" in str(e)
-    else:
-        raise AssertionError("Expected git failure to raise")
+    mock_event.post.return_value.status_code = 422
+    assert get_pr_branch(mock_event) == ("temp-ci-456", "temp-ci-456")
+    mock_event.patch.assert_called_once_with(
+        "https://api.github.com/repos/base/repo/git/refs/heads/temp-ci-456",
+        json={"sha": "abc123", "force": True},
+        hard=True,
+    )
 
 
 def test_trigger_and_get_workflow_info():
@@ -104,16 +73,16 @@ def test_trigger_and_get_workflow_info():
     mock_event.get.return_value.status_code = 200
     mock_event.get.return_value.json.return_value = {"name": "CI Workflow", "run_number": 42}
 
-    with patch("time.sleep") as mock_sleep:
-        results = trigger_and_get_workflow_info(mock_event, "feature-branch", ["ci.yml"], inputs={"tests": "true"})
+    results = trigger_and_get_workflow_info(mock_event, "feature-branch", ["ci.yml"], inputs={"tests": "true"})
 
     assert mock_event.post.call_args.kwargs["json"] == {
         "ref": "feature-branch",
         "return_run_details": True,
         "inputs": {"tests": "true"},
     }
-    mock_sleep.assert_called_once_with(0)
-    mock_event.get.assert_called_once_with("https://api.github.com/repos/test/repo/actions/runs/123")
+    mock_event.get.assert_called_once_with(
+        "https://api.github.com/repos/test/repo/actions/runs/123", retry_statuses=(404,)
+    )
     assert results == [
         {
             "name": "CI Workflow",
@@ -133,8 +102,7 @@ def test_trigger_and_get_workflow_info_reports_dispatch_failures():
     response.json.return_value = {"message": "No ref found for: deleted-branch"}
     mock_event.post.return_value = response
 
-    with patch("time.sleep") as mock_sleep:
-        results = trigger_and_get_workflow_info(mock_event, "deleted-branch", ["ci.yml"])
+    results = trigger_and_get_workflow_info(mock_event, "deleted-branch", ["ci.yml"])
 
     assert results == [
         {
@@ -145,7 +113,6 @@ def test_trigger_and_get_workflow_info_reports_dispatch_failures():
             "error": "No ref found for: deleted-branch",
         }
     ]
-    mock_sleep.assert_not_called()
     mock_event.get.assert_not_called()
 
 
@@ -161,11 +128,10 @@ def test_trigger_and_get_workflow_info_with_temp_branch():
     }
     mock_event.get.return_value.status_code = 404
 
-    with patch("time.sleep") as mock_sleep:  # a run that never becomes readable keeps its link, without a number
-        results = trigger_and_get_workflow_info(
-            mock_event, "temp-ci-123-456", ["ci.yml"], temp_branch="temp-ci-123-456"
-        )
-    assert [c.args[0] for c in mock_sleep.call_args_list] == [0, 2, 4, 8]
+    results = trigger_and_get_workflow_info(mock_event, "temp-ci-123-456", ["ci.yml"], temp_branch="temp-ci-123-456")
+    mock_event.get.assert_called_once_with(
+        "https://api.github.com/repos/test/repo/actions/runs/123", retry_statuses=(404,)
+    )
     assert results[0]["url"] == "https://github.com/test/repo/actions/runs/123"
     assert results[0]["run_number"] is None
 

@@ -33,11 +33,20 @@ runs:
       env:
         PYTHON_VERSION: ${{ inputs.python-version }}
       run: |
-        # Put the newest matching tool cache Python on PATH so uv uses it instead of downloading one
-        dir=$(printf '%s\n' "$RUNNER_TOOL_CACHE/Python/${PYTHON_VERSION:-3}".*/*64 | sort -V | tail -1)
-        if [ -d "$dir/bin" ]; then echo "$dir/bin" >> "$GITHUB_PATH"; elif [ -d "$dir" ]; then echo "$dir" >> "$GITHUB_PATH"; fi
-        # Prefer preinstalled Pythons over uv-managed ones that earlier jobs left on persistent self-hosted runners
-        echo "UV_PYTHON_PREFERENCE=system" >> "$GITHUB_ENV"
+        # Put the newest matching tool cache Python for this runner architecture on PATH so uv uses it without downloading
+        shopt -s nullglob
+        arch=$(printf '%s' "${RUNNER_ARCH:-}" | tr '[:upper:]' '[:lower:]')
+        dir=$(
+          [ -n "$arch" ] && for c in "$RUNNER_TOOL_CACHE/Python/${PYTHON_VERSION:-3}"{,.*}/$arch; do
+            [ -d "$c" ] || continue
+            ver=${c%/*}; ver=${ver##*/}
+            [ -z "$PYTHON_VERSION" ] && [[ "$ver" == *[!0-9.]* ]] && continue
+            printf '%s\n' "$c"
+          done | sort -V | tail -1
+        )
+        if [ -n "$dir" ] && [ -d "$dir/bin" ]; then echo "$dir/bin" >> "$GITHUB_PATH"; elif [ -n "$dir" ] && [ -d "$dir" ]; then echo "$dir" >> "$GITHUB_PATH"; fi
+        # Prefer preinstalled Pythons over uv-managed ones left by earlier jobs on persistent runners, unless caller set it
+        [ -n "${UV_PYTHON_PREFERENCE:-}" ] || echo "UV_PYTHON_PREFERENCE=system" >> "$GITHUB_ENV"
 
     - name: Install latest uv
       id: latest

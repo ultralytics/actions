@@ -146,24 +146,20 @@ def fake_runs_api(monkeypatch, failed, later=()):
     def fake_paginate(path, params=None, **kwargs):
         if path == "/orgs/ultralytics/repos":
             return [{"full_name": "ultralytics/repo", "default_branch": "main", "visibility": "public"}]
-        assert path == "/repos/ultralytics/repo/actions/runs" and params["branch"] == "main"
-        since = params.get("created", ">=")[2:]
-        return [run for run in failed if run["conclusion"] == params["status"] and run["created_at"] >= since]
-
-    def fake_get(path, params=None, **kwargs):
-        assert params["status"] == "success" and params["per_page"] == 1 and params["branch"] == "main"
+        assert params["branch"] == "main"
+        if path == "/repos/ultralytics/repo/actions/runs":
+            since = params.get("created", ">=")[2:]
+            return [run for run in failed if run["conclusion"] == params["status"] and run["created_at"] >= since]
+        assert params["status"] == "success"
         workflow_id, since = int(path.split("/")[-2]), params["created"][1:]
-        return {
-            "workflow_runs": [
-                r
-                for r in later
-                if (r["workflow_id"], r["event"], r["conclusion"]) == (workflow_id, params["event"], "success")
-                and r["created_at"] > since
-            ][:1]
-        }
+        return [
+            r
+            for r in later
+            if (r["workflow_id"], r["event"], r["conclusion"]) == (workflow_id, params["event"], "success")
+            and r["created_at"] > since
+        ]
 
     monkeypatch.setattr(failed_scheduled_actions, "paginate", fake_paginate)
-    monkeypatch.setattr(failed_scheduled_actions, "github_get", fake_get)
 
 
 def test_collect_failed_actions_newest_run_per_workflow_and_trigger(monkeypatch):
@@ -296,15 +292,24 @@ def test_collect_repos_filters_single_visibility(monkeypatch):
     assert repos == {"public-repo": "https://github.com/ultralytics/public-repo"}
 
 
-def test_github_report_runs_enabled_sections(monkeypatch):
-    """The shared report driver runs PR and failed Actions sections by default."""
+def test_github_report_runs_enabled_sections(monkeypatch, capsys):
+    """Both sections share one visibility lookup and warning when a public repo requests private data."""
     calls = []
-    monkeypatch.setattr(github_report, "run_pr_report", lambda: calls.append("prs"))
-    monkeypatch.setattr(github_report.failed_scheduled_actions, "run", lambda: calls.append("actions"))
+    monkeypatch.setenv("VISIBILITY", "all,invalid")
+    monkeypatch.delenv("REPO_VISIBILITY", raising=False)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "org/repo")
+    monkeypatch.setattr(
+        failed_scheduled_actions, "github_get", lambda path, **kw: calls.append(path) or {"visibility": "public"}
+    )
+    monkeypatch.setattr(github_report, "run_pr_report", lambda repo_filter=None: calls.append(("prs", repo_filter)))
+    monkeypatch.setattr(
+        failed_scheduled_actions, "run", lambda repo_filter=None: calls.append(("actions", repo_filter))
+    )
 
     github_report.run()
 
-    assert calls == ["prs", "actions"]
+    assert calls == ["/repos/org/repo", ("prs", ({"public"}, "public")), ("actions", ({"public"}, "public"))]
+    assert capsys.readouterr().out.count("⚠️") == 1
 
 
 def test_github_report_keeps_failed_scheduled_actions_alias(monkeypatch):
@@ -312,8 +317,8 @@ def test_github_report_keeps_failed_scheduled_actions_alias(monkeypatch):
     calls = []
     monkeypatch.setenv("REPORT_PRS", "false")
     monkeypatch.setenv("REPORT_FAILED_SCHEDULED_ACTIONS", "false")
-    monkeypatch.setattr(github_report, "run_pr_report", lambda: calls.append("prs"))
-    monkeypatch.setattr(github_report.failed_scheduled_actions, "run", lambda: calls.append("actions"))
+    monkeypatch.setattr(github_report, "run_pr_report", lambda **_: calls.append("prs"))
+    monkeypatch.setattr(failed_scheduled_actions, "run", lambda **_: calls.append("actions"))
 
     github_report.run()
 
@@ -324,7 +329,7 @@ def test_auto_merge_actions_prs_merges_eligible_update(monkeypatch):
     """Eligible GitHub Actions update PRs are merged when checks pass."""
     commands = []
 
-    def fake_run(cmd, capture_output=True, text=True, check=False):
+    def fake_run(cmd, **kwargs):
         commands.append(cmd)
         if cmd[:4] == ["gh", "pr", "list", "--repo"]:
             if "app/dependabot" not in cmd:
@@ -350,6 +355,7 @@ def test_auto_merge_actions_prs_merges_eligible_update(monkeypatch):
 
     monkeypatch.setattr(github_report.subprocess, "run", fake_run)
     monkeypatch.setattr(github_report, "dependabot_pr_state", lambda *args: (True, False))
+    monkeypatch.setattr(github_report, "ci_passed", lambda *args, **kwargs: True)
 
     report = github_report.auto_merge_actions_prs("ultralytics", {"repo": "https://github.com/ultralytics/repo"})
 
@@ -441,7 +447,7 @@ def test_auto_merge_actions_prs_skips_without_passing_checks(monkeypatch):
     """Empty, pending, skipped, or neutral status checks should not be auto-merged."""
     commands = []
 
-    def fake_run(cmd, capture_output=True, text=True, check=False):
+    def fake_run(cmd, **kwargs):
         commands.append(cmd)
         if cmd[:4] == ["gh", "pr", "list", "--repo"]:
             if "app/dependabot" not in cmd:
@@ -496,7 +502,7 @@ def test_auto_merge_actions_prs_skips_mixed_files(monkeypatch):
     """GitHub Actions update PRs with unrelated files should not be auto-merged."""
     commands = []
 
-    def fake_run(cmd, capture_output=True, text=True, check=False):
+    def fake_run(cmd, **kwargs):
         commands.append(cmd)
         if cmd[:4] == ["gh", "pr", "list", "--repo"]:
             if "app/dependabot" not in cmd:
@@ -568,12 +574,12 @@ def test_run_pr_report_writes_step_summary(tmp_path, monkeypatch):
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     monkeypatch.setenv("AUTO_MERGE_ACTIONS_PRS", "false")
-    monkeypatch.setattr(github_report, "collect_repos", lambda *args: ({}, "public"))
+    monkeypatch.setattr(github_report, "collect_repos", lambda *args, **kwargs: ({}, "public"))
     github_report.run_pr_report()
     assert "Auto-merge disabled" in summary.read_text()
 
     monkeypatch.setenv("AUTO_MERGE_ACTIONS_PRS", "true")
-    monkeypatch.setattr(github_report, "collect_repos", lambda *args: ({"repo": "url"}, "public"))
+    monkeypatch.setattr(github_report, "collect_repos", lambda *args, **kwargs: ({"repo": "url"}, "public"))
     monkeypatch.setattr(github_report, "collect_open_prs", lambda *args: [])
     monkeypatch.setattr(github_report, "auto_merge_actions_prs", lambda *args: "merged\n")
     github_report.run_pr_report()
@@ -611,6 +617,7 @@ def test_auto_merge_actions_prs_conflicts_failures_and_repo_limit(monkeypatch):
 
     monkeypatch.setattr(github_report.subprocess, "run", fake_run)
     monkeypatch.setattr(github_report, "dependabot_pr_state", lambda *args: (True, False))
+    monkeypatch.setattr(github_report, "ci_passed", lambda *args, **kwargs: True)
     report = github_report.auto_merge_actions_prs("ultralytics", {"repo": "url"})
 
     assert "- ❌ ultralytics/repo#1: merge conflicts" in report

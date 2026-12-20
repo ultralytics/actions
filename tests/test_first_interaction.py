@@ -181,6 +181,7 @@ def test_generate_pr_review_uses_synchronous_response(
         "list_files",
         "read_diff",
         "read_file",
+        "read_pr_conversation",
         "search_repo",
     }
     assert kwargs["max_turns"] == review_pr.MAX_AGENT_TURNS
@@ -271,7 +272,7 @@ def test_pr_diff_is_filtered_at_retrieval():
     assert review_pr.Action.get_pr_diff(event) == (diff, skipped_files)
     assert event.get.call_args_list == [
         call("https://api.github.com/repos/org/repo/pulls/1", hard=True),
-        call("https://api.github.com/repos/org/repo/compare/base...formatted", headers={}),
+        call("https://api.github.com/repos/org/repo/compare/base...formatted", headers={}, retry_statuses=(404,)),
     ]
 
     assert "+kept" in diff
@@ -333,6 +334,14 @@ def test_clear_previous_review_captures_history_and_defers_inline_comment_deleti
                 "line": 3,
                 "body": "⚠️ **HIGH**: retry loop never exits",
             },
+            {
+                "id": 10,
+                "pull_request_review_id": 1,
+                "user": {"login": "review-bot"},
+                "path": "a.py",
+                "line": 9,
+                "body": "📝 **LOW**: unreplied finding",
+            },
             {"id": 5, "pull_request_review_id": 6, "user": {"login": "review-bot"}},
             {
                 "id": 8,
@@ -363,13 +372,16 @@ def test_clear_previous_review_captures_history_and_defers_inline_comment_deleti
     assert history["replies"] == [
         '- a.py:3 @human (MEMBER) on "⚠️ **HIGH**: retry loop never exits": intentional, the caller times out'
     ]
-    assert history["others"] == ["- b.py:9 @human (NONE): unrelated comment on someone else's review"]
+    assert history["others"] == [
+        "- review (APPROVED) @human (NONE): Human review",
+        "- b.py:9 @human (NONE): unrelated comment on someone else's review",
+    ]
+    assert stale_comments == ["https://api.github.com/repos/org/repo/pulls/comments/10"]  # replied #4 preserved
     event.put.assert_called_once_with(
         "https://api.github.com/repos/org/repo/pulls/7/reviews/1/dismissals",
         json={"message": "Superseded by new review"},
         hard=True,
     )
-    assert stale_comments == ["https://api.github.com/repos/org/repo/pulls/comments/4"]
     event.delete.assert_not_called()  # deleted by run_review only after the new review posts
 
 
@@ -556,7 +568,7 @@ def test_main_pr_open_summarizes_labels_greets_and_reviews(github_api, monkeypat
         ),
     ]
     assert [(method, url) for method, url, _ in writes[3:]] == [
-        ("put", "repos/org/repo/pulls/7/reviews/1/dismissals"),
+        ("put", "repos/org/repo/pulls/7/reviews/1/dismissals"),  # stale-head approval dismissed before generating
         ("post", "repos/org/repo/pulls/7/reviews"),
         ("delete", "repos/org/repo/pulls/comments/4"),  # old inline comments go only after the new review posts
     ]
@@ -583,7 +595,7 @@ def test_main_alert_hides_and_locks_non_member_content(github_api, monkeypatch, 
     routes.update(
         {
             ("post", "graphql"): (200, labels),
-            ("get", "repos/org/repo/labels"): (200, [{"name": "Alert", "description": "Spam"}]),
+            ("get", "repos/org/repo/labels"): (200, [{"name": "Alert", "description": "Spam", "node_id": "L1"}]),
             ("post", "repos/org/repo/issues/3/labels"): (200, {}),
             ("patch", "repos/org/repo/issues/3"): (200, {}),
             ("put", "repos/org/repo/issues/3/lock"): (200, {}),

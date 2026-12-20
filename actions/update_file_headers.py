@@ -11,38 +11,17 @@ from actions.utils import Action
 
 # Base header text
 HEADER = os.getenv("HEADER")
+YEAR_RANGE = re.compile(r"(\d{4}[–-])\d{4}")
 
-# Map file extensions to comment styles
+# Map file extensions to comment styles (avoid .vue: Prettier wraps HTML comments at 80 chars)
 COMMENT_MAP = {
-    # Python style
-    ".py": ("# ", None, None),
-    ".yml": ("# ", None, None),
-    ".yaml": ("# ", None, None),
-    ".toml": ("# ", None, None),
-    ".sh": ("# ", None, None),  # Bash scripts
-    ".bash": ("# ", None, None),  # Bash scripts
-    # C/C++/Java/JS style
-    ".c": ("// ", "/* ", " */"),  # C files
-    ".cpp": ("// ", "/* ", " */"),  # C++ files
-    ".h": ("// ", "/* ", " */"),  # C/C++ header files
-    ".hpp": ("// ", "/* ", " */"),  # C++ header files
-    ".swift": ("// ", "/* ", " */"),
-    ".js": ("// ", "/* ", " */"),
-    ".ts": ("// ", "/* ", " */"),  # TypeScript files
-    ".dart": ("// ", "/* ", " */"),  # Dart/Flutter files
-    ".rs": ("// ", "/* ", " */"),  # Rust files
-    ".java": ("// ", "/* ", " */"),  # Android Java
-    ".kt": ("// ", "/* ", " */"),  # Android Kotlin
-    # Vue/Nuxt style
-    # ".vue": (None, "<!-- ", " -->"),  # Vue components (WARNING: Prettier bug will wrap at 80 chars, do not use)
-    # React/Next.js style
-    ".jsx": ("// ", "/* ", " */"),  # JSX files
-    ".tsx": ("// ", "/* ", " */"),  # TSX files
-    # CSS style
+    **dict.fromkeys((".py", ".yml", ".yaml", ".toml", ".sh", ".bash"), ("# ", None, None)),
+    **dict.fromkeys(
+        (".c", ".cpp", ".h", ".hpp", ".swift", ".js", ".ts", ".dart", ".rs", ".java", ".kt", ".jsx", ".tsx"),
+        ("// ", "/* ", " */"),
+    ),
     ".css": (None, "/* ", " */"),
-    # HTML/XML style
-    ".html": (None, "<!-- ", " -->"),
-    ".xml": (None, "<!-- ", " -->"),  # Android XML
+    **dict.fromkeys((".html", ".xml"), (None, "<!-- ", " -->")),
 }
 
 # Ignore these Paths (do not update their headers), matched in "/" + the repo-relative path: "/name/" is a directory,
@@ -110,15 +89,13 @@ def update_file(file_path, prefix, block_start, block_end, base_header):
     # Format the header based on comment style; every COMMENT_MAP entry has a line prefix or a block comment
     formatted_header = f"{prefix}{base_header}\n" if prefix else f"{block_start}{base_header}{block_end}\n"
 
-    # Save original content for comparison
+    # Save original content for comparison, preserving any UTF-8 BOM at byte 0
     original_content = "".join(lines)
+    bom, lines[0] = ("\ufeff", lines[0][1:]) if lines[0].startswith("\ufeff") else ("", lines[0])
 
-    # Create two separate line collections
-    prefix_lines = []
-
-    # Check for special first line
-    special_line_index = -1
-    first_line = lines[0].lstrip("\ufeff").lower() if lines else ""
+    # Preserve shebang, XML/DOCTYPE declaration, and PEP 263 encoding cookie lines before the header
+    prefix_lines, special_line_index = [], -1
+    first_line = lines[0].lower()
     encoding_cookie = r"^[ \t\f]*#.*?coding[:=][ \t]*[-_.a-zA-Z0-9]+"
     if first_line.startswith(("#!", "<?xml", "<!doctype")) or re.match(encoding_cookie, first_line):
         special_line_index = 0
@@ -127,40 +104,37 @@ def update_file(file_path, prefix, block_start, block_end, base_header):
         special_line_index = 1
         prefix_lines.append(lines[1])
 
-    start_idx = special_line_index + 1 if special_line_index >= 0 else 0
-    end_idx = min(start_idx + 5, len(lines))  # Look in first few lines
-
-    candidate_index = next((i for i in range(start_idx, end_idx) if lines[i].strip()), -1)
+    start_idx = special_line_index + 1
+    candidate_index = next((i for i in range(start_idx, min(start_idx + 5, len(lines))) if lines[i].strip()), -1)
     candidate = lines[candidate_index].strip() if candidate_index >= 0 else ""
-    comment_start = (prefix or block_start).strip()
-    header = candidate[len(comment_start) :].strip() if candidate.startswith(comment_start) else ""
-    known_header = header.startswith(("Ultralytics 🚀 AGPL-3.0 License", "Ultralytics Inc. 🚀 Copyright")) or (
-        header.startswith("© 2014-") and " Ultralytics Inc." in header
+    header = ""
+    if prefix and candidate.startswith(prefix.strip()):
+        header = candidate[len(prefix.strip()) :].strip()
+    elif (
+        block_start
+        and block_end
+        and candidate.startswith(block_start.strip())
+        and candidate.endswith(block_end.strip())
+    ):
+        inner = candidate[len(block_start.strip()) : -len(block_end.strip())]
+        if block_end.strip() not in inner:  # single-line complete block comment only; never split multiline or code
+            header = inner.strip()
+    target_year = m.group(0)[-4:] if (m := YEAR_RANGE.search(base_header)) else None
+    known_header = (
+        header.startswith(("Ultralytics 🚀 AGPL-3.0 License", "Ultralytics Inc. 🚀 Copyright"))
+        or (header.startswith("© 2014-") and " Ultralytics Inc." in header)
+        or (bool(header) and (YEAR_RANGE.sub(rf"\g<1>{target_year}", header) if target_year else header) == base_header)
     )
     header_index = candidate_index if candidate == formatted_header.strip() or known_header else -1
 
-    # Add the formatted header to prefix lines
     prefix_lines.append(formatted_header)
-
-    # Determine where content starts
-    if header_index >= 0:
-        # Content starts after existing header, keeping its blank lines, such as the two before a top-level def
-        content_lines = lines[header_index + 1 :]
-
-    # No header found
-    elif special_line_index >= 0:
-        # Content starts after special line
-        content_lines = lines[special_line_index + 1 :]
-    else:
-        # No special line, content starts at beginning
-        content_lines = lines
-
-    # Add blank line if the first content line isn't blank and isn't a docstring
+    content_lines = lines[(header_index if header_index >= 0 else special_line_index) + 1 :]
     if content_lines and content_lines[0].strip() and not content_lines[0].strip().startswith('"""'):
         prefix_lines.append("\n")
 
-    # Combine prefix lines and content lines
     final_lines = prefix_lines + content_lines
+    if bom:
+        final_lines[0] = bom + final_lines[0]
 
     # Check if content changed
     new_content = "".join(final_lines)
@@ -198,7 +172,7 @@ def main(*args, **kwargs):
         return
 
     # Update any year range to current year (handles both - and en-dash)
-    header = re.sub(r"(\d{4}[–-])\d{4}", rf"\g<1>{current_year}", header)
+    header = YEAR_RANGE.sub(rf"\g<1>{current_year}", header)
 
     directory = Path.cwd()
     total = changed = unchanged = 0
@@ -208,7 +182,11 @@ def main(*args, **kwargs):
         for file_path in directory.rglob(f"*{ext}"):
             # Match against the repo-relative POSIX path so directory entries behave the same on Windows
             relative_path = file_path.relative_to(directory).as_posix()
-            if not file_path.is_file() or any(part in f"/{relative_path}" for part in IGNORE_PATHS):
+            if (
+                file_path.is_symlink()
+                or not file_path.is_file()
+                or any(part in f"/{relative_path}" for part in IGNORE_PATHS)
+            ):
                 continue
 
             total += 1

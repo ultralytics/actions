@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: ultralytics/actions/github-report@main
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.GH_TOKEN }} # PAT or GitHub App token with org read access (and admin merge when auto_merge_actions_prs is true)
           org: ultralytics
           visibility: private,internal
           days: 1
@@ -31,17 +31,17 @@ jobs:
 
 ## Inputs
 
-| Input                      | Description                                                                                                                                           | Required | Default       |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------------- |
-| `token`                    | GitHub token with access to organization repositories                                                                                                 | Yes      | -             |
-| `org`                      | GitHub organization name                                                                                                                              | No       | `ultralytics` |
-| `visibility`               | Repository visibility: `public`, `private`, `internal`, `all`                                                                                         | No       | `public`      |
-| `prs`                      | Include open PR summary                                                                                                                               | No       | `true`        |
-| `failed_actions`           | Include failed default-branch Actions summary                                                                                                         | No       | `true`        |
-| `failed_scheduled_actions` | Deprecated alias for `failed_actions`                                                                                                                 | No       | -             |
-| `auto_merge_actions_prs`   | Auto-merge eligible GitHub Actions update PRs, and Dependabot PRs labeled `automerge` (opt in per repo through the label in `.github/dependabot.yml`) | No       | `true`        |
-| `max_run_pages`            | Pages of failed runs to read per repository and status                                                                                                | No       | `3`           |
-| `days`                     | Days of workflow history to include                                                                                                                   | No       | `1`           |
+| Input                      | Description                                                                                                                                                                             | Required | Default       |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------------- |
+| `token`                    | GitHub token with access to organization repositories                                                                                                                                   | Yes      | -             |
+| `org`                      | GitHub organization name                                                                                                                                                                | No       | `ultralytics` |
+| `visibility`               | Repository visibility: `public`, `private`, `internal`, `all`                                                                                                                           | No       | `public`      |
+| `prs`                      | Include open PR summary                                                                                                                                                                 | No       | `true`        |
+| `failed_actions`           | Include failed default-branch Actions summary                                                                                                                                           | No       | `true`        |
+| `failed_scheduled_actions` | Deprecated alias for `failed_actions`                                                                                                                                                   | No       | -             |
+| `auto_merge_actions_prs`   | Auto-merge eligible GitHub Actions update PRs, and Dependabot PRs labeled `automerge` (opt in per repo through the label in `.github/dependabot.yml`; requires a passing `CI` workflow) | No       | `true`        |
+| `max_run_pages`            | Pages of failed runs to read per repository and status                                                                                                                                  | No       | `3`           |
+| `days`                     | Days of workflow history to include                                                                                                                                                     | No       | `1`           |
 
 ## Output
 

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import time
 from datetime import datetime, timezone
 
 from .utils import ACTIONS_CREDIT, GITHUB_API_URL, Action
@@ -20,58 +18,30 @@ WORKFLOW_FILES = {
 
 
 def get_pr_branch(event) -> tuple[str, str | None]:
-    """Gets the PR branch name, creating temp branch for forks, returning (branch, temp_branch_to_delete)."""
-    import subprocess
-    import tempfile
-
+    """Gets the PR branch name, creating a temp branch from the PR head SHA for forks."""
     pr_number = event.event_data["issue"]["number"]
     pr_data = event.get_repo_data(f"pulls/{pr_number}")
     head = pr_data.get("head", {})
 
-    # Check if PR is from a fork
-    if head.get("repo") and head["repo"]["id"] != pr_data["base"]["repo"]["id"]:  # is from a fork
-        # Create temp branch in base repo by pushing fork code
+    # Check if PR is from a fork (including deleted forks, where head["repo"] is None)
+    if (head.get("repo") or {}).get("id") != pr_data["base"]["repo"]["id"]:
+        if not (head_sha := head.get("sha")):
+            raise ValueError(f"Could not determine head SHA for PR #{pr_number}")
         temp_branch = f"temp-ci-{pr_number}"  # stable per PR so CI concurrency groups can supersede older runs
-        fork_repo = head["repo"]["full_name"]
-        fork_branch = head["ref"]
-        base_repo = event.repository
-        token = event.token
-        if not token:
-            raise ValueError("A GitHub token is required to push the temporary branch")
-
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            repo_dir = os.path.join(tmp_dir, "repo")
-            base_url = f"https://x-access-token:{token}@github.com/{base_repo}.git"
-            fork_url = f"https://github.com/{fork_repo}.git"
-
-            try:
-                # Clone base repo (minimal)
-                subprocess.run(["git", "clone", "--depth", "1", base_url, repo_dir], check=True, capture_output=True)
-
-                # Add fork as remote and fetch the PR branch
-                subprocess.run(
-                    ["git", "remote", "add", "fork", fork_url], cwd=repo_dir, check=True, capture_output=True
-                )
-                subprocess.run(
-                    ["git", "fetch", "fork", f"{fork_branch}:{temp_branch}"],
-                    cwd=repo_dir,
-                    check=True,
-                    capture_output=True,
-                )
-
-                # Push temp branch to base repo, overwriting any leftover temp-ci-<PR> ref
-                subprocess.run(
-                    ["git", "push", "--force", "origin", temp_branch], cwd=repo_dir, check=True, capture_output=True
-                )
-            except subprocess.CalledProcessError as e:
-                # Sanitize error output to prevent token leakage
-                stderr = e.stderr.decode() if e.stderr else "No stderr output"
-                stderr = stderr.replace(token, "***TOKEN***")
-                raise RuntimeError(f"Failed to create tmp branch from fork (exit code {e.returncode}): {stderr}") from e
-
+        refs_url = f"{GITHUB_API_URL}/repos/{event.repository}/git/refs"
+        response = event.post(
+            refs_url,
+            json={"ref": f"refs/heads/{temp_branch}", "sha": head_sha},
+            expected_status=[201, 422],
+            hard=True,
+        )
+        if response.status_code == 422:  # leftover temp branch from an interrupted run: force-update to head_sha
+            event.patch(f"{refs_url}/heads/{temp_branch}", json={"sha": head_sha, "force": True}, hard=True)
         return temp_branch, temp_branch
 
-    return head.get("ref", "main"), None
+    if not head.get("ref"):
+        raise ValueError(f"Could not determine head ref for PR #{pr_number}")
+    return head["ref"], None
 
 
 def trigger_and_get_workflow_info(
@@ -103,11 +73,8 @@ def trigger_and_get_workflow_info(
             else:
                 run = response.json()
                 result["url"] = run["html_url"]
-                for delay in (0, 2, 4, 8):  # a just-dispatched run reaches the API asynchronously
-                    time.sleep(delay)
-                    if (response := event.get(run["run_url"])).status_code == 200:
-                        break
-                if response.status_code == 200:
+                # A just-dispatched run reaches the API asynchronously, so retry 404 via Action._request
+                if (response := event.get(run["run_url"], retry_statuses=(404,))).status_code == 200:
                     run = response.json()
                     result["name"] = run.get("name", result["name"])
                     result["run_number"] = run.get("run_number")
@@ -171,10 +138,8 @@ def main(*args, **kwargs):
     ):
         return
 
-    # Get comment info
     comment_body = event.event_data["comment"].get("body") or ""
-    username = event.event_data["comment"]["user"]["login"]
-
+    username = (event.event_data["comment"].get("user") or {}).get("login") or ""
     command = next(
         (
             keyword
@@ -183,17 +148,18 @@ def main(*args, **kwargs):
         ),
         None,
     )
-    if not command or not event.is_org_member(username):
+    if not command or not event.is_org_member(username, live=True):
         return
 
     # Get branch, trigger workflows, and update comment
     event.toggle_eyes_reaction(True)
-    branch, temp_branch = get_pr_branch(event)
-    print(f"Triggering workflows on branch: {branch}" + (" (temp)" if temp_branch else ""))
-
-    triggered_actions = trigger_and_get_workflow_info(event, branch, WORKFLOW_FILES[command], temp_branch)
-    update_comment(event, comment_body, command, triggered_actions)
-    event.toggle_eyes_reaction(False)
+    try:
+        branch, temp_branch = get_pr_branch(event)
+        print(f"Triggering workflows on branch: {branch}" + (" (temp)" if temp_branch else ""))
+        triggered_actions = trigger_and_get_workflow_info(event, branch, WORKFLOW_FILES[command], temp_branch)
+        update_comment(event, comment_body, command, triggered_actions)
+    finally:
+        event.toggle_eyes_reaction(False)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ from .utils import (
     format_skipped_files_dropdown,
     get_pr_open_response,
     get_response,
+    json_schema_format,
     remove_html_comments,
 )
 from .utils.common_utils import check_links_in_string
@@ -39,14 +40,14 @@ def get_pr_first_comment_template(repository: str, username: str) -> str:
 For more guidance, please refer to our [Contributing Guide](https://docs.ultralytics.com/help/contributing). Don't hesitate to leave a comment if you have any questions. Thank you for contributing to Ultralytics! 🚀"""
 
 
-def apply_and_check_labels(event, number, node_id, issue_type, username, labels) -> bool:
+def apply_and_check_labels(event, number, node_id, issue_type, username, labels, repo_labels=None) -> bool:
     """Applies repository labels offered to the model and handles an Alert label; returns True when flagged."""
     if not labels:
         print("No relevant labels found or applied.")
         return False
 
     print(f"Applying labels: {labels}")
-    event.apply_labels(number, node_id, labels, issue_type)
+    event.apply_labels(number, node_id, labels, issue_type, repo_labels=repo_labels)
     if any(label.lower() == "alert" for label in labels) and not event.is_org_member(username):
         event.handle_alert(number, node_id, issue_type, username, block=BLOCK_USER)
         return True
@@ -55,27 +56,25 @@ def apply_and_check_labels(event, number, node_id, issue_type, username, labels)
 
 def get_event_content(event) -> tuple[int, str, str, str, str, str, str]:
     """Extracts key information from GitHub event data for issues, pull requests, or discussions."""
-    data = event.event_data
-    name = event.event_name
-    action = data["action"]
-    if name == "issues":
-        item = data["issue"]
-        issue_type = "issue"
-    elif name in ["pull_request", "pull_request_target"]:
-        item = data["pull_request"]
-        issue_type = "pull request"
-    elif name == "discussion":
-        item = data["discussion"]
-        issue_type = "discussion"
-    else:
-        raise ValueError(f"Unsupported event type: {name}")
-
-    number = item["number"]
-    node_id = item.get("node_id") or item.get("id")
-    title = item["title"]
-    body = remove_html_comments(item.get("body") or "")
-    username = item["user"]["login"]
-    return number, node_id, title, body, username, issue_type, action
+    event_map = {
+        "issues": ("issue", "issue"),
+        "pull_request": ("pull_request", "pull request"),
+        "pull_request_target": ("pull_request", "pull request"),
+        "discussion": ("discussion", "discussion"),
+    }
+    if event.event_name not in event_map:
+        raise ValueError(f"Unsupported event type: {event.event_name}")
+    key, issue_type = event_map[event.event_name]
+    item = event.event_data[key]
+    return (
+        item["number"],
+        item.get("node_id") or item.get("id"),
+        item["title"],
+        remove_html_comments(item.get("body") or ""),
+        item["user"]["login"],
+        issue_type,
+        event.event_data["action"],
+    )
 
 
 def get_first_interaction_response(
@@ -145,18 +144,12 @@ Return the labels and final comment only.
         },
         {"role": "user", "content": prompt},
     ]
-    schema = {
-        "type": "object",
-        "properties": {
-            "labels": {"type": "array", "items": {"type": "string"}},
-            "first_comment": {"type": "string"},
-        },
-        "required": ["labels", "first_comment"],
-        "additionalProperties": False,
-    }
     response = get_response(
         messages,
-        text_format={"format": {"type": "json_schema", "name": "first_interaction", "strict": True, "schema": schema}},
+        text_format=json_schema_format(
+            "first_interaction",
+            {"labels": {"type": "array", "items": {"type": "string"}}, "first_comment": {"type": "string"}},
+        ),
     )
     response["first_comment"] = check_links_in_string(
         response.get("first_comment", "").replace(" @giscus[bot]", ""), replace=True
@@ -175,9 +168,9 @@ def main(*args, **kwargs):
         return
 
     number, node_id, title, body, username, issue_type, action = get_event_content(event)
-    if issue_type == "pull request" and action == "opened" and event.should_skip_pr_author():
+    if action not in ({"opened"} if issue_type == "pull request" else {"opened", "created"}):
         return
-    if issue_type != "pull request" and action not in {"opened", "created"}:
+    if issue_type == "pull request" and event.should_skip_pr_author():
         return
     if username == event.get_username():  # its own issues, such as fuzz reports, get no greeting or labels
         return
@@ -203,7 +196,8 @@ def main(*args, **kwargs):
         if event.pr.get("state") != "open":
             print(f"Skipping: PR state is {event.pr.get('state')}")
             return
-        if AUTO_PR_SUMMARY or AUTO_LABELS:
+        summarize = AUTO_PR_SUMMARY and not diff[0].startswith("ERROR:")
+        if summarize or AUTO_LABELS:
             print(f"Processing PR open by @{username} with unified API call...")
             response = get_pr_open_response(
                 event.repository,
@@ -213,11 +207,11 @@ def main(*args, **kwargs):
                 label_descriptions,
                 body,
                 repository_context,
-                summarize=AUTO_PR_SUMMARY and not diff[0].startswith("ERROR:"),
+                summarize=summarize,
                 current_labels=[label["name"] for label in event.pr.get("labels", [])],
             )
 
-            if AUTO_PR_SUMMARY and (summary := response.get("summary")):
+            if summarize and (summary := response.get("summary")):
                 print("Updating PR description with summary...")
                 skipped_dropdown = format_skipped_files_dropdown(response.get("skipped_files", []))
                 event.update_pr_description(
@@ -229,7 +223,9 @@ def main(*args, **kwargs):
                     body = f"{body.rstrip()}\n\n{summary}".lstrip()
 
             if AUTO_LABELS:
-                if apply_and_check_labels(event, number, node_id, issue_type, username, response.get("labels", [])):
+                if apply_and_check_labels(
+                    event, number, node_id, issue_type, username, response.get("labels", []), available_labels
+                ):
                     return  # flagged: no greeting or review on hidden content
                 if not event.is_org_member(username):  # team members need no contributor checklist
                     print("Adding first interaction comment...")
@@ -244,12 +240,14 @@ def main(*args, **kwargs):
         return
 
     # Handle issues and discussions (NOT PRs)
-    item = event.event_data.get("issue", {}) if issue_type == "issue" else {}
+    item = event.event_data.get(issue_type, {}) or {}
     current_labels = [label["name"].lower() for label in item.get("labels", [])]
     response = get_first_interaction_response(
         event, issue_type, title, body, username, label_descriptions, current_labels, repository_context
     )
-    if apply_and_check_labels(event, number, node_id, issue_type, username, response.get("labels", [])):
+    if apply_and_check_labels(
+        event, number, node_id, issue_type, username, response.get("labels", []), available_labels
+    ):
         return  # flagged: no greeting on hidden content
     if (custom_response := response.get("first_comment")) and not event.is_org_member(username):
         event.add_comment(number, node_id, custom_response, issue_type)  # team members need no "engineer will assist"

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import hashlib
+import itertools
 import re
-import shutil
 import subprocess
 import tempfile
 import unicodedata
 from pathlib import Path
+
+from actions.utils import COMMON_EXCLUDED_DIRS
 
 TABLE_ROW = re.compile(r"^( {4,})\|(.*)$")
 DIVIDER = re.compile(r"^:?-+:?$")
@@ -149,8 +150,9 @@ def extract_code_blocks(markdown_content):
 
 def remove_indentation(code_block, num_spaces):
     """Removes specified leading spaces from each line in a code block to adjust indentation."""
+    prefix = " " * num_spaces
     lines = code_block.split("\n")
-    stripped_lines = [line[num_spaces:] if len(line) >= num_spaces else line for line in lines]
+    stripped_lines = [line[num_spaces:] if line.startswith(prefix) else line.lstrip(" ") for line in lines]
     return "\n".join(stripped_lines)
 
 
@@ -166,80 +168,44 @@ def format_code_with_ruff(temp_dir):
     """Formats Python code files in the specified directory using ruff and Python docstring formatter."""
     if not next(Path(temp_dir).rglob("*.py"), None):
         return
-
-    try:
-        # Run ruff format
-        subprocess.run(
-            [
-                "ruff",
-                "format",
-                "--line-length=120",
-                str(temp_dir),
-            ],
-            check=True,
-        )
-        print("Completed ruff format ✅")
-    except Exception as e:
-        print(f"ERROR running ruff format ❌ {e}")
-
-    try:
-        # Run ruff check with extra ignored rules:
-        # D101 Missing docstring in public class
-        # D103 Missing docstring in public function
-        # F401 Imported but unused (snippets often show imports alone)
-        # RUF100 Unused noqa (keeps authored noqa comments now that F401 is ignored)
-        # F821 Undefined name
-        # F841 Local variable is assigned to but never used
-        # Note removed --extend-select=FA to not add 'from future' imports in Python 3.8 environments
-        subprocess.run(
+    # Run ruff check --fix before ruff format so autofixes format in one pass (omit FA to stay py38-safe)
+    steps = (
+        (
+            "ruff check",
             [
                 "ruff",
                 "check",
                 "--fix",
                 "--unsafe-fixes",
-                "--exit-zero",  # unfixable findings in snippets are expected, not formatter errors
+                "--exit-zero",
+                "--line-length=120",
                 "--extend-select=F,I,D,UP,RUF",
                 "--target-version=py38",
                 "--ignore=B018,BLE001,D100,D101,D103,D104,D203,D205,D212,D213,D401,D406,D407,D413,F401,F821,F841,RUF001,RUF002,RUF012,RUF100,S110",
                 str(temp_dir),
             ],
-            check=True,
-        )
-        print("Completed ruff check ✅")
-    except Exception as e:
-        print(f"ERROR running ruff check ❌ {e}")
-
-    try:
-        # Run Ultralytics Python docstring formatter
-        subprocess.run(
-            [
-                "ultralytics-actions-format-python-docstrings",
-                str(temp_dir),
-            ],
-            check=True,
-        )
-        print("Completed Python docstring formatting ✅")
-    except Exception as e:
-        print(f"ERROR running Python docstring formatter ❌ {e}")
+        ),
+        ("ruff format", ["ruff", "format", "--line-length=120", str(temp_dir)]),
+        ("Python docstring formatter", ["ultralytics-actions-format-python-docstrings", str(temp_dir)]),
+    )
+    for label, cmd in steps:
+        try:
+            subprocess.run(cmd, check=True)
+            print(f"Completed {label} ✅")
+        except Exception as e:
+            print(f"ERROR running {label} ❌ {e}")
 
 
 def format_bash_with_shfmt(temp_dir):
     """Formats bash script files in the specified directory using shfmt."""
     if not next(Path(temp_dir).rglob("*.sh"), None):
         return
-
     try:
         # Flags reproduce prettier-plugin-sh output: 2-space indent, spaced redirects, binary ops and cases indented
         result = subprocess.run(
-            ["shfmt", "-i", "2", "-sr", "-bn", "-ci", "-w", str(temp_dir)],
-            capture_output=True,
-            text=True,
-            check=False,
+            ["shfmt", "-i", "2", "-sr", "-bn", "-ci", "-w", str(temp_dir)], capture_output=True, text=True, check=False
         )
-        if result.returncode != 0:
-            print(f"ERROR running shfmt ❌ {result.stderr}")
-        else:
-            print("Completed bash formatting ✅")
+        print(f"ERROR running shfmt ❌ {result.stderr}" if result.returncode != 0 else "Completed bash formatting ✅")
     except Exception as e:
         print(f"ERROR running shfmt ❌ {e}")
 
@@ -264,15 +230,14 @@ def process_markdown_string(
         return temp_md.read_text(encoding="utf-8")
 
 
+_SNIPPET_COUNTER = itertools.count()
+
+
 def generate_temp_filename(file_path, index, code_type):
-    """Creates unique temp filename with full path info for debugging."""
-    stem = file_path.stem
-    code_letter = code_type[0]  # 'p' for python, 'b' for bash
-    path_part = str(file_path.parent).replace("/", "_").replace("\\", "_").replace(" ", "-")
-    hash_val = hashlib.md5(f"{file_path}_{index}".encode()).hexdigest()[:6]
+    """Creates unique ASCII temp filename bounded well below OS 255-byte filename limits."""
+    stem = re.sub(r"[^A-Za-z0-9_.-]", "_", file_path.stem)[:64] or "md"
     ext = ".py" if code_type == "python" else ".sh"
-    filename = f"{stem}_{path_part}_{code_letter}{index}_{hash_val}{ext}"
-    return re.sub(r"[^\w\-.]", "_", filename)
+    return f"{stem}_{code_type[0]}{index}_{next(_SNIPPET_COUNTER)}{ext}"
 
 
 def process_markdown_file(file_path, temp_dir, process_python=True, process_bash=True, verbose=False):
@@ -281,30 +246,16 @@ def process_markdown_file(file_path, temp_dir, process_python=True, process_bash
         markdown_content = Path(file_path).read_text(encoding="utf-8")
         code_blocks_by_type = extract_code_blocks(markdown_content)
         temp_files = []
-
-        # Process all code block types based on flags
-        code_types = []
-        if process_python:
-            code_types.append(("python", 0))
-        if process_bash:
-            code_types.append(("bash", 1000))
-
-        for code_type, offset in code_types:
-            for i, (num_spaces, code_block) in enumerate(code_blocks_by_type[code_type]):
+        for code_type in (t for t, on in (("python", process_python), ("bash", process_bash)) if on):
+            for i, (spaces, code_block) in enumerate(code_blocks_by_type[code_type]):
                 if verbose:
                     print(f"Extracting {code_type} code block {i} from {file_path}")
-
-                num_spaces = len(num_spaces)
-                code_without_indentation = remove_indentation(code_block, num_spaces)
-                temp_file_path = temp_dir / generate_temp_filename(file_path, i + offset, code_type)
-
+                num_spaces = len(spaces)
+                temp_file_path = temp_dir / generate_temp_filename(file_path, i, code_type)
                 with open(temp_file_path, "w", encoding="utf-8") as temp_file:
-                    temp_file.write(f"{code_without_indentation}\n")
-
+                    temp_file.write(f"{remove_indentation(code_block, num_spaces)}\n")
                 temp_files.append((num_spaces, code_block, temp_file_path, code_type))
-
         return markdown_content, temp_files
-
     except Exception as e:
         print(f"Error processing file {file_path}: {e}")
         return None, None
@@ -312,16 +263,12 @@ def process_markdown_file(file_path, temp_dir, process_python=True, process_bash
 
 def update_markdown_file(file_path, markdown_content, temp_files):
     """Updates a Markdown file with formatted code blocks."""
+    lang_tags = {"python": ["python", "py", "{ .py .annotate }"], "bash": ["bash", "sh", "shell"]}
     for num_spaces, original_code_block, temp_file_path, code_type in temp_files:
         try:
             with open(temp_file_path, encoding="utf-8") as temp_file:
                 formatted_code = temp_file.read().rstrip("\n")  # Strip trailing newlines
             formatted_code_with_indentation = add_indentation(formatted_code, num_spaces)
-
-            # Define the language tags for each code type
-            lang_tags = {"python": ["python", "py", "{ .py .annotate }"], "bash": ["bash", "sh", "shell"]}
-
-            # Replace the code blocks with the formatted version
             for lang in lang_tags[code_type]:
                 markdown_content = markdown_content.replace(
                     f"{' ' * num_spaces}```{lang}\n{original_code_block}\n{' ' * num_spaces}```",
@@ -340,37 +287,39 @@ def update_markdown_file(file_path, markdown_content, temp_files):
 def main(root_dir=None, process_python=True, process_bash=True, verbose=False):
     """Processes Markdown files, extracts and formats code blocks, and updates the original files."""
     root_path = Path.cwd() if root_dir is None else Path(root_dir)
-    markdown_files = [markdown_file for markdown_file in root_path.rglob("*.md") if not markdown_file.is_symlink()]
-    temp_dir = Path("temp_code_blocks")
-    temp_dir.mkdir(exist_ok=True)
+    markdown_files = [
+        markdown_file
+        for markdown_file in root_path.rglob("*.md")
+        if not markdown_file.is_symlink()
+        and not any(part in COMMON_EXCLUDED_DIRS for part in markdown_file.relative_to(root_path).parent.parts)
+    ]
+    with tempfile.TemporaryDirectory() as temp_dir_name:
+        temp_dir = Path(temp_dir_name)
 
-    # Extract code blocks and save to temp files
-    all_temp_files = []
-    for markdown_file in markdown_files:
-        if verbose:
-            print(f"Processing {markdown_file}")
-        markdown_content, temp_files = process_markdown_file(
-            markdown_file, temp_dir, process_python, process_bash, verbose
-        )
-        if markdown_content:
+        # Extract code blocks and save to temp files
+        all_temp_files = []
+        for markdown_file in markdown_files:
+            if verbose:
+                print(f"Processing {markdown_file}")
             parts = markdown_file.relative_to(root_path).parts
             skip_tables = parts[0] == "docs" and "reference" in parts[1:-1]
-            formatted_markdown = markdown_content if skip_tables else format_markdown_tables(markdown_content)
-            if temp_files or formatted_markdown != markdown_content:
-                all_temp_files.append((markdown_file, formatted_markdown, temp_files))
+            markdown_content, temp_files = process_markdown_file(
+                markdown_file, temp_dir, process_python, process_bash, verbose
+            )
+            if markdown_content:
+                formatted_markdown = markdown_content if skip_tables else format_markdown_tables(markdown_content)
+                if temp_files or formatted_markdown != markdown_content:
+                    all_temp_files.append((markdown_file, formatted_markdown, temp_files))
 
-    # Format code blocks based on flags
-    if process_python:
-        format_code_with_ruff(temp_dir)  # Format Python files
-    if process_bash:
-        format_bash_with_shfmt(temp_dir)  # Format Bash files
+        # Format code blocks based on flags
+        if process_python:
+            format_code_with_ruff(temp_dir)  # Format Python files
+        if process_bash:
+            format_bash_with_shfmt(temp_dir)  # Format Bash files
 
-    # Update Markdown files with formatted code blocks
-    for markdown_file, markdown_content, temp_files in all_temp_files:
-        update_markdown_file(markdown_file, markdown_content, temp_files)
-
-    # Clean up temp directory
-    shutil.rmtree(temp_dir)
+        # Update Markdown files with formatted code blocks
+        for markdown_file, markdown_content, temp_files in all_temp_files:
+            update_markdown_file(markdown_file, markdown_content, temp_files)
 
 
 if __name__ == "__main__":

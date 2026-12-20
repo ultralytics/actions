@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import os
 import re
 import socket
@@ -37,37 +38,27 @@ COMMON_EXCLUDED_DIRS = frozenset(
 )
 
 # Patterns for files that should be skipped in PR summaries and reviews (lock files, generated, minified, etc.)
-SKIP_PATTERN_STRINGS = [
-    r"\.lock$",  # Lock files
-    r"-lock\.(json|yaml|yml)$",
-    r"\.min\.(js|css)$",  # Minified
-    r"\.bundle\.(js|css)$",
-    r"(^|/)dist/",  # Generated/vendored directories
-    r"(^|/)build/",
-    r"(^|/)generated/",
-    r"(^|/)vendor/",
-    r"(^|/)node_modules/",
-    r"(^|/)coverage/",  # Coverage reports
-    r"\.pb\.py$",  # Proto generated
-    r"_pb2\.py$",
-    r"_pb2_grpc\.py$",
-    r"^package-lock\.json$",  # Package locks
-    r"^yarn\.lock$",
-    r"^poetry\.lock$",
-    r"^Pipfile\.lock$",
-    r"^uv\.lock$",
-    r"\.(svg|png|jpe?g|gif|ico|webp|avif|heic|heif|tiff?|bmp|eps|raw|cr2|nef|arw|dng|psd|ai|xcf)$",  # Images
-    r"\.(woff2?|ttf|eot|otf)$",  # Fonts
-    r"\.(mp4|webm|mov|avi|mkv|wmv|flv|m4v|3gp|mpeg|mpg|ogv|mts)$",  # Videos
-    r"\.(mp3|wav|ogg|flac|aac|m4a|wma|opus|aiff?)$",  # Audio
-    r"\.(pdf|doc|docx|xls|xlsx|ppt|pptx|odt|ods|odp|rtf|epub)$",  # Documents
-    r"\.(zip|tar|gz|tgz|bz2|xz|rar|7z|cab|iso|dmg)$",  # Archives
-    r"\.(exe|dll|so|dylib|bin|o|a|lib|pyc|pyo|class|jar|war|whl|egg)$",  # Binaries
-    r"\.(db|sqlite|sqlite3|mdb|pkl|pickle|npy|npz|h5|hdf5|parquet|arrow|feather)$",  # Data/Database
-    r"\.(pt|pth|onnx|pb|tflite|mlmodel|safetensors|ckpt|weights|model)$",  # ML Models
-    r"\.generated\.",  # Common generated file pattern
-]
-SKIP_PATTERNS = tuple(re.compile(pattern) for pattern in SKIP_PATTERN_STRINGS)
+SKIP_PATTERNS = (
+    re.compile(r"(^|/)(?:dist|build|generated|vendor|node_modules|coverage)/"),  # Generated/vendored/coverage dirs
+    *(
+        re.compile(pattern, re.IGNORECASE)
+        for pattern in (
+            r"(?:\.lock|-lock\.(?:json|ya?ml))$",  # Lock files (uv.lock, yarn.lock, poetry.lock, package-lock.json)
+            r"\.(?:min|bundle)\.(?:js|css)$",  # Minified / bundled assets
+            r"(?:\.pb|_pb2|_pb2_grpc)\.py$",  # Proto generated
+            r"\.(svg|png|jpe?g|gif|ico|webp|avif|heic|heif|tiff?|bmp|eps|raw|cr2|nef|arw|dng|psd|ai|xcf)$",  # Images
+            r"\.(woff2?|ttf|eot|otf)$",  # Fonts
+            r"\.(mp4|webm|mov|avi|mkv|wmv|flv|m4v|3gp|mpeg|mpg|ogv|mts)$",  # Videos
+            r"\.(mp3|wav|ogg|flac|aac|m4a|wma|opus|aiff?)$",  # Audio
+            r"\.(pdf|doc|docx|xls|xlsx|ppt|pptx|odt|ods|odp|rtf|epub)$",  # Documents
+            r"\.(zip|tar|gz|tgz|bz2|xz|rar|7z|cab|iso|dmg)$",  # Archives
+            r"\.(exe|dll|so|dylib|bin|o|a|lib|pyc|pyo|class|jar|war|whl|egg)$",  # Binaries
+            r"\.(db|sqlite|sqlite3|mdb|pkl|pickle|npy|npz|h5|hdf5|parquet|arrow|feather)$",  # Data/Database
+            r"\.(pt|pth|onnx|pb|tflite|mlmodel|safetensors|ckpt|weights|model)$",  # ML Models
+            r"\.generated\.",  # Common generated file pattern
+        )
+    ),
+)
 
 # Regex to extract file path from git diff header (handles quoted paths with spaces/renames)
 DIFF_FILE_PATTERN = re.compile(r' "?b/(.+?)"?$')
@@ -226,43 +217,53 @@ def should_skip_file(path: str) -> bool:
     """Return True if file path matches a generated/minified skip pattern (lock files, images, etc.)."""
     normalized = Path(path).as_posix()
     normalized = normalized[2:] if normalized.startswith("./") else normalized
-    filename = normalized.rsplit("/", 1)[-1]
-    return any(pattern.search(candidate) for pattern in SKIP_PATTERNS for candidate in (normalized, filename))
+    return any(pattern.search(normalized) for pattern in SKIP_PATTERNS)
 
 
-def filter_diff_text(diff_text: str) -> tuple[str, list[str]]:
-    """Filter diff text to exclude lock files and other generated files.
+def parse_diff_path(line: str) -> str | None:
+    """Extract the destination path from a `diff --git` header, unquoting Git escapes and handling ` b/`."""
+    if not line.startswith("diff --git "):
+        return None
+    rest = line[11:]
+    if rest.endswith('"') and (idx := rest.rfind(' "b/')) != -1:
+        return codecs.escape_decode(rest[idx + 4 : -1].encode())[0].decode("utf-8", errors="replace")
+    mid = (len(rest) - 1) // 2
+    if rest.startswith("a/") and len(rest) % 2 == 1 and rest[mid : mid + 3] == " b/" and rest[2:mid] == rest[mid + 3 :]:
+        return rest[mid + 3 :]
+    return match.group(1).rstrip('"') if (match := DIFF_FILE_PATTERN.search(line)) else None
 
-    Returns:
-        tuple: (filtered_diff_text, list of skipped file paths)
-    """
+
+def filter_diff_text(diff_text: str, added_files: set[str] | None = None) -> tuple[str, list[str]]:
+    """Filter diff text to exclude lock/generated files, optionally recording all added/copied non-submodule paths."""
     if not diff_text or diff_text.startswith("ERROR"):
         return diff_text, []
-
-    filtered_lines = []
-    skipped_files = set()
-    current_file = None
-    skip_current = False
+    filtered_lines, skipped_files = [], set()
+    current, skip_current, in_header = None, False, False
 
     for line in diff_text.split("\n"):
         if line.startswith("diff --git"):
-            # Extract file path from diff header using shared pattern
-            if match := DIFF_FILE_PATTERN.search(line):
-                current_file = match.group(1).rstrip('"')
-            else:
-                current_file = None
-            skip_current = current_file and should_skip_file(current_file)
-
-            if skip_current and current_file:
-                skipped_files.add(current_file)
+            current = parse_diff_path(line)
+            skip_current = bool(current and should_skip_file(current))
+            in_header = added_files is not None and bool(current)
+            if skip_current:
+                skipped_files.add(current)
             else:
                 filtered_lines.append(line)
-        elif skip_current:
-            continue
         else:
-            filtered_lines.append(line)
-
+            if in_header:
+                if line.startswith(("--- ", "+++ ", "@@ ", "Binary files ", "new file mode 160000", "new mode 160000")):
+                    in_header = False
+                elif line.startswith(("new file mode", "copy to ")):
+                    added_files.add(current)
+                    in_header = False
+            if not skip_current:
+                filtered_lines.append(line)
     return "\n".join(filtered_lines), sorted(skipped_files)
+
+
+def _escape_md_path(path: str) -> str:
+    """Escape ASCII control characters so filenames stay on a single line in Markdown."""
+    return re.sub(r"[\x00-\x1f\x7f]", lambda m: repr(m.group())[1:-1], path)
 
 
 def format_skipped_files_dropdown(skipped_files: list[str], max_files: int = 100) -> str:
@@ -271,7 +272,7 @@ def format_skipped_files_dropdown(skipped_files: list[str], max_files: int = 100
         return ""
     count = len(skipped_files)
     summary = f"📋 Skipped {count} file{'s' if count != 1 else ''} (lock files, generated, images, etc.)"
-    file_list = "\n".join(f"- `{f}`" for f in sorted(skipped_files)[:max_files])
+    file_list = "\n".join(f"- `{_escape_md_path(f)}`" for f in sorted(skipped_files)[:max_files])
     if count > max_files:
         file_list += f"\n- ... and {count - max_files} more"
     return f"\n<details><summary>{summary}</summary>\n\n{file_list}\n</details>\n"
@@ -282,7 +283,7 @@ def format_skipped_files_note(skipped_files: list[str], max_files: int = 10) -> 
     if not skipped_files:
         return ""
     note = "\n\nNote: The following auto-generated/lock files were also modified but diff details omitted: "
-    note += ", ".join(f"`{f}`" for f in skipped_files[:max_files])
+    note += ", ".join(f"`{_escape_md_path(f)}`" for f in skipped_files[:max_files])
     if len(skipped_files) > max_files:
         note += f" and {len(skipped_files) - max_files} more"
     return note
@@ -290,9 +291,9 @@ def format_skipped_files_note(skipped_files: list[str], max_files: int = 10) -> 
 
 def clean_url(url):
     """Remove extra characters from URL strings."""
-    url = str(url).strip('"').strip("'").rstrip(".,:;!?`\\").replace(".git@main", "").replace("git+", "")
-    # Second pass for nested quotes/punctuation
-    url = url.strip('"').strip("'").rstrip(".,:;!?`\\")
+    url = str(url).replace(".git@main", "").replace("git+", "")
+    for _ in range(2):  # two passes handle nested quotes and trailing punctuation
+        url = url.strip("\"'").rstrip(".,:;!?`\\")
     return url
 
 

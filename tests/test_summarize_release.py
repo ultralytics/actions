@@ -168,7 +168,7 @@ def test_main_publishes_release_with_prs_and_new_contributors(mock_sleep, github
     routes, calls = github_api
     pr = {"number": 3, "title": "Add feature", "body": "Adds it", "user": {"login": "dev"}, "merged_at": "2026-01-01"}
     pr.update(merge_commit_sha="c1", html_url="https://github.com/o/r/pull/3")
-    search = "search/issues?q=repo:o/r+author:dev+is:pr+is:merged&sort=created&order=asc"
+    search = "search/issues?q=repo:o/r+author:dev+is:pr+is:merged+merged:<2026-01-01&per_page=1"
     routes.update(
         {
             ("get", "repos/o/r/compare/v1.0.0...v1.1.0"): (
@@ -176,7 +176,7 @@ def test_main_publishes_release_with_prs_and_new_contributors(mock_sleep, github
                 {"commits": [{"sha": "c1", "commit": {"message": "Add (#3)"}}]},
             ),
             ("get", "repos/o/r/commits/c1/pulls"): (200, [pr]),
-            ("get", search): (200, {"total_count": 1, "items": [{"number": 3}]}),
+            ("get", search): (200, {"total_count": 0, "items": []}),
             ("post", "repos/o/r/releases"): (201, {}),
         }
     )
@@ -222,17 +222,17 @@ def test_get_prs_between_tags_finds_prs_promoted_through_a_squash(github_api):
 def test_get_new_contributors_checks_each_author_once_and_stops_at_rate_limit(mock_sleep, github_api):
     """Test repeat authors are searched once, failed searches are skipped, and a rate limit ends the check."""
     routes, calls = github_api
-    search = "search/issues?q=repo:o/r+author:{}+is:pr+is:merged&sort=created&order=asc"
+    search = "search/issues?q=repo:o/r+author:{}+is:pr+is:merged+merged:<2026-01-01&per_page=1"
     routes.update(
         {
-            ("get", search.format("new")): (200, {"total_count": 1, "items": [{"number": 1}]}),
+            ("get", search.format("new")): (200, {"total_count": 0, "items": []}),
             ("get", search.format("old")): (200, {"total_count": 1, "items": [{"number": 99}]}),
             ("get", search.format("flaky")): (500, {}),
             ("get", search.format("limited")): (403, {}),
         }
     )
-    authors = ["new", "new", "old", "flaky", "limited", "never"]
-    prs = [{"number": i + 1, "author": a} for i, a in enumerate(authors)]
+    authors = ["new", "new", "ghost", "old", "flaky", "limited", "never"]
+    prs = [{"number": i + 1, "author": a, "merged_at": "2026-01-01"} for i, a in enumerate(authors)]
     event = Action(token="t", event_data={"repository": {"full_name": "o/r"}}, verbose=False)
 
     assert get_new_contributors(event, prs) == {"new"}

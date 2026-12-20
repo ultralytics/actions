@@ -92,12 +92,12 @@ def test_generate_temp_filename():
 
     filename = generate_temp_filename(file_path, 0, "python")
 
-    assert "guide_docs_p0_" in filename
+    assert filename.startswith("guide_p0_")
     assert filename.endswith(".py")
 
     filename = generate_temp_filename(file_path, 1, "bash")
 
-    assert "guide_docs_b1_" in filename
+    assert filename.startswith("guide_b1_")
     assert filename.endswith(".sh")
 
 

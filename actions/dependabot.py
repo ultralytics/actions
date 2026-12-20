@@ -1,14 +1,15 @@
 # Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 """Update GitHub Actions versions across organization repositories with cached version resolution."""
 
+import hashlib
 import os
 import re
 
-from actions.utils import Action
+from actions.utils import ACTIONS_CREDIT, GITHUB_API_URL, Action
 
-# Matches: `uses: owner/repo@ref` or `uses: owner/repo/path@ref` with optional `# comment`
+# Matches: `uses: owner/repo@ref` or `uses: owner/repo/path@ref` with optional `# comment` (handles LF and CRLF)
 USES_PATTERN = re.compile(
-    r"^(?P<indent>\s*-?\s*uses:\s*)(?P<action>[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._/-]*)?)@(?P<ref>\S+?)(?P<comment>\s+#\s*.+)?$",
+    r"^(?P<indent>[ \t]*-?[ \t]*uses:(?:[ \t]+|(?:[ \t]*\r?\n)+[ \t]+))(?P<action>[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._/-]*)?)@(?P<ref>[^\s#]+?)(?P<comment>[ \t]+#[^\r\n]*)?[ \t]*(?=\r?$)",
     re.MULTILINE,
 )
 
@@ -23,25 +24,15 @@ def is_branch(ref):
     return not is_sha(ref) and not re.match(r"^v?\d", ref) and "release" not in ref
 
 
-def is_stable_patch(ref):
-    """Check if a ref is a stable major.minor.patch version tag."""
-    return bool(re.fullmatch(r"v?\d+\.\d+\.\d+", ref))
-
-
 def parse_version(ref):
-    """Parse a stable major.minor.patch ref into a comparable version tuple."""
-    if not is_stable_patch(ref):
-        return None
-    return tuple(int(x) for x in ref.lstrip("v").split("."))
+    """Parse a stable major.minor.patch ref into a comparable version tuple, or None."""
+    return tuple(int(x) for x in ref.lstrip("v").split(".")) if re.fullmatch(r"v?\d+\.\d+\.\d+", ref) else None
 
 
 def is_newer_version(current_ref, latest_ref):
     """Check if latest_ref is semantically newer than current_ref."""
-    current = parse_version(current_ref)
-    latest = parse_version(latest_ref)
-    if not current or not latest:
-        return False
-    return latest > current
+    current, latest = parse_version(current_ref), parse_version(latest_ref)
+    return bool(current and latest and latest > current)
 
 
 def ref_version(ref, comment=""):
@@ -59,19 +50,21 @@ def get_latest_release(action, client, cache):
     if repo in cache:
         return cache[repo]
 
-    r = client.get(f"https://api.github.com/repos/{repo}/releases/latest")
+    r = client.get(f"{GITHUB_API_URL}/repos/{repo}/releases/latest")
     if r.status_code != 200:
         print(f"  Could not resolve latest version for {repo}")
+        if r.status_code in {404, 410}:  # only cache definitive missing-release responses, not transient outages
+            cache[repo] = None
         return None
 
     tag = r.json().get("tag_name", "")
-    if not tag or not is_stable_patch(tag):
+    if not parse_version(tag):
+        cache[repo] = None
         return None
 
     # Resolve tag to commit SHA (handles annotated tags)
     sha = None
-    r2 = client.get(f"https://api.github.com/repos/{repo}/git/ref/tags/{tag}")
-    if r2.status_code == 200:
+    if (r2 := client.get(f"{GITHUB_API_URL}/repos/{repo}/git/ref/tags/{tag}")).status_code == 200:
         obj = r2.json().get("object", {})
         if obj.get("type") == "tag":
             r3 = client.get(obj["url"])
@@ -80,14 +73,9 @@ def get_latest_release(action, client, cache):
             sha = obj.get("sha")
 
     # Check if the major-only tag exists (e.g., 'v8' for release 'v8.0.0')
-    major_match = re.match(r"^(v?)(\d+)", tag)
-    major_tag = f"{major_match.group(1)}{major_match.group(2)}" if major_match else None
-    has_major_tag = False
-    if major_tag and major_tag != tag:
-        r3 = client.get(f"https://api.github.com/repos/{repo}/git/ref/tags/{major_tag}")
-        has_major_tag = r3.status_code == 200
-
-    cache[repo] = {"tag": tag, "sha": sha, "major_tag": major_tag if major_tag == tag or has_major_tag else None}
+    major_tag = tag.split(".", 1)[0]
+    has_major = client.get(f"{GITHUB_API_URL}/repos/{repo}/git/ref/tags/{major_tag}").status_code == 200
+    cache[repo] = {"tag": tag, "sha": sha, "major_tag": major_tag if has_major else None}
     print(f"  Cached {repo}: {tag} ({sha[:8]})" if sha else f"  Cached {repo}: {tag}")
     return cache[repo]
 
@@ -105,6 +93,9 @@ def compute_update(current_ref, comment, latest):
 
     if is_sha(current_ref):
         if not latest_sha or current_ref == latest_sha:
+            return None
+        # Never downgrade a SHA pin when an older-major maintenance release becomes /releases/latest
+        if is_newer_version(latest_tag, ref_version(current_ref, comment)):
             return None
         return latest_sha, f" # {latest_tag}"
 
@@ -127,38 +118,30 @@ def compute_update(current_ref, comment, latest):
 
 def get_workflow_files(org, repo, client):
     """Fetch workflow file paths and action.yml from a repo using the GitHub API."""
-    files = []
-
-    r = client.get(f"https://api.github.com/repos/{org}/{repo}/contents/.github/workflows")
-    if r.status_code == 200:
-        files.extend(
-            f["path"] for f in r.json() if isinstance(f, dict) and f.get("name", "").endswith((".yml", ".yaml"))
-        )
-
-    for name in ("action.yml", "action.yaml"):
-        r = client.get(f"https://api.github.com/repos/{org}/{repo}/contents/{name}")
-        if r.status_code == 200:
-            files.append(name)
-
-    return files
+    api = f"{GITHUB_API_URL}/repos/{org}/{repo}/contents"
+    r = client.get(f"{api}/.github/workflows")
+    files = (
+        [f["path"] for f in r.json() if isinstance(f, dict) and f.get("name", "").endswith((".yml", ".yaml"))]
+        if r.status_code == 200
+        else []
+    )
+    return files + [n for n in ("action.yml", "action.yaml") if client.get(f"{api}/{n}").status_code == 200]
 
 
 def get_file_content(org, repo, path, client):
     """Fetch raw file content from a repo."""
     headers = {**client.headers, "Accept": "application/vnd.github.v3.raw"}
-    r = client.get(f"https://api.github.com/repos/{org}/{repo}/contents/{path}", headers=headers)
+    r = client.get(f"{GITHUB_API_URL}/repos/{org}/{repo}/contents/{path}", headers=headers)
     return r.text if r.status_code == 200 else None
 
 
 def make_pr_title(action, new_ref, new_comment="", old_versions=None):
     """Generate a Dependabot-style PR title for an action update."""
     new_ver = ref_version(new_ref, new_comment)
-    if old_versions:
-        if len(old_versions) == 1:
-            old_ver = next(iter(old_versions))
-            return f"Bump {action} from {old_ver} to {new_ver} in /.github/workflows"
-        return f"Bump {action} from various versions to {new_ver} in /.github/workflows"
-    return f"Bump {action} to {new_ver} in /.github/workflows"
+    if not old_versions:
+        return f"Bump {action} to {new_ver} in /.github/workflows"
+    old_ver = next(iter(old_versions)) if len(old_versions) == 1 else "various versions"
+    return f"Bump {action} from {old_ver} to {new_ver} in /.github/workflows"
 
 
 def title_exists(open_titles, action, new_ref, new_comment, old_versions):
@@ -171,88 +154,75 @@ def title_exists(open_titles, action, new_ref, new_comment, old_versions):
 
 def get_open_pr_titles(org, repo, client):
     """Get titles of all open PRs in a repo."""
-    prs = client.paginate(f"https://api.github.com/repos/{org}/{repo}/pulls", params={"state": "open"}, hard=True)
+    prs = client.paginate(f"{GITHUB_API_URL}/repos/{org}/{repo}/pulls", params={"state": "open"}, hard=True)
     return {pr["title"] for pr in prs}
 
 
 def create_pr(org, repo, title, file_updates, client):
     """Create a PR with a single commit updating one or more files using the Git Data API."""
-    api = f"https://api.github.com/repos/{org}/{repo}"
+    api = f"{GITHUB_API_URL}/repos/{org}/{repo}"
 
-    # Get default branch and its HEAD commit SHA
-    r = client.get(api)
-    if r.status_code != 200:
+    def _call(method, path, label="", **kwargs):
+        r = getattr(client, method)(f"{api}{path}", **kwargs)
+        if r.status_code in (200, 201):
+            return r.json()
+        if label:
+            try:
+                msg = r.json().get("message", "")
+            except ValueError:
+                msg = f"HTTP {r.status_code}: {r.text[:200]}"
+            print(f"    Failed to {label}: {msg}")
         return None
-    default_branch = r.json()["default_branch"]
 
-    r = client.get(f"{api}/git/ref/heads/{default_branch}")
-    if r.status_code != 200:
+    if not (repo_info := _call("get", "")):
         return None
-    base_sha = r.json()["object"]["sha"]
-
-    # Get base tree SHA
-    r = client.get(f"{api}/git/commits/{base_sha}")
-    if r.status_code != 200:
+    default_branch = repo_info["default_branch"]
+    if not (ref_info := _call("get", f"/git/ref/heads/{default_branch}")):
         return None
-    base_tree_sha = r.json()["tree"]["sha"]
+    base_sha = ref_info["object"]["sha"]
+    if not (commit_info := _call("get", f"/git/commits/{base_sha}")):
+        return None
 
-    # Create blobs for each file and build tree entries
     tree_entries = []
     for path, content in file_updates:
-        r = client.post(f"{api}/git/blobs", json={"content": content, "encoding": "utf-8"})
-        if r.status_code not in (200, 201):
-            print(f"    Failed to create blob for {path}, aborting PR")
+        if not (
+            blob := _call(
+                "post", "/git/blobs", f"create blob for {path}", json={"content": content, "encoding": "utf-8"}
+            )
+        ):
             return None
-        tree_entries.append({"path": path, "mode": "100644", "type": "blob", "sha": r.json()["sha"]})
+        tree_entries.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
 
-    # Create tree
-    r = client.post(f"{api}/git/trees", json={"base_tree": base_tree_sha, "tree": tree_entries})
-    if r.status_code not in (200, 201):
-        print(f"    Failed to create tree: {r.json().get('message', '')}")
+    if not (
+        tree := _call(
+            "post", "/git/trees", "create tree", json={"base_tree": commit_info["tree"]["sha"], "tree": tree_entries}
+        )
+    ):
         return None
-    tree_sha = r.json()["sha"]
+    if not (
+        commit := _call(
+            "post", "/git/commits", "create commit", json={"message": title, "tree": tree["sha"], "parents": [base_sha]}
+        )
+    ):
+        return None
 
-    # Create single commit
-    r = client.post(
-        f"{api}/git/commits",
-        json={"message": title, "tree": tree_sha, "parents": [base_sha]},
+    suffix = hashlib.sha256(title.encode()).hexdigest()[:8]
+    prefix = re.sub(r"[^a-zA-Z0-9]+", "-", title).strip("-").lower()[:51].strip("-")
+    branch = f"dependabot/github_actions/{f'{prefix}-{suffix}' if prefix else suffix}"
+    if _call("post", "/git/refs", "create branch", json={"ref": f"refs/heads/{branch}", "sha": commit["sha"]}) is None:
+        return None
+
+    body = (
+        f"{title}\n\nThis PR updates GitHub Actions references in this repository.\n\nExamples:\n"
+        "- Branch: `actions/checkout@main` stays on `@main`\n"
+        "- Major tag: `actions/checkout@v4` updates to `@v5`\n"
+        "- Specific tag: `astral-sh/setup-uv@v0.5.0` updates to `@v0.9.4`\n"
+        f"- SHA pinned: `actions/checkout@<sha> # v4.1.0` updates to the latest release SHA and tag comment\n\n{ACTIONS_CREDIT}"
     )
-    if r.status_code not in (200, 201):
-        print(f"    Failed to create commit: {r.json().get('message', '')}")
-        return None
-    commit_sha = r.json()["sha"]
-
-    # Create branch pointing to the commit
-    slug = re.sub(r"[^a-zA-Z0-9]+", "-", title).strip("-").lower()[:60]
-    branch = f"dependabot/github_actions/{slug}"
-    r = client.post(f"{api}/git/refs", json={"ref": f"refs/heads/{branch}", "sha": commit_sha})
-    if r.status_code not in (200, 201):
-        print(f"    Failed to create branch: {r.json().get('message', '')}")
-        return None
-
-    # Create PR
-    r = client.post(
-        f"{api}/pulls",
-        json={
-            "title": title,
-            "body": (
-                f"{title}\n\n"
-                "This PR updates GitHub Actions references in this repository.\n\n"
-                "Examples:\n"
-                "- Branch: `actions/checkout@main` stays on `@main`\n"
-                "- Major tag: `actions/checkout@v4` updates to `@v5`\n"
-                "- Specific tag: `astral-sh/setup-uv@v0.5.0` updates to `@v0.9.4`\n"
-                "- SHA pinned: `actions/checkout@<sha> # v4.1.0` updates to the latest release SHA and tag comment\n\n"
-                "<sub>Made with ❤️ by [Ultralytics Actions](https://www.ultralytics.com/actions)</sub>"
-            ),
-            "head": branch,
-            "base": default_branch,
-        },
+    pr = _call(
+        "post", "/pulls", "create PR", json={"title": title, "body": body, "head": branch, "base": default_branch}
     )
-    if r.status_code in (200, 201):
-        return r.json().get("html_url")
-    print(f"    Failed to create PR: {r.json().get('message', '')}")
-    return None
+    return pr.get("html_url") if pr else None
 
 
 def run():
@@ -261,8 +231,7 @@ def run():
     org = os.getenv("ORG", "ultralytics")
 
     if not token:
-        print("Error: GH_TOKEN or GITHUB_TOKEN required")
-        return
+        raise RuntimeError("GH_TOKEN or GITHUB_TOKEN is required")
     client = Action(token=token, event_data={}, verbose=False)
 
     # Build visibility filter from env vars (all on by default)
@@ -271,12 +240,13 @@ def run():
         visibility = {"public", "private", "internal"}
     print(f"🔍 Scanning {', '.join(sorted(visibility))} repos in {org} for outdated GitHub Actions...")
 
-    org_repos = client.paginate(f"https://api.github.com/orgs/{org}/repos", params={"type": "all"}, hard=True)
+    org_repos = client.paginate(f"{GITHUB_API_URL}/orgs/{org}/repos", params={"type": "all"}, hard=True)
     repos = sorted(r["name"] for r in org_repos if not r["archived"] and r["visibility"].lower() in visibility)
     print(f"Found {len(repos)} active repos\n")
 
     cache = {}
     summary = []
+    failed_repos = []
     total_prs_created = 0
     total_prs_skipped = 0
 
@@ -331,7 +301,13 @@ def run():
             continue
 
         # Phase 2: create one PR per action update
-        open_titles = get_open_pr_titles(org, repo_name, client)
+        try:
+            open_titles = get_open_pr_titles(org, repo_name, client)
+        except Exception as e:
+            print(f"  ⚠️  Skipping {org}/{repo_name} (failed to list open PRs: {e})")
+            summary.append(f"- ❌ {org}/{repo_name}: failed to list open PRs ({e})")
+            failed_repos.append(f"{org}/{repo_name}: {e}")
+            continue
 
         for (action_repo, new_ref), info in updates.items():
             title = make_pr_title(action_repo, new_ref, info["new_comment"], info["old_versions"])
@@ -360,17 +336,23 @@ def run():
             else:
                 print("    ❌ Failed to create PR")
 
+    cached_count = sum(v is not None for v in cache.values())
     print(f"\n📊 Done! Created {total_prs_created} PRs | Skipped {total_prs_skipped} (already open)")
-    print(f"Cached {len(cache)} action versions (saved ~{max(0, len(repos) * len(cache) - len(cache))} API lookups)")
+    print(
+        f"Cached {cached_count} action versions (saved ~{max(0, len(repos) * cached_count - cached_count)} API lookups)"
+    )
 
     if summary_file := os.getenv("GITHUB_STEP_SUMMARY"):
         lines = [
             "# 🔄 Dependabot - Update GitHub Actions\n",
-            f"**Repos scanned:** {len(repos)} | **PRs created:** {total_prs_created} | **Skipped:** {total_prs_skipped} | **Actions cached:** {len(cache)}\n",
+            f"**Repos scanned:** {len(repos)} | **PRs created:** {total_prs_created} | **Skipped:** {total_prs_skipped} | **Actions cached:** {cached_count}\n",
             *summary,
         ]
         with open(summary_file, "a", encoding="utf-8") as f:
             f.write("\n".join(lines))
+
+    if failed_repos:
+        raise RuntimeError(f"Failed to scan {len(failed_repos)} repo(s): " + "; ".join(failed_repos))
 
 
 if __name__ == "__main__":

@@ -49,12 +49,12 @@ runs:
         MODEL: ${{ inputs.model }}
       run: |
         echo "::group::Failure Alert"
+        trap 'echo "::endgroup::"' EXIT
         package_dir=$(mktemp -d "$RUNNER_TEMP/ultralytics-actions.XXXXXX")
         # Isolated from any venv the caller activated, so this runs the code at this action's ref
         if ! { uv build --wheel "$ACTION_PATH" --out-dir "$package_dir" &&
           uv run --isolated --no-project --with "$package_dir"/*.whl python -I -m actions.failure_alert; }; then
           echo "::warning::Failure alert with analysis failed; posting the alert without it"
-          jq -n --arg text "$ALERT_TEXT" '{text: $text}' | curl -fsS -o /dev/null -X POST -H "Content-Type: application/json" --data @- "$SLACK_WEBHOOK"
+          jq -n --arg text "$ALERT_TEXT" '{text: $text}' | curl --connect-timeout 10 --max-time 30 -fsS -o /dev/null -X POST -H "Content-Type: application/json" --data @- "$SLACK_WEBHOOK"
         fi
-        echo "::endgroup::"
       shell: bash

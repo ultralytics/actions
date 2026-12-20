@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import http.cookiejar
 import json
 import os
 import re
 import time
+from itertools import count
 from pathlib import Path
 
 import requests
@@ -13,107 +15,33 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from actions import __version__
-from actions.utils.common_utils import filter_diff_text, split_pr_summary
+from actions.utils.common_utils import filter_diff_text, parse_diff_path, should_skip_file, split_pr_summary
 
 GITHUB_API_URL = "https://api.github.com"
 GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
 
 # GraphQL Queries
-GRAPHQL_REPO_LABELS = """
-query($owner: String!, $name: String!) {
-    repository(owner: $owner, name: $name) {
-        labels(first: 100, query: "") {
-            nodes {
-                id
-                name
-            }
-        }
-    }
-}
-"""
+GRAPHQL_PR_CONTRIBUTORS = (
+    "query($owner: String!, $repo: String!, $pr_number: Int!) { repository(owner: $owner, name: $repo) { "
+    "pullRequest(number: $pr_number) { closingIssuesReferences(first: 50) { nodes { number repository { nameWithOwner } } } "
+    "url title author { login, __typename } reviews(first: 50) { nodes { author { login, __typename } } } "
+    "comments(first: 50) { nodes { author { login, __typename } } } commits(first: 100) { totalCount nodes { "
+    "commit { message author { email user { login } } committer { email user { login } } } } } } } }"
+)
 
-GRAPHQL_PR_CONTRIBUTORS = """
-query($owner: String!, $repo: String!, $pr_number: Int!) {
-    repository(owner: $owner, name: $repo) {
-        pullRequest(number: $pr_number) {
-            closingIssuesReferences(first: 50) { nodes { number } }
-            url
-            title
-            author { login, __typename }
-            reviews(first: 50) { nodes { author { login, __typename } } }
-            comments(first: 50) { nodes { author { login, __typename } } }
-            commits(first: 100) {
-                totalCount
-                nodes {
-                    commit {
-                        message
-                        author { email user { login } }
-                        committer { email user { login } }
-                    }
-                }
-            }
-        }
-    }
-}
-"""
-
-GRAPHQL_UPDATE_DISCUSSION = """
-mutation($discussionId: ID!, $title: String!, $body: String!) {
-    updateDiscussion(input: {discussionId: $discussionId, title: $title, body: $body}) {
-        discussion {
-            id
-        }
-    }
-}
-"""
-
-GRAPHQL_CLOSE_DISCUSSION = """
-mutation($discussionId: ID!) {
-    closeDiscussion(input: {discussionId: $discussionId}) {
-        discussion {
-            id
-        }
-    }
-}
-"""
-
-GRAPHQL_LOCK_DISCUSSION = """
-mutation($lockableId: ID!) {
-    lockLockable(input: {lockableId: $lockableId}) {
-        lockedRecord {
-            ... on Discussion {
-                id
-            }
-        }
-    }
-}
-"""
-
-GRAPHQL_ADD_DISCUSSION_COMMENT = """
-mutation($discussionId: ID!, $body: String!) {
-    addDiscussionComment(input: {discussionId: $discussionId, body: $body}) {
-        comment {
-            id
-        }
-    }
-}
-"""
-
-GRAPHQL_ADD_LABELS_TO_DISCUSSION = """
-mutation($labelableId: ID!, $labelIds: [ID!]!) {
-    addLabelsToLabelable(input: {labelableId: $labelableId, labelIds: $labelIds}) {
-        labelable {
-            ... on Discussion {
-                id
-            }
-        }
-    }
-}
-"""
+GRAPHQL_UPDATE_DISCUSSION = "mutation($discussionId: ID!, $title: String!, $body: String!) { updateDiscussion(input: {discussionId: $discussionId, title: $title, body: $body}) { discussion { id } } }"
+GRAPHQL_CLOSE_DISCUSSION = (
+    "mutation($discussionId: ID!) { closeDiscussion(input: {discussionId: $discussionId}) { discussion { id } } }"
+)
+GRAPHQL_LOCK_DISCUSSION = "mutation($lockableId: ID!) { lockLockable(input: {lockableId: $lockableId}) { lockedRecord { ... on Discussion { id } } } }"
+GRAPHQL_ADD_DISCUSSION_COMMENT = "mutation($discussionId: ID!, $body: String!) { addDiscussionComment(input: {discussionId: $discussionId, body: $body}) { comment { id } } }"
+GRAPHQL_ADD_LABELS_TO_DISCUSSION = "mutation($labelableId: ID!, $labelIds: [ID!]!) { addLabelsToLabelable(input: {labelableId: $labelableId, labelIds: $labelIds}) { labelable { ... on Discussion { id } } } }"
 
 
 class Action:
     """Handles GitHub Actions API interactions and event processing."""
+
+    TRANSIENT_STATUS = (429, 500, 502, 503, 504)
 
     def __init__(
         self,
@@ -134,13 +62,14 @@ class Action:
         self.headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json"}
         self.headers_diff = {"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github.v3.diff"}
         self.session = requests.Session()
-        # Retry transient GitHub failures: connection errors for every method, 5xx only for idempotent methods so a
+        self.session.cookies.set_policy(http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))  # thread-safe Bearer
+        # Retry transient GitHub failures: connection errors for every method, 429/5xx only for idempotent methods so a
         # retried POST can never double-post; the final response still flows through the status checks below. Waits of
         # 0, 4, 8, 16 and 32 s outlast the brief GitHub 5xx bursts that crashed run-once fork-PR tasks after 3 retries
         retry = Retry(
             total=5,
             backoff_factor=2,
-            status_forcelist=[500, 502, 503, 504],
+            status_forcelist=self.TRANSIENT_STATUS,
             allowed_methods=["GET", "PUT", "DELETE"],
             raise_on_status=False,
         )
@@ -148,6 +77,8 @@ class Action:
         self.verbose = verbose
         self.eyes_reaction_id = None
         self._pr_diff_cache = None
+        self._added_files = None
+        self._diff_incomplete = False
         self._username_cache = None
         self._default_status = {
             "get": [200, 204],
@@ -157,10 +88,20 @@ class Action:
             "delete": [200, 204],
         }
 
-    def _request(self, method: str, url: str, headers=None, expected_status=None, hard=False, **kwargs):
-        """Unified request handler with error checking."""
+    def _request(
+        self, method: str, url: str, headers=None, expected_status=None, hard=False, retry_statuses=(), **kwargs
+    ):
+        """Unified request handler with error checking and optional caller-specific status retries."""
         kwargs.setdefault("timeout", (10, 60))
-        r = getattr(self.session, method)(url, headers=headers or self.headers, **kwargs)
+        for attempt in range(4 if retry_statuses else 1):
+            r = getattr(self.session, method)(url, headers=headers or self.headers, **kwargs)
+            if r.status_code not in retry_statuses or attempt == 3:
+                break
+            try:
+                delay = float(r.headers["Retry-After"])
+            except (KeyError, TypeError, ValueError):
+                delay = float(2 ** (attempt + 1))
+            time.sleep(delay)
         expected = expected_status or self._default_status[method]
         status_expected = r.status_code in expected
         success = status_expected and r.status_code < 400
@@ -188,16 +129,17 @@ class Action:
     def paginate(self, url, params=None, key=None, **kwargs) -> list:
         """Collect REST pages, reading wrapped arrays from `key` and keeping completed pages on soft HTTP errors."""
         items = []
-        for page in range(1, 102):  # one page past the cap, so an exactly-10,000-item collection still completes
+        for page in count(1):
             response = self.get(url, params={**(params or {}), "per_page": 100, "page": page}, **kwargs)
-            if response.status_code != 200 and not kwargs.get("hard"):
-                return items
+            if response.status_code != 200:
+                return [] if kwargs.get("hard") else items
             data = response.json()
-            page_items = data[key] if key else data
+            page_items = data[key] if (key and kwargs.get("hard")) else (data.get(key) or []) if key else data
             items.extend(page_items)
+            if len(items) > 10_000:
+                raise RuntimeError(f"GitHub collection exceeded 10,000 items: {url}")
             if len(page_items) < 100:
                 return items
-        raise RuntimeError(f"GitHub collection exceeded 10,000 items: {url}")
 
     def post(self, url, **kwargs):
         """Performs POST request with error handling."""
@@ -229,28 +171,31 @@ class Action:
         if self._username_cache:
             return self._username_cache
 
-        response = self.post(GITHUB_GRAPHQL_URL, json={"query": "query { viewer { login } }"})
-        if response.status_code == 200:
-            try:
-                self._username_cache = response.json()["data"]["viewer"]["login"]
-            except KeyError as e:
-                print(f"Error parsing authenticated user response: {e}")
+        result = self.graphql_request("query { viewer { login } }")
+        self._username_cache = ((result.get("data") or {}).get("viewer") or {}).get("login")
         return self._username_cache
 
-    def is_org_member(self, username: str) -> bool:
+    def is_org_member(self, username: str, live: bool = False) -> bool:
         """Checks if a user is a member of the organization."""
+        if not live and any(
+            ((item := self.event_data.get(k) or {}).get("user") or {}).get("login") == username
+            and item.get("author_association") in {"OWNER", "MEMBER"}
+            for k in ("comment", "issue", "pull_request", "discussion")
+        ):
+            return True
         return self.get(f"{GITHUB_API_URL}/orgs/{self.owner}/members/{username}").status_code == 204
 
     def should_skip_pr_author(self) -> bool:
         """Checks if PR should be skipped based on author (self-authored or bot PRs)."""
         if not self.pr:
             return False
-        if pr_author := self.pr.get("user", {}).get("login"):
+        user = self.pr.get("user") or {}
+        if pr_author := user.get("login"):
             if pr_author == self.get_username():
                 print(f"Skipping: PR author ({pr_author}) is the same as bot")
                 return True
             # Check both user.type and [bot] suffix for robust bot detection
-            if self.pr.get("user", {}).get("type") == "Bot" or pr_author.endswith("[bot]"):
+            if user.get("type") == "Bot" or pr_author.endswith("[bot]"):
                 print(f"Skipping: PR author ({pr_author}) is a bot")
                 return True
         return False
@@ -269,21 +214,75 @@ class Action:
         if self._pr_diff_cache:
             return self._pr_diff_cache
 
+        original_head = (self.pr.get("head") or {}).get("sha")
         self.pr = self.get(f"{GITHUB_API_URL}/repos/{self.repository}/pulls/{self.pr['number']}", hard=True).json()
-        if pushed_sha := os.getenv("AUTO_FORMAT_SHA"):  # this run's format push, which the PR may not show yet
+        # Only substitute this run's auto-format commit if no newer commit has landed on the PR since
+        if (pushed_sha := os.getenv("AUTO_FORMAT_SHA")) and (
+            not original_head or self.pr["head"]["sha"] == original_head
+        ):
             self.pr["head"]["sha"] = pushed_sha
         url = f"{GITHUB_API_URL}/repos/{self.repository}/compare/{self.pr['base']['sha']}...{self.pr['head']['sha']}"
-        for delay in (0, 2, 4, 8):  # a head just pushed to a fork reaches the base repo asynchronously
-            time.sleep(delay)
-            response = self.get(url, headers=self.headers_diff)
-            if response.status_code in {200, 406}:
-                break
+        # A head just pushed to a fork can briefly 404 on the base repo while propagating asynchronously
+        response = self.get(url, headers=self.headers_diff, retry_statuses=(404,))
         if response.status_code == 200:
             diff = response.text or "ERROR: EMPTY DIFF, NO CODE CHANGES IN THIS PR."
-        elif response.status_code == 406:
+            added: set[str] = set()
+            self._pr_diff_cache = filter_diff_text(diff, added)
+            self._added_files = sorted(added)
+            self._diff_incomplete = False
+            return self._pr_diff_cache
+        if response.status_code == 406:
+            # Lockfile-bloated PRs exceed GitHub's 20,000-line raw diff cap; rebuild from pinned compare JSON patches
+            json_resp = self.get(url)
+            files = json_resp.json().get("files") if json_resp.status_code == 200 else None
+            if isinstance(files, list) and 0 < len(files) < 300:
+                chunks, skipped, added_list = [], [], []
+                for f in files:
+                    if not (name := f.get("filename")):
+                        continue
+                    status = f.get("status")
+                    if status in {"added", "copied"}:
+                        added_list.append(name)
+                    if should_skip_file(name):
+                        skipped.append(name)
+                        continue
+                    patch = f.get("patch")
+                    patch_lines = patch.split("\n") if patch else []
+                    complete = (
+                        isinstance(f.get("additions"), int)
+                        and isinstance(f.get("deletions"), int)
+                        and sum(line.startswith("+") for line in patch_lines) == f["additions"]
+                        and sum(line.startswith("-") for line in patch_lines) == f["deletions"]
+                        if patch
+                        else f.get("changes") == 0
+                    )
+                    header = f"diff --git a/{name} b/{name}"
+                    prev = f.get("previous_filename") or name
+                    if not complete or any(c in name + prev for c in "\r\n") or parse_diff_path(header) != name:
+                        break  # omitted, truncated, or unrepresentable path: fail closed
+                    headers = [header]
+                    if status in {"renamed", "copied"} and prev != name:
+                        headers.append(f"# {status} from {prev}")
+                    elif status and status != "modified":
+                        headers.append(f"# {status} file")
+                    if patch:
+                        headers.append(patch)
+                    elif not status or status == "modified":
+                        headers.append(f"# status: {status or 'unknown'} (mode/binary change; raw diff unavailable)")
+                    chunks.append("\n".join(headers))
+                else:
+                    if chunks:
+                        self._added_files = sorted(set(added_list))
+                        self._diff_incomplete = (
+                            True  # compare JSON omits file modes (symlinks/exec bits); block auto-approve
+                        )
+                        self._pr_diff_cache = ("\n".join(chunks), sorted(set(skipped)))
+                        return self._pr_diff_cache
             diff = "ERROR: PR diff exceeds GitHub's 20,000 line limit, unable to retrieve diff."
         else:
             diff = "ERROR: UNABLE TO RETRIEVE DIFF."
+        self._added_files = []
+        self._diff_incomplete = False
         self._pr_diff_cache = filter_diff_text(diff)
         return self._pr_diff_cache
 
@@ -298,7 +297,7 @@ class Action:
 
     def get_repo_data(self, endpoint: str) -> dict:
         """Fetches repository data from a specified endpoint."""
-        return self.get(f"{GITHUB_API_URL}/repos/{self.repository}/{endpoint}").json()
+        return self.get(f"{GITHUB_API_URL}/repos/{self.repository}/{endpoint}", hard=True).json()
 
     def toggle_eyes_reaction(self, add: bool = True) -> None:
         """Adds or removes eyes emoji reaction."""
@@ -333,10 +332,10 @@ class Action:
     ):
         """Update a PR description with a summary while preserving its current body."""
         url = f"{GITHUB_API_URL}/repos/{self.repository}/pulls/{number}"
-        description = self.get(url).json().get("body") or ""
+        description = self.get(url, hard=True).json().get("body") or ""
         for _ in range(max_retries if not description and not fallback_description else 0):
             time.sleep(1)
-            description = self.get(url).json().get("body") or ""
+            description = self.get(url, hard=True).json().get("body") or ""
             if description:
                 break
         description = description or fallback_description
@@ -344,19 +343,20 @@ class Action:
         description = split_pr_summary(description)[0].rstrip()  # replaces only the App's own trailing summary
         self.patch(url, json={"body": f"{description}\n\n{new_summary}" if description else new_summary})
 
-    def get_label_ids(self, labels: list[str]) -> list[str]:
-        """Retrieves GitHub label IDs for a list of label names using the GraphQL API."""
-        result = self.graphql_request(GRAPHQL_REPO_LABELS, variables={"owner": self.owner, "name": self.repo_name})
-        if "data" in result and "repository" in result["data"]:
-            all_labels = result["data"]["repository"]["labels"]["nodes"]
-            label_map = {label["name"].lower(): label["id"] for label in all_labels}
-            return [label_map.get(label.lower()) for label in labels if label.lower() in label_map]
-        return []
+    def get_label_ids(self, labels: list[str], repo_labels: list[dict] | None = None) -> list[str]:
+        """Retrieves GitHub label node IDs for label names from `repo_labels` or paginated REST labels."""
+        all_labels = (
+            self.paginate(f"{GITHUB_API_URL}/repos/{self.repository}/labels") if repo_labels is None else repo_labels
+        )
+        label_map = {label["name"].lower(): label["node_id"] for label in all_labels if label.get("node_id")}
+        return [label_map[label.lower()] for label in labels if label.lower() in label_map]
 
-    def apply_labels(self, number: int, node_id: str, labels: list[str], issue_type: str):
+    def apply_labels(
+        self, number: int, node_id: str, labels: list[str], issue_type: str, repo_labels: list[dict] | None = None
+    ):
         """Applies specified labels to a GitHub issue, pull request, or discussion."""
         if issue_type == "discussion":
-            label_ids = self.get_label_ids(labels)
+            label_ids = self.get_label_ids(labels, repo_labels)
             if not label_ids:
                 print("No valid labels to apply.")
                 return
@@ -381,21 +381,11 @@ class Action:
         self, number: int, node_id: str, issue_type: str, title: str | None = None, body: str | None = None
     ):
         """Updates the title and/or body of an issue, pull request, or discussion."""
+        fields = {k: v for k, v in (("title", title), ("body", body)) if v}
         if issue_type == "discussion":
-            variables = {"discussionId": node_id}
-            if title:
-                variables["title"] = title
-            if body:
-                variables["body"] = body
-            self.graphql_request(GRAPHQL_UPDATE_DISCUSSION, variables=variables)
+            self.graphql_request(GRAPHQL_UPDATE_DISCUSSION, variables={"discussionId": node_id, **fields})
         else:
-            url = f"{GITHUB_API_URL}/repos/{self.repository}/issues/{number}"
-            data = {}
-            if title:
-                data["title"] = title
-            if body:
-                data["body"] = body
-            self.patch(url, json=data)
+            self.patch(f"{GITHUB_API_URL}/repos/{self.repository}/issues/{number}", json=fields)
 
     def close_item(self, number: int, node_id: str, issue_type: str):
         """Closes an issue, pull request, or discussion."""
@@ -439,19 +429,24 @@ Thank you 🙏
     def get_pr_contributors(self) -> tuple[str | None, dict]:
         """Gets PR contributors and closing issues, returns (pr_credit_string, pr_data)."""
         variables = {"owner": self.owner, "repo": self.repo_name, "pr_number": self.pr["number"]}
-        response = self.post(GITHUB_GRAPHQL_URL, json={"query": GRAPHQL_PR_CONTRIBUTORS, "variables": variables})
-        if response.status_code != 200:
+        result = self.graphql_request(GRAPHQL_PR_CONTRIBUTORS, variables=variables)
+        data = ((result.get("data") or {}).get("repository") or {}).get("pullRequest")
+        if not data:
             return None, {}
 
         try:
-            data = response.json()["data"]["repository"]["pullRequest"]
-            comments = data["reviews"]["nodes"] + data["comments"]["nodes"]
+            comments = (data["reviews"] or {}).get("nodes", []) + (data["comments"] or {}).get("nodes", [])
             username = self.get_username()
-            author = data["author"]["login"] if data["author"]["__typename"] != "Bot" else None
+            pr_author = data.get("author")
+            author = pr_author["login"] if pr_author and pr_author.get("__typename") != "Bot" else None
 
-            contributors = {x["author"]["login"] for x in comments if x["author"]["__typename"] != "Bot"}
+            contributors = {
+                x["author"]["login"]
+                for x in comments
+                if x and x.get("author") and x["author"].get("__typename") != "Bot"
+            }
 
-            commits = data["commits"]
+            commits = data["commits"] or {"totalCount": 0, "nodes": []}
             if commits["totalCount"] <= len(commits["nodes"]):  # past one page (a repository sync) it is a partial list
                 for commit in commits["nodes"]:
                     ref = re.search(r"\(#(\d+)\)$", commit["commit"]["message"].split("\n")[0])
@@ -463,7 +458,7 @@ Thank you 🙏
                         # A commit's user is always typed User, so a bot shows only as its "[bot]" login, and a
                         # tool's shared noreply@ address (an AI agent's commit identity) maps to whichever account
                         # claimed it
-                        git_user = commit["commit"][user_type]
+                        git_user = commit["commit"].get(user_type) or {}
                         if (
                             (user := git_user.get("user"))
                             and not user["login"].endswith("[bot]")
@@ -479,29 +474,30 @@ Thank you 🙏
                 pr_credit += f"@{author}"
             if contributors:
                 pr_credit += (" with contributions from " if pr_credit else "") + ", ".join(
-                    f"@{c}" for c in contributors
+                    f"@{c}" for c in sorted(contributors)
                 )
 
             return pr_credit, data
-        except KeyError as e:
+        except (KeyError, TypeError) as e:
             print(f"Error parsing GraphQL response: {e}")
             return None, {}
 
     def print_info(self):
         """Print GitHub Actions information including event details and repository information."""
+        head = self.pr.get("head") or {}
         info = {
             "github.event_name": self.event_name,
             "github.event.action": self.event_data.get("action"),
             "github.repository": self.repository,
             "github.repository.private": self.is_repo_private(),
             "github.event.pull_request.number": self.pr.get("number"),
-            "github.event.pull_request.head.repo.full_name": self.pr.get("head", {}).get("repo", {}).get("full_name"),
+            "github.event.pull_request.head.repo.full_name": (head.get("repo") or {}).get("full_name"),
             "github.actor": os.getenv("GITHUB_ACTOR"),
-            "github.event.pull_request.head.ref": self.pr.get("head", {}).get("ref"),
+            "github.event.pull_request.head.ref": head.get("ref"),
             "github.ref": os.getenv("GITHUB_REF"),
             "github.head_ref": os.getenv("GITHUB_HEAD_REF"),
             "github.base_ref": os.getenv("GITHUB_BASE_REF"),
-            "github.base_sha": self.pr.get("base", {}).get("sha"),
+            "github.base_sha": (self.pr.get("base") or {}).get("sha"),
         }
 
         if self.event_name == "discussion":

@@ -42,10 +42,14 @@ TABLE_RULE_RX = re.compile(r"^\s*[:\-\|\s]{3,}$")
 TREE_CHARS = ("└", "├", "│", "─")
 
 # Antipatterns for non-Google docstring styles
-RST_FIELD_RX = re.compile(r"^\s*:(param|type|return|rtype|raises)\b", re.MULTILINE)
+RST_FIELD_RX = re.compile(
+    r"^\s*:(?:param(?:eter)?|arg(?:ument)?|key(?:word)?|type|raises?|except(?:ion)?|[ic]?var|vartype|returns?|rtype|yields?|ytype)(?::(?!`)|\s+[^\n]*:)",
+    re.MULTILINE,
+)
 EPYDOC_RX = re.compile(r"^\s*@(?:param|type|return|rtype|raise)\b", re.MULTILINE)
 NUMPY_UNDERLINE_SECTION_RX = re.compile(
-    r"^\s*(Parameters|Returns|Yields|Raises|Notes|Examples)\n[ \t]*-{3,}\s*$", re.MULTILINE
+    r"^\s*(?:Parameters|Returns|Yields|Receives|Other Parameters|Raises|Warns|Warnings|See Also|Notes|References|Examples|Attributes|Methods)[ \t]*\n[ \t]*-{3,}\s*$",
+    re.MULTILINE,
 )
 TYPED_PARAM_RX = re.compile(  # "name (type):" starts a param at any indent; type tokens joined only by | or ,
     r"""\*{0,2}[A-Za-z_]\w*\s*\(\s*[\w.\[\]'"*-]+(?:\s*[|,]\s*[\w.\[\]'"*-]+)*\s*\)\s*:"""
@@ -54,9 +58,6 @@ GOOGLE_SECTION_RX = re.compile(
     r"^\s*(Args|Attributes|Methods|Returns|Yields|Raises|Example|Examples|Notes|References):\s*$", re.MULTILINE
 )
 NON_GOOGLE = {"numpy", "rest", "epydoc"}
-
-# Default directories to skip when discovering Python files (uses shared constant)
-EXCLUDED_DIR_NAMES = COMMON_EXCLUDED_DIRS
 
 
 def wrap_words(words: list[str], width: int, indent: int, min_words_per_line: int = 1) -> list[str]:
@@ -126,7 +127,7 @@ def is_list_item(s: str) -> bool:
 def is_fence_line(s: str) -> bool:
     """Return True if s is a Markdown code-fence line."""
     t = s.lstrip()
-    return t.startswith("```")
+    return t.startswith("```") and "`" not in t.lstrip("`")
 
 
 def is_table_like(s: str) -> bool:
@@ -142,6 +143,12 @@ def is_tree_like(s: str) -> bool:
 def is_indented_block_line(s: str) -> bool:
     """Return True if s looks like a deeply-indented preformatted block."""
     return bool(s.startswith("        ")) or s.startswith("\t")
+
+
+def is_doctest_prompt(s: str) -> bool:
+    """Return True if s starts a Python doctest prompt."""
+    st = s.strip()
+    return st == ">>>" or st.startswith(">>> ")
 
 
 def header_name(line: str) -> str | None:
@@ -167,10 +174,10 @@ def add_header(lines: list[str], indent: int, title: str) -> None:
 def emit_paragraphs(
     src: list[str], width: int, indent: int, list_indent: int | None = None, orphan_min: int = 1
 ) -> list[str]:
-    """Wrap text while preserving lists, fenced code, tables, trees, and deeply-indented blocks."""
+    """Wrap text while preserving lists, fenced code, doctests, tables, trees, and deeply-indented blocks."""
     out: list[str] = []
     buf: list[str] = []
-    in_fence = False
+    in_fence = in_doctest = False
 
     def flush():
         """Flush buffered paragraph with wrapping."""
@@ -181,23 +188,27 @@ def emit_paragraphs(
 
     for raw in src:
         s = raw.rstrip("\n")
-        stripped = s.strip()
-        if not stripped:
+        if not s.strip():
             flush()
+            in_doctest = False
             out.append("")
             continue
         if is_fence_line(s):
             flush()
+            in_doctest = False
             out.append(s.rstrip())
             in_fence = not in_fence
             continue
-        if in_fence or is_table_like(s) or is_tree_like(s) or is_indented_block_line(s):
+        if not in_fence and is_doctest_prompt(s):
+            flush()
+            in_doctest = True
+        if in_fence or in_doctest or is_table_like(s) or is_tree_like(s) or is_indented_block_line(s):
             flush()
             out.append(s.rstrip())
             continue
         if is_list_item(s):
             flush()
-            out.append((" " * list_indent + stripped) if list_indent is not None else s.rstrip())
+            out.append((" " * list_indent + s.lstrip()) if list_indent is not None else s.rstrip())
             continue
         buf.append(s)
     flush()
@@ -210,13 +221,18 @@ def parse_sections(text: str) -> dict[str, list[str]]:
     """Parse Google-style docstring into sections."""
     parts = {k: [] for k in ("summary", "description", *SECTIONS)}
     cur = "summary"
+    in_fence = False
     for raw in text.splitlines():
         line = raw.rstrip("\n")
-        if h := header_name(line):
+        if is_fence_line(line):
+            in_fence = not in_fence
+            if cur == "summary":
+                cur = "description"
+        elif not in_fence and (h := header_name(line)):
             cur = h
             continue
         if not line.strip():
-            if cur == "summary" and parts["summary"]:
+            if not in_fence and cur == "summary" and parts["summary"]:
                 cur = "description"
             if parts[cur]:
                 parts[cur].append("")
@@ -268,7 +284,13 @@ def format_structured_block(lines: list[str], width: int, base: int) -> list[str
         tail, i = [], 1
         while i < len(item):
             line = item[i].strip()
-            if not line or is_list_item(item[i]) or is_fence_line(item[i]) or is_table_like(item[i]):
+            if (
+                not line
+                or is_list_item(item[i])
+                or is_fence_line(item[i])
+                or is_table_like(item[i])
+                or is_doctest_prompt(item[i])
+            ):
                 tail = item[i:]
                 break
             parts.append(line)
@@ -281,21 +303,6 @@ def format_structured_block(lines: list[str], width: int, base: int) -> list[str
         if tail and (body := emit_paragraphs(tail, width, cont + 4, lst, orphan_min=2)):
             out.extend(body)
     return out
-
-
-def detect_opener(original_literal: str) -> tuple[str, str, bool]:
-    """Return (prefix, quotes, inline_hint) from the original string token safely."""
-    s = original_literal.lstrip()
-    i = 0
-    while i < len(s) and s[i] in "rRuUbBfF":
-        i += 1
-    quotes = '"""'
-    if i + 3 <= len(s) and s[i : i + 3] in ('"""', "'''"):
-        quotes = s[i : i + 3]
-    keep = "".join(ch for ch in s[:i] if ch in "rRuU")
-    j = i + len(quotes)
-    inline_hint = j < len(s) and s[j : j + 1] not in {"", "\n", "\r"}
-    return keep, quotes, inline_hint
 
 
 def format_google(text: str, indent: int, width: int, quotes: str, prefix: str, start_newline: bool) -> str:
@@ -315,14 +322,16 @@ def format_google(text: str, indent: int, width: int, quotes: str, prefix: str, 
             # out.append("")
             out.extend(emit_paragraphs([summary_text], width, indent, list_indent=indent, orphan_min=1))
         else:
-            # Force inline: summary on same line as opener
-            eff_width = max(1, width - indent)
-            out.extend(wrap_hanging(opener, summary_text, eff_width, indent))
+            # Force inline: summary on same line as opener, continuation lines wrapped to full width
+            lines = wrap_hanging(" " * indent + opener, summary_text, width, indent)
+            lines[0] = lines[0][indent:]
+            out.extend(lines)
     else:
         out.append(opener)
 
     if any(x.strip() for x in p["description"]):
-        out.append("")
+        if p["summary"]:
+            out.append("")
         out.extend(emit_paragraphs(p["description"], width, indent, list_indent=indent, orphan_min=1))
 
     has_content = bool(p["summary"]) or any(x.strip() for x in p["description"])
@@ -365,10 +374,7 @@ def format_docstring(
     if not content or not content.strip():
         return f"{prefix}{quotes}{quotes}"
     text = content.strip()
-    has_section = any(f"{s}:" in text for s in SECTIONS)
-    has_list = any(is_list_item(line) for line in text.splitlines())
-    single_ok = ("\n" not in text) and not has_section and not has_list
-    if single_ok:
+    if "\n" not in text and not is_list_item(text):
         words = text.split()
         core = words[0].rstrip(".") if words else ""  # ignore terminal dots so only interior ones mark identifiers
         if core.islower() and not any(c in core for c in "_./`("):
@@ -377,7 +383,7 @@ def format_docstring(
         if out and out[-1] not in ".!?":
             out += "."
         return f"{prefix}{quotes}{out}{quotes}"
-    return format_google(text, indent, width, quotes, prefix, start_newline)
+    return format_google(content, indent, width, quotes, prefix, start_newline)
 
 
 class Visitor(ast.NodeVisitor):
@@ -391,20 +397,12 @@ class Visitor(ast.NodeVisitor):
         """Skip module docstring; visit children."""
         self.generic_visit(node)
 
-    def visit_ClassDef(self, node):
-        """Visit class definition and handle its docstring."""
+    def _visit_def(self, node):
+        """Handle a class or function docstring and recurse into children."""
         self._handle(node)
         self.generic_visit(node)
 
-    def visit_FunctionDef(self, node):
-        """Visit function definition and handle its docstring."""
-        self._handle(node)
-        self.generic_visit(node)
-
-    def visit_AsyncFunctionDef(self, node):
-        """Visit async function definition and handle its docstring."""
-        self._handle(node)
-        self.generic_visit(node)
+    visit_ClassDef = visit_FunctionDef = visit_AsyncFunctionDef = _visit_def
 
     def _handle(self, node):
         """If first stmt is a string expr, schedule replacement."""
@@ -421,9 +419,29 @@ class Visitor(ast.NodeVisitor):
             if sl == el
             else "\n".join([self.src[sl][sc:], *self.src[sl + 1 : el], self.src[el][:ec]])
         )
-        prefix, quotes, _ = detect_opener(original)
-        formatted = format_docstring(doc, sc, self.width, quotes, prefix, self.start_newline)
+        s = original.lstrip()
+        body = s.lstrip("rRuUbBfF")
+        prefix = "".join(ch for ch in s[: len(s) - len(body)] if ch in "rRuU")
+        # Extract raw source text so escape sequences (e.g. \\, \"\"\") are preserved rather than evaluated by AST
+        if body[:3] in ('"""', "'''") and body.endswith(body[:3]) and len(body) >= 6:
+            quotes, raw_content = body[:3], body[3:-3]
+        elif (
+            body[:1] in ('"', "'")
+            and body.endswith(body[:1])
+            and len(body) >= 2
+            and not any(x in body[1:-1] for x in ("\\", '"""', body[:1]))
+        ):
+            quotes, raw_content = '"""', body[1:-1]
+        else:
+            return
+        if "r" not in prefix.lower() and [c for c in raw_content if c.isspace()] != [c for c in doc if c.isspace()]:
+            return  # preserve non-raw docstrings whose escapes encode or strip whitespace/line breaks
+        formatted = format_docstring(raw_content, sc, self.width, quotes, prefix, self.start_newline)
         if formatted.strip() != original.strip():
+            try:
+                ast.parse(formatted)  # never emit a literal that introduces a SyntaxError
+            except SyntaxError:
+                return
             self.repl.append((sl, el, sc, ec, formatted))
 
 
@@ -455,29 +473,18 @@ def format_python_file(text: str, width: int = 120, start_newline: bool = False)
 
 
 def iter_py_files(paths: list[Path]) -> list[Path]:
-    """Expand input paths to unique *.py files, pruning common env/build/cache dirs using pathlib."""
+    """Expand input paths to unique *.py files, pruning common env/build/cache dirs."""
     out: list[Path] = []
-    stack: list[Path] = []
     for p in paths:
-        if p.is_file() and p.suffix == ".py":
+        if p.is_dir() and not p.is_symlink():
+            for root, dirs, files in os.walk(
+                p, followlinks=False, onerror=lambda e, p=p: print(f"Failed to inspect {e.filename or p}: {e}")
+            ):
+                dirs[:] = [d for d in dirs if d not in COMMON_EXCLUDED_DIRS and not d.endswith(".egg-info")]
+                out.extend(Path(root) / f for f in files if f.endswith(".py"))
+        elif p.suffix == ".py":
             out.append(p)
-        elif p.is_dir():
-            stack.append(p)
-    while stack:
-        d = stack.pop()
-        try:
-            for child in d.iterdir():
-                name = child.name
-                if child.is_dir():
-                    if name in EXCLUDED_DIR_NAMES or name.endswith(".egg-info") or child.is_symlink():
-                        continue
-                    stack.append(child)
-                elif child.is_file() and child.suffix == ".py":
-                    out.append(child)
-        except Exception as e:
-            print(f"Failed to inspect {d}: {e}")
-            continue
-    return list(dict.fromkeys(sorted(out)))
+    return [p for p in sorted(set(out)) if not p.is_symlink() and p.is_file()]
 
 
 def _process_file_worker(path: Path, width: int, check: bool, start_newline: bool) -> tuple[str, int, str]:
@@ -497,47 +504,29 @@ def _process_file_worker(path: Path, width: int, check: bool, start_newline: boo
 
 def run(files: list[Path], width: int, check: bool, start_newline: bool, workers: int) -> tuple[int, int]:
     """Run processing serially or in parallel; returns (changed, errors)."""
-    if workers <= 1 or len(files) <= 1:
-        changed = errors = 0
-        for f in files:
-            p, status, msg = _process_file_worker(f, width, check, start_newline)
-            if status == 1:
-                print(f"  {p}")
-                changed += 1
-            elif status == 2:
-                print(f"  ❌ {p}: {msg}")
-                errors += 1
-        return changed, errors
+
+    def _iter_results():
+        if workers <= 1 or len(files) <= 1:
+            for f in files:
+                yield _process_file_worker(f, width, check, start_newline)
+        else:
+            with ProcessPoolExecutor(max_workers=workers) as ex:
+                for fut in as_completed(ex.submit(_process_file_worker, f, width, check, start_newline) for f in files):
+                    yield fut.result()
+
     changed = errors = 0
-    with ProcessPoolExecutor(max_workers=workers) as ex:
-        futs = {ex.submit(_process_file_worker, f, width, check, start_newline): f for f in files}
-        for fut in as_completed(futs):
-            p, status, msg = fut.result()
-            if status == 1:
-                print(f"  {p}")
-                changed += 1
-            elif status == 2:
-                print(f"  ❌ {p}: {msg}")
-                errors += 1
+    for p, status, msg in _iter_results():
+        if status == 1:
+            print(f"  {p}")
+            changed += 1
+        elif status == 2:
+            print(f"  ❌ {p}: {msg}")
+            errors += 1
     return changed, errors
 
 
 def parse_cli(argv: list[str]) -> tuple[list[Path], int, bool, bool]:
-    """Parse command-line arguments.
-
-    Processes CLI arguments to extract paths and formatting options. Supports '--check' for validation mode,
-    '--start-newline' to force docstring summaries on new lines, and '--line-width=N' to set maximum line width.
-    Non-flag arguments are treated as file or directory paths.
-
-    Args:
-        argv: List of command-line argument strings.
-
-    Returns:
-        paths: List of Path objects to process.
-        width: Maximum line width for formatting (default 120).
-        check: Bool for dry-run mode.
-        start_newline: Bool controlling docstring summary placement.
-    """
+    """Parse CLI flags (`--check`, `--start-newline`, `--line-width=N`) and target paths."""
     width, check, paths, start_newline = 120, False, [], False
     for a in argv:
         if a == "--check":
@@ -568,28 +557,20 @@ def main() -> None:
     workers = min(8, len(files), os.cpu_count() or 1)
     root = paths[0].resolve() if paths else Path.cwd().resolve()
     t0 = time.time()
-    action = "🔍 Checking" if check else "🔧 Formatting"
+    plural = lambda n, w: f"{n} {w}{'' if n == 1 else 's'}"
     print(
-        f"{action} {len(files)} file{'s' if len(files) != 1 else ''} in {root} with {workers} worker{'s' if workers != 1 else ''}"
+        f"{'🔍 Checking' if check else '🔧 Formatting'} {plural(len(files), 'file')} in {root} with {plural(workers, 'worker')}"
     )
     changed, nerr = run(files, width, check, start_newline, workers)
-    dur = time.time() - t0
-    if changed:
-        verb = "would be reformatted" if check else "reformatted"
-        unchanged = len(files) - changed - nerr
-        parts = [f"{changed} file{'s' if changed != 1 else ''} {verb}"]
-        if unchanged > 0:
-            parts.append(f"{unchanged} file{'s' if unchanged != 1 else ''} left unchanged")
-        if nerr:
-            parts.append(f"{nerr} error{'s' if nerr != 1 else ''}")
-        print(f"✅ {', '.join(parts)} ({dur:.1f}s)")
-        if check:
-            sys.exit(1)
-    else:
-        msg = f"{len(files) - nerr} file{'s' if (len(files) - nerr) != 1 else ''} left unchanged"
-        if nerr:
-            msg += f", {nerr} error{'s' if nerr != 1 else ''}"
-        print(f"✅ {msg} ({dur:.1f}s)")
+    dur, unchanged = time.time() - t0, len(files) - changed - nerr
+    parts = (
+        ([f"{plural(changed, 'file')} {'would be reformatted' if check else 'reformatted'}"] if changed else [])
+        + ([f"{plural(unchanged, 'file')} left unchanged"] if unchanged > 0 or not changed else [])
+        + ([plural(nerr, "error")] if nerr else [])
+    )
+    print(f"✅ {', '.join(parts)} ({dur:.1f}s)")
+    if changed and check:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -30,7 +30,6 @@ BOT_LOGIN = "github-actions[bot]"
 ALLOWLIST = frozenset(
     ("copilot", "dependabot[bot]", "github-actions[bot]", "pre-commit-ci[bot]", "ultralyticsassistant")
 )
-TRANSIENT_STATUS = (429, 500, 502, 503, 504)
 
 
 def _allowed(login: str) -> bool:
@@ -38,48 +37,23 @@ def _allowed(login: str) -> bool:
     return login.casefold() in ALLOWLIST
 
 
-def _read(action: Action, method: str, url: str, **kwargs):
-    """Retry a read-only GitHub request on transient responses."""
-    for attempt in range(4):
-        response = getattr(action, method)(url, **kwargs)
-        if response.status_code not in TRANSIENT_STATUS:
-            response.raise_for_status()
-            return response
-        if attempt < 3:
-            time.sleep(float(response.headers.get("Retry-After", 2**attempt)))
-    response.raise_for_status()
-
-
-def _paginate(action: Action, url: str, key=None) -> list[dict]:
-    """Fetch every page from a GitHub REST collection."""
-    items = []
-    for page in range(1, 101):
-        response = _read(action, "get", url, params={"per_page": 100, "page": page})
-        payload = response.json()
-        page_items = payload[key] if key else payload
-        items.extend(page_items)
-        if len(page_items) < 100:
-            return items
-    raise RuntimeError(f"GitHub collection exceeded 10,000 items: {url}")
-
-
 def _contributors(action: Action, number: int) -> list[dict]:
     """Return the PR opener and every unique commit author."""
     contributors = {}
-    pr = _read(action, "get", f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}").json()
+    pr = action.get(f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}", hard=True).json()
     opener = pr["user"]
     if not _allowed(opener["login"]):
         contributors[opener["id"]] = {"id": opener["id"], "name": opener["login"]}
 
     head = pr["head"]["sha"]
     if pr["commits"] <= 100:  # One snapshot, readable with the workflow's pull-requests permission.
-        page = _read(action, "get", pr["commits_url"], params={"per_page": 100})
+        page = action.get(pr["commits_url"], params={"per_page": 100}, hard=True)
         commits = page.json()
         if "next" in page.links or (commits and commits[-1]["sha"] != head):
             raise RuntimeError("GitHub returned commits for a different PR head")
-    else:  # Paginate immutable SHAs: a push cannot mix pages, and the PR endpoint stops at 250 commits.
+    else:  # Paginate immutable SHAs: a push cannot mix pages; retry brief 404 while a fork commit propagates.
         url = f"{GITHUB_API_URL}/repos/{action.repository}/compare/{pr['base']['sha']}...{head}"
-        commits = _paginate(action, url, "commits")
+        commits = action.paginate(url, key="commits", retry_statuses=(404,), hard=True)
     if len(commits) != pr["commits"]:
         raise RuntimeError(f"GitHub returned {len(commits)} of {pr['commits']} PR commits")
     for commit in commits:
@@ -94,11 +68,15 @@ def _contributors(action: Action, number: int) -> list[dict]:
 
 
 def _ledger(action: Action) -> tuple[dict, str]:
-    """Read and validate the existing central signature ledger."""
+    """Read and validate the existing central signature ledger, falling back to the Git Blobs API above 1 MB."""
     url = f"{GITHUB_API_URL}/repos/{CLA_REPOSITORY}/contents/{CLA_PATH}"
-    response = _read(action, "get", url, params={"ref": CLA_BRANCH})
-    payload = response.json()
-    content = json.loads(base64.b64decode(payload["content"]))
+    payload = action.get(url, params={"ref": CLA_BRANCH}, hard=True).json()
+    encoded = payload.get("content")
+    if not encoded or payload.get("encoding") == "none":  # Contents API omits >1 MB; Blobs API serves 100 MB
+        encoded = action.get(f"{GITHUB_API_URL}/repos/{CLA_REPOSITORY}/git/blobs/{payload['sha']}", hard=True).json()[
+            "content"
+        ]
+    content = json.loads(base64.b64decode(encoded))
     if not isinstance(content.get("signedContributors"), list):
         raise TypeError("CLA signature ledger has an invalid schema")
     return content, payload["sha"]
@@ -106,13 +84,7 @@ def _ledger(action: Action) -> tuple[dict, str]:
 
 def _comments(action: Action, number: int) -> list[dict]:
     """Return every PR comment."""
-    return _paginate(action, f"{GITHUB_API_URL}/repos/{action.repository}/issues/{number}/comments")
-
-
-def _reviews(action: Action, number: int) -> list[dict]:
-    """Return every PR review, dated like a comment, since contributors also sign in a review's body."""
-    reviews = _paginate(action, f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}/reviews")
-    return [dict(review, created_at=review.get("submitted_at")) for review in reviews]
+    return action.paginate(f"{GITHUB_API_URL}/repos/{action.repository}/issues/{number}/comments", hard=True)
 
 
 def _record(comment: dict, action: Action, number: int) -> dict:
@@ -150,10 +122,10 @@ def _persist(action: Action, records: list[dict], source: Action, number: int) -
         )
         if response.status_code in (200, 201):
             return
-        if response.status_code not in (409, 429, 500, 502, 503, 504):
+        if response.status_code != 409:  # Action's session already retries transient PUT 429/5xx
             response.raise_for_status()
-        if response.status_code != 409 and attempt < 3:
-            time.sleep(float(response.headers.get("Retry-After", 2**attempt)))
+        if attempt < 3:
+            time.sleep(0.5 * (attempt + 1))
     response.raise_for_status()
 
 
@@ -164,8 +136,8 @@ def _comment_body(signed: list[dict], unsigned: list[dict], unknown: list[dict])
     names = "\n".join(f"- {'✅' if user in signed else '❌'} @{user['name']}" for user in signed + unsigned)
     if unknown:
         names += "\n" + "\n".join(
-            f"- ❌ `{user['name']}` commit email is not linked to a GitHub account: add it at "
-            "https://github.com/settings/emails or amend the commit author"
+            f"- ❌ `{' '.join(user['name'].replace('`', '').split())}` commit email is not linked to a GitHub account: "
+            "add it at https://github.com/settings/emails or amend the commit author"
             for user in unknown
         )
     return f"""{COMMENT_MARKER}
@@ -182,55 +154,56 @@ def _status_comments(comments: list[dict]) -> list[dict]:
     return [
         comment
         for comment in comments
-        if comment.get("user", {}).get("login") == BOT_LOGIN
+        if (comment.get("user") or {}).get("login") == BOT_LOGIN
         and (COMMENT_MARKER in (comment.get("body") or "") or LEGACY_MARKER in (comment.get("body") or ""))
     ]
 
 
 def _update_comment(action: Action, number: int, comments: list[dict], body: str) -> None:
     """Create or update one bot-owned CLA status comment."""
-    existing = _status_comments(comments)
-    if not existing:
+    if not (existing := _status_comments(comments)):
         response = action.post(
-            f"{GITHUB_API_URL}/repos/{action.repository}/issues/{number}/comments",
-            json={"body": body},
+            f"{GITHUB_API_URL}/repos/{action.repository}/issues/{number}/comments", json={"body": body}
         )
-        existing = _status_comments(_comments(action, number))
-        if not existing:
+        if response.status_code == 201:
+            return
+        if not (existing := _status_comments(_comments(action, number))):
             response.raise_for_status()
             raise RuntimeError("GitHub did not return the created CLA status comment")
-
-    action.patch(
-        f"{GITHUB_API_URL}/repos/{action.repository}/issues/comments/{existing[0]['id']}",
-        json={"body": body},
-        hard=True,
-    )
+    if existing[0].get("body") != body:
+        action.patch(
+            f"{GITHUB_API_URL}/repos/{action.repository}/issues/comments/{existing[0]['id']}",
+            retry_statuses=Action.TRANSIENT_STATUS,
+            hard=True,
+            json={"body": body},
+        )
 
 
 def _rerun_pr_check(action: Action, number: int) -> None:
     """Rerun the PR-head CLA workflow after a successful issue-comment signature."""
     if action.event_name != "issue_comment":
         return
-    pr = _read(action, "get", f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}").json()
-    workflow_ref = os.environ["GITHUB_WORKFLOW_REF"]
-    workflow = workflow_ref.rsplit("@", 1)[0].rsplit("/", 1)[-1]  # API accepts only the numeric id or bare filename
-    run = None
+    head = action.get(f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}", hard=True).json()["head"]
+    head_repo = (head.get("repo") or {}).get("full_name")
+    workflow = os.environ["GITHUB_WORKFLOW_REF"].rsplit("@", 1)[0].rsplit("/", 1)[-1]  # numeric id or bare filename
     url = f"{GITHUB_API_URL}/repos/{action.repository}/actions/workflows/{workflow}/runs"
-    for page in range(1, 101):
-        runs = _read(
-            action,
-            "get",
-            url,
-            params={"branch": pr["head"]["ref"], "event": "pull_request_target", "per_page": 100, "page": page},
-        ).json()["workflow_runs"]
-        run = next((item for item in runs if item["head_sha"] == pr["head"]["sha"]), None)
-        if run or len(runs) < 100:
-            break
-    if not run:
+    runs = action.get(
+        url,
+        params={"branch": head["ref"], "head_sha": head["sha"], "event": "pull_request_target", "per_page": 100},
+        hard=True,
+    ).json()["workflow_runs"]
+
+    def _matches(item: dict) -> bool:
+        if item["head_sha"] != head["sha"] or (item.get("head_branch") and item["head_branch"] != head["ref"]):
+            return False
+        if prs := item.get("pull_requests"):
+            return any(p.get("number") == number for p in prs)
+        run_repo = (item.get("head_repository") or {}).get("full_name")
+        return not (head_repo and run_repo) or run_repo == head_repo
+
+    if not (run := next((item for item in runs if _matches(item)), None)):
         raise RuntimeError("Could not find the PR-head CLA workflow run")
-    if run["conclusion"] is None:
-        return
-    if run["conclusion"] != "success":
+    if run["conclusion"] not in (None, "success"):
         action.post(f"{GITHUB_API_URL}/repos/{action.repository}/actions/runs/{run['id']}/rerun", hard=True)
 
 
@@ -242,11 +215,21 @@ def run(action: Action, ledger_action: Action) -> None:
     content, _ = _ledger(ledger_action)
     signed_ids = {row["id"] for row in content["signedContributors"]}
     contributor_ids = {user["id"] for user in contributors if user["id"] is not None}
+    unsigned_ids = contributor_ids - signed_ids
+    sources = (
+        comments
+        + [
+            dict(r, created_at=r.get("submitted_at"))
+            for r in action.paginate(f"{GITHUB_API_URL}/repos/{action.repository}/pulls/{number}/reviews", hard=True)
+        ]
+        if unsigned_ids
+        else comments
+    )
     records = {
         comment["user"]["id"]: _record(comment, action, number)
-        for comment in comments + _reviews(action, number)
-        if any(line.strip(SIGN_STRIP).casefold() == SIGN_TEXT for line in (comment.get("body") or "").splitlines())
-        and comment.get("user", {}).get("id") in contributor_ids - signed_ids
+        for comment in sources
+        if (comment.get("user") or {}).get("id") in unsigned_ids
+        and any(line.strip(SIGN_STRIP).casefold() == SIGN_TEXT for line in (comment.get("body") or "").splitlines())
     }
     if records:
         _persist(ledger_action, list(records.values()), action, number)
