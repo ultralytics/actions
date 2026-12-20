@@ -41,7 +41,7 @@ def should_publish(local_version, remote_version, *, semver: bool = False):
             return False  # epoch-0 local version is older than any positive epoch
         parts = rv.release
         remote_ver = (parts[0], parts[1] if len(parts) > 1 else 0, parts[2] if len(parts) > 2 else 0)
-        remote_pre = rv.is_prerelease and not rv.is_postrelease and not any(parts[3:])
+        remote_pre = rv < Version(local_version)
     major_diff, minor_diff, patch_diff = [a - b for a, b in zip(local_ver, remote_ver)]
     return (
         (remote_pre and local_ver == remote_ver)  # final release replacing a pre-release

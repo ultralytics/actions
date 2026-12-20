@@ -258,9 +258,11 @@ class Action:
                     headers = [f"diff --git a/{name} b/{name}"]
                     if status in {"renamed", "copied"} and prev != name:
                         headers.append(f"# {status} from {prev}")
+                    elif status and status != "modified":
+                        headers.append(f"# {status} file")
                     if patch:
                         headers.append(patch)
-                    elif status not in {"added", "removed", "renamed", "copied"}:
+                    elif not status or status == "modified":
                         headers.append(f"# status: {status or 'unknown'} (mode/binary change; raw diff unavailable)")
                     chunks.append("\n".join(headers))
                 else:
