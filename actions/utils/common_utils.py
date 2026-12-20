@@ -412,32 +412,30 @@ def _html_tag_end(text: str, i: int, limit: int) -> tuple[int, str]:
     return 0, ""
 
 
-def _html_container_end(text: str, start: int, tag: str, limit: int) -> int:
-    """Return exclusive end index of a masked HTML container (`tag`) opened at `start`, up to `limit`."""
+def _html_container_map(text: str, tag: str) -> dict[int, int]:
+    """Map each matched `<tag ...>` start offset in `text` to its matching `</tag>` exclusive end offset in O(N)."""
     close_rx = HTML_MASKED_CLOSE[tag]
-    if tag in HTML_RAW_TAGS:
-        m = close_rx.search(text, start, limit)
-        return m.end() if m else limit
-    pos, depth = start, 1
-    while pos < limit and (lt := text.find("<", pos, limit)) != -1:
+    pairs: dict[int, int] = {}
+    stack: list[int] = []
+    pos, n = 0, len(text)
+    while pos < n and (lt := text.find("<", pos, n)) != -1:
         if text.startswith("<!--", lt):
-            end = text.find("-->", lt + 4, limit)
-            pos = end + 3 if end != -1 else limit
+            end = text.find("-->", lt + 4, n)
+            pos = end + 3 if end != -1 else n
             continue
-        if cm := close_rx.match(text, lt, limit):
-            depth -= 1
+        if cm := close_rx.match(text, lt, n):
+            if stack:
+                pairs[stack.pop()] = cm.end()
             pos = cm.end()
-            if depth == 0:
-                return pos
             continue
-        tag_end, open_name = _html_tag_end(text, lt, limit)
+        tag_end, open_name = _html_tag_end(text, lt, n)
         if tag_end:
             if open_name == tag:
-                depth += 1
+                stack.append(lt)
             pos = tag_end
         else:
             pos = lt + 1
-    return limit
+    return pairs
 
 
 def _inline_block_end(
@@ -812,6 +810,7 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
         line_starts.append(pos)
         pos += len(line) + 1
     chars, i, n, block_limit = list(joined), 0, len(joined), -1
+    container_maps: dict[str, dict[int, int]] = {}
 
     def _blank(start: int, stop: int) -> None:
         for p in range(start, stop):
@@ -859,10 +858,13 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
             tag_end, open_tag = _html_tag_end(joined, i, block_limit)
             if tag_end:
                 if open_tag in HTML_MASKED_CLOSE:
-                    container_limit = (
-                        n if open_tag in HTML_RAW_TAGS or open_tag in HTML_BLOCK_MASK_TAGS else block_limit
-                    )
-                    end = _html_container_end(joined, tag_end, open_tag, container_limit)
+                    if open_tag in HTML_RAW_TAGS:
+                        m = HTML_MASKED_CLOSE[open_tag].search(joined, tag_end, n)
+                        end = m.end() if m else n
+                    else:
+                        if open_tag not in container_maps:
+                            container_maps[open_tag] = _html_container_map(joined, open_tag)
+                        end = container_maps[open_tag].get(i, n if open_tag in HTML_BLOCK_MASK_TAGS else block_limit)
                     _blank(i, end)
                     i = end
                     continue

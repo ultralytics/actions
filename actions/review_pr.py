@@ -934,8 +934,10 @@ def clear_previous_review(event: Action) -> tuple[dict, list[tuple[str, str | No
     return history, dismiss_urls, stale
 
 
-def post_review_summary(event: Action, review_data: dict, review_number: int = 1) -> str | None:
-    """Post overall review summary and inline comments as a single PR review; return the live head SHA."""
+def post_review_summary(
+    event: Action, review_data: dict, review_number: int = 1, same_head_dismiss: list[tuple[str, str]] | tuple = ()
+) -> str | None:
+    """Post overall review summary and inline comments as a single PR review, superseding prior same-head reviews."""
     pr_number = event.pr["number"]
     commit_sha = review_data["head_sha"]
     live_head = event.get_pr_head_sha()
@@ -944,6 +946,7 @@ def post_review_summary(event: Action, review_data: dict, review_number: int = 1
 
     comments = review_data.get("comments", [])
     summary = review_data.get("summary") or ""
+    errored = ERROR_MARKER in summary
 
     # Don't approve fork/self PRs, errors, oversized files, moved head, empty diffs, comments, or medium+ issues
     pr_author = (event.pr.get("user") or {}).get("login")
@@ -951,7 +954,7 @@ def post_review_summary(event: Action, review_data: dict, review_number: int = 1
         ((event.pr.get("head") or {}).get("repo") or {}).get("full_name") != event.repository
         or (bool(pr_author) and pr_author == event.get_username())
         or not summary
-        or ERROR_MARKER in summary
+        or errored
         or review_data.get("oversized_added_files", []) != []  # non-empty or None (unverified)
         or getattr(event, "_diff_incomplete", False) is True
         or head_moved
@@ -961,6 +964,15 @@ def post_review_summary(event: Action, review_data: dict, review_number: int = 1
         or review_data.get("diff_truncated")
     )
     event_type = "COMMENT" if block_approve else "APPROVE"
+
+    def _dismiss_same_head() -> None:
+        for durl, commit_id in same_head_dismiss:
+            if not errored or not live_head or commit_id != live_head:  # dismiss if review succeeded or head moved
+                event.put(durl, json={"message": "Superseded by new review"}, hard=True)
+
+    # Dismiss prior same-head approvals before POST when the new review cannot approve, so a failed POST cannot keep one
+    if block_approve:
+        _dismiss_same_head()
 
     title = REVIEW_MARKER if review_number < 2 else f"{REVIEW_MARKER} {review_number}"  # first review carries no number
     body = f"{title}\n\n{ACTIONS_CREDIT}\n\n{summary[:8000]}\n\n"
@@ -1000,6 +1012,8 @@ def post_review_summary(event: Action, review_data: dict, review_number: int = 1
         # One anchor GitHub cannot resolve rejects the whole review; the body logs every finding, so post it alone
         response = event.post(url, json={**payload, "comments": review_comments}, expected_status=[200, 422], hard=True)
         if response.status_code != 422:
+            if not block_approve:
+                _dismiss_same_head()
             return live_head
         print("GitHub rejected the inline comments; posting the review body alone")
         payload["body"] = payload["body"].replace(
@@ -1008,6 +1022,8 @@ def post_review_summary(event: Action, review_data: dict, review_number: int = 1
             1,
         )
     event.post(url, json=payload, hard=True)
+    if not block_approve:
+        _dismiss_same_head()
     return live_head
 
 
@@ -1030,19 +1046,8 @@ def run_review(event: Action, pr_title: str | None = None, pr_description: str |
             same_head_dismiss.append((url, commit_id))
     review = generate_pr_review(event.repository, diff, title, description, event, head_sha, history)
     review_number = history.get("total_reviews", len(history["reviews"])) + 1
-    errored = ERROR_MARKER in (review.get("summary") or "")
-    # Dismiss same-head approvals before publishing if the review is non-approving so a failed POST cannot keep one
-    if not errored and (
-        review.get("comments") or review.get("diff_truncated") or getattr(event, "_diff_incomplete", False)
-    ):
-        for url, _ in same_head_dismiss:
-            event.put(url, json={"message": "Superseded by new review"}, hard=True)
-        same_head_dismiss = []
-    live_head = post_review_summary(event, review, review_number=review_number)
-    for url, commit_id in same_head_dismiss:
-        if not errored or not live_head or commit_id != live_head:  # dismiss if review succeeded or head moved
-            event.put(url, json={"message": "Superseded by new review"}, hard=True)
-    if not errored:  # keep prior inline comments if this run errored
+    post_review_summary(event, review, review_number=review_number, same_head_dismiss=same_head_dismiss)
+    if ERROR_MARKER not in (review.get("summary") or ""):  # keep prior inline comments if this run errored
         for url in stale_comments:  # 404: already deleted by a person or run
             event.delete(url, expected_status=[200, 204, 404], hard=True)
     print("PR review completed")
