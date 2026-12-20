@@ -16,6 +16,7 @@ from actions.utils.common_utils import (
     LINK_REF_DEF,
     SETEXT_UNDERLINE,
     THEMATIC_BREAK,
+    close_code_span,
     markdown_block_lines,
 )
 
@@ -99,10 +100,36 @@ def wrap_words(words: list[str], width: int, indent: int, min_words_per_line: in
     return [pad + " ".join(line) for line in lines]
 
 
+def _split_words(text: str) -> list[str]:
+    """Split text on whitespace outside CommonMark inline code spans, preserving literal whitespace inside them."""
+    if "`" not in text:
+        return text.split()
+    words, n, i, start = [], len(text), 0, -1
+    while i < n:
+        if text[i].isspace():
+            if start != -1:
+                words.append(text[start:i])
+                start = -1
+            i += 1
+            continue
+        if start == -1:
+            start = i
+        if text[i] == "\\" and i + 1 < n and text[i + 1] in ("\\", "`"):
+            i += 2  # keep escaped backslashes/backticks from falsely toggling inline code spans
+            continue
+        if text[i] == "`":
+            i, _ = close_code_span(text, i, n)
+            continue
+        i += 1
+    if start != -1:
+        words.append(text[start:])
+    return words
+
+
 def wrap_hanging(head: str, desc: str, width: int, cont_indent: int) -> list[str]:
     """Wrap 'head + desc' with hanging indent; ensure first continuation has ≥2 words."""
     room = width - len(head)
-    words = desc.split()
+    words = _split_words(desc)
     if not words:
         return [head.rstrip()]
     take, used = [], 0
@@ -223,7 +250,8 @@ def emit_paragraphs(
         """Flush buffered paragraph with wrapping."""
         nonlocal buf
         if buf:
-            out.extend(wrap_words(" ".join(buf).split(), width, buf_indent, min_words_per_line=orphan_min))
+            words = _split_words(" ".join(x.strip() for x in buf))
+            out.extend(wrap_words(words, width, buf_indent, min_words_per_line=orphan_min))
             buf = []
 
     for idx, raw in enumerate(src):
@@ -466,7 +494,7 @@ def format_docstring(
         return f"{prefix}{quotes}{quotes}"
     text = content.strip()
     if "\n" not in text and not is_list_item(text):
-        words = text.split()
+        words = _split_words(text)
         core = words[0].rstrip(".") if words else ""  # ignore terminal dots so only interior ones mark identifiers
         if core.islower() and not any(c in core for c in "_./`("):
             words[0] = words[0][0].upper() + words[0][1:]

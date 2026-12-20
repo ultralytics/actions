@@ -365,7 +365,7 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
     yield from fences
 
 
-def _close_code_span(text: str, i: int, limit: int) -> tuple[int, int]:
+def close_code_span(text: str, i: int, limit: int) -> tuple[int, int]:
     """Given `text[i] == '`'`, return `(next_pos, matched_end)` where `matched_end == 0` if unclosed."""
     j = i
     while j < limit and text[j] == "`":
@@ -449,7 +449,7 @@ def _unclosed_html_comment(line: str) -> int:
         if line[i] == "\\" and i + 1 < n and line[i + 1] in ASCII_PUNCT:
             i += 2
         elif line[i] == "`":
-            i, _ = _close_code_span(line, i, n)
+            i, _ = close_code_span(line, i, n)
         elif line.startswith("<!--", i):
             if (end := line.find("-->", i + 4)) == -1:
                 return i
@@ -471,7 +471,7 @@ def _breaks_lazy(expanded: str, rel: str, base: int) -> bool:
     """Return True if `expanded` (with `rel` from `base`) starts a block that ends a lazy paragraph continuation."""
     return bool(
         QUOTE_BREAK.match(rel)
-        or _html_block_closer(rel) is not None
+        or _html_block_closer(rel, allow_type7=True) is not None
         or open_fence(rel) is not None
         or _list_content_col(expanded, base) is not None
     )
@@ -812,7 +812,7 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                         joined, i, line_starts, table_lines, raw_html_lines, para_cont_lines
                     )
                 span_limit = block_limit
-            nxt, matched_end = _close_code_span(joined, i, span_limit)
+            nxt, matched_end = close_code_span(joined, i, span_limit)
             if matched_end and (inline_code or "\n" in joined[i:matched_end]):
                 _blank(i, matched_end)
             i = nxt
