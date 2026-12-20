@@ -448,8 +448,8 @@ class Visitor(ast.NodeVisitor):
             raw_content = body[1:-1]
         else:
             return
-        if "r" not in prefix.lower() and ("\\\n" in raw_content or "\\\r" in raw_content):
-            return  # preserve escaped physical newlines (line continuations) in non-raw docstrings
+        if "r" not in prefix.lower() and [c for c in raw_content if c.isspace()] != [c for c in doc if c.isspace()]:
+            return  # preserve non-raw docstrings whose escapes encode or strip whitespace/line breaks
         formatted = format_docstring(raw_content, sc, self.width, quotes, prefix, self.start_newline)
         if formatted.strip() != original.strip():
             try:

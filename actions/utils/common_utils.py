@@ -190,6 +190,10 @@ CODE_PATTERN = re.compile(r"^[ \t>]*(`{3,}|~{3,}).*?^[ \t>]*\1|`[^`\n]+`", re.DO
 FENCE_OPEN = re.compile(r"^((?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]))*)( *)(`{3,}|~{3,})")
 FENCE_CLOSE = re.compile(r"^( *)(`{3,}|~{3,})[ \t\r]*$")
 LIST_MARKER = re.compile(r"^([ ]*)(?:[-*+]|\d{1,9}[.)])([ ]+)")
+QUOTE_PREFIX = re.compile(r"^(?:[ \t]*>)+[ \t]?")
+QUOTE_BREAK = re.compile(
+    r"^(?:[ \t]*$| {0,3}(?:>|#{1,6}(?:[ \t]|$)|(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)))"
+)
 ATX_HEADING = re.compile(r"^(?: {0,3}|[ ]*(?:[-*+]|\d{1,9}[.)]) {1,4})#{1,6}(?:[ \t]|$)")
 BLOCK_START = re.compile(
     r"^(?:[ \t]*$| {0,3}(?:>|#{1,6}(?:[ \t]|$)|(?:(?:=+|-{1,2})[ \t]*|(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$)|[ ]*(?:[-*+]|\d{1,9}[.)])[ ]+)"
@@ -230,6 +234,15 @@ def _list_content_col(raw: str, base: int) -> int | None:
         rest = raw[m.end() :]
         return m.end() - len(m.group(2)) + 1 if not rest.strip() or len(m.group(2)) > 4 else m.end()
     return None
+
+
+def _consume_list_markers(raw: str, list_cols: list[int]) -> int:
+    """Push CommonMark list content columns for leading list markers on `raw`, returning content start index."""
+    off = 0
+    while (col := _list_content_col(raw[off:], (list_cols[-1] if list_cols else 0) - off)) is not None:
+        off += col
+        list_cols.append(off)
+    return off
 
 
 def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
@@ -361,11 +374,15 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
     if not text:
         return ""
     lines = text.split("\n")
-    for start, end, *_ in iter_markdown_fences(lines, max_indent=3):
+    fence_raws: dict[int, str] = {}
+    for start, end, prefix, *_ in iter_markdown_fences(lines, max_indent=3):
+        if prefix:
+            fence_raws[start] = lines[start].rstrip("\r")
         for k in range(start, end + 1):
             lines[k] = " " * len(lines[k])
-    # Resolve multi-line HTML comments alongside blockquotes & indented code so a closing `-->` is never erased first
-    in_html, can_indent, list_cols = False, True, []
+    # Resolve block HTML comments, blockquotes (including lazy continuations), and indented code in one pass
+    in_html = in_quote = quote_html = False
+    can_indent, list_cols = True, []
     for k, line in enumerate(lines):
         if in_html:
             if (end := line.find("-->")) == -1:
@@ -378,16 +395,37 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
                 in_html = True
             can_indent = not line.strip()
             continue
-        if blockquotes and line.lstrip(" \t").startswith(">"):
-            lines[k] = " " * len(line)
+        if k in fence_raws:
+            fraw = fence_raws[k].expandtabs(4)
+            flead = len(fraw) - len(fraw.lstrip(" "))
+            while list_cols and flead < list_cols[-1]:
+                list_cols.pop()
+            _consume_list_markers(fraw, list_cols)
+            in_quote = quote_html = False
             can_indent = True
             continue
         raw = line.rstrip("\r")
         if not raw.strip():
+            in_quote = quote_html = False
             can_indent = True
             continue
         expanded = raw.expandtabs(4)
         lead = len(expanded) - len(expanded.lstrip(" "))
+        base = list_cols[-1] if list_cols else 0
+        if not (blockquotes and lead <= base + 3 and expanded.lstrip(" ").startswith(">")):
+            quote_html = False
+            if in_quote:
+                rel = expanded[base:] if lead >= base else expanded
+                if (
+                    QUOTE_BREAK.match(rel)
+                    or (lead <= base + 3 and expanded.lstrip(" ").startswith("<!--"))
+                    or _list_content_col(expanded, base) is not None
+                ):
+                    in_quote = False
+                else:
+                    lines[k] = " " * len(line)
+                    can_indent = False
+                    continue
         while list_cols and lead < list_cols[-1]:
             list_cols.pop()
         base = list_cols[-1] if list_cols else 0
@@ -395,18 +433,43 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
             lines[k] = " " * len(line)
             continue
         can_indent = False
-        col = _list_content_col(raw, base)
-        if col is not None:
-            list_cols.append(col)
+        off = _consume_list_markers(expanded, list_cols)
+        content = expanded[off:]
+        content_lead = len(content) - len(content.lstrip(" ")) - (0 if off else base)
+        if inline_code and off and content_lead >= 4:
+            lines[k] = " " * len(line)
+            continue
+        if blockquotes and content_lead <= 3 and content.lstrip(" ").startswith(">"):
+            lines[k] = " " * len(line)
+            can_indent = True
+            inner = QUOTE_PREFIX.sub("", content)
+            if quote_html:
+                if (end := inner.find("-->")) != -1 and _unclosed_html_comment(inner[end + 3 :]) == -1:
+                    quote_html = False
+                in_quote = False
+            else:
+                inner_cols: list[int] = []
+                ioff = _consume_list_markers(inner, inner_cols)
+                inner_body = inner[ioff:]
+                inner_lead = len(inner_body) - len(inner_body.lstrip(" "))
+                if inner_lead <= 3 and inner_body.lstrip(" ").startswith("<!--"):
+                    in_quote = False
+                    quote_html = _unclosed_html_comment(inner_body.lstrip(" ")) != -1
+                elif (
+                    not inner_body.strip()
+                    or (not in_quote and not inner_cols and inner_lead >= 4)
+                    or QUOTE_BREAK.match(inner_body)
+                ):
+                    in_quote = False
+                else:
+                    in_quote = True
+            continue
         # HTML block type 2 (`<!--` at block start within 3 spaces) can cross `>`, indented, and blank lines
-        html_start = col if col is not None else len(raw) - len(raw.lstrip(" \t"))
-        if (
-            (col is not None or lead <= base + 3)
-            and raw[html_start:].startswith("<!--")
-            and (open_idx := _unclosed_html_comment(line[html_start:])) != -1
-        ):
-            lines[k] = line[: html_start + open_idx] + " " * (len(line) - html_start - open_idx)
-            in_html = True
+        if content_lead <= 3 and content.lstrip(" ").startswith("<!--"):
+            html_start = line.find("<!--")
+            if (open_idx := _unclosed_html_comment(line[html_start:])) != -1:
+                lines[k] = line[: html_start + open_idx] + " " * (len(line) - html_start - open_idx)
+                in_html = True
     joined = "\n".join(lines)
     chars, i, n, block_limit = list(joined), 0, len(joined), -1
     while i < n:
