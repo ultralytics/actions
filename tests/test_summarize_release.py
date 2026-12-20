@@ -68,25 +68,26 @@ def test_get_prs_between_tags():
 
 def test_get_prs_between_tags_api_failure():
     """Test API failure returns empty list."""
-    event = Action(event_data={"repository": {"full_name": "test/repo"}}, verbose=False)
-    with patch.object(event.session, "get", return_value=MagicMock(status_code=404)):
-        assert get_prs_between_tags(event, "v1.0.0", "v1.1.0") == []
+    mock_event = MagicMock()
+    mock_event.get.return_value = MagicMock(status_code=404)
+
+    assert get_prs_between_tags(mock_event, "v1.0.0", "v1.1.0") == []
 
 
 def test_get_prs_between_tags_missing_commits():
     """Test missing commits data returns empty list."""
-    event = Action(event_data={"repository": {"full_name": "test/repo"}}, verbose=False)
-    with patch.object(
-        event.session, "get", return_value=MagicMock(status_code=200, json=lambda: {"message": "No commits"})
-    ):
-        assert get_prs_between_tags(event, "v1.0.0", "v1.1.0") == []
+    mock_event = MagicMock()
+    mock_event.get.return_value = MagicMock(status_code=200, json=lambda: {"message": "No commits"})
+
+    assert get_prs_between_tags(mock_event, "v1.0.0", "v1.1.0") == []
 
 
 def test_get_prs_between_tags_empty_commits():
     """Test empty commits list returns empty list."""
-    event = Action(event_data={"repository": {"full_name": "test/repo"}}, verbose=False)
-    with patch.object(event.session, "get", return_value=MagicMock(status_code=200, json=lambda: {"commits": []})):
-        assert get_prs_between_tags(event, "v1.0.0", "v1.1.0") == []
+    mock_event = MagicMock()
+    mock_event.get.return_value = MagicMock(status_code=200, json=lambda: {"commits": []})
+
+    assert get_prs_between_tags(mock_event, "v1.0.0", "v1.1.0") == []
 
 
 @patch("actions.summarize_release.get_response")

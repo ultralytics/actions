@@ -17,7 +17,7 @@ FENCE = re.compile(r"^( *)(`{3,}|~{3,})")
 FENCE_CLOSE = re.compile(r"^( *)(`{3,}|~{3,})[ \t]*$")
 CONTAINER = re.compile(r"^(?:(?:!!!|\?\?\?\+?)\s+\S|===[+!]?\s+([\"']).+\1\s*$)")
 CODE_BLOCK = re.compile(
-    r"^( *)```(?P<lang>python|py|\{[ ]*\.py[ ]*\.annotate[ ]*\}|bash|sh|shell)\n(?P<body>.*?)\n\1```[ \t]*$",
+    r"^( *)```(?P<lang>python|py|\{[ ]*\.py[ ]*\.annotate[ ]*\}|bash|sh|shell)\n(?:(?P<body>.*?)\n)??\1`{3,}[ \t]*$",
     re.DOTALL | re.MULTILINE,
 )
 
@@ -142,11 +142,16 @@ def format_markdown_tables(content: str) -> str:
 def extract_code_blocks(markdown_content: str) -> dict[str, list[tuple[str, str, tuple[int, int]]]]:
     """Extracts Python and Bash code blocks as `(indent, body, (start_line, end_line))` entries."""
     blocks: dict[str, list[tuple[str, str, tuple[int, int]]]] = {"python": [], "bash": []}
+    pos = line_no = 0
     for m in CODE_BLOCK.finditer(markdown_content):
-        start = markdown_content.count("\n", 0, m.start("body"))
         body = m.group("body")
+        if body is None:
+            continue
+        body_start = m.start("body")
+        line_no += markdown_content.count("\n", pos, body_start)
+        pos = body_start
         key = "bash" if m.group("lang") in {"bash", "sh", "shell"} else "python"
-        blocks[key].append((m.group(1), body, (start, start + body.count("\n") + 1)))
+        blocks[key].append((m.group(1), body, (line_no, line_no + body.count("\n") + 1)))
     return blocks
 
 

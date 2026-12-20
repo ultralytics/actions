@@ -104,16 +104,16 @@ def test_trigger_and_get_workflow_info():
     mock_event.get.return_value.status_code = 200
     mock_event.get.return_value.json.return_value = {"name": "CI Workflow", "run_number": 42}
 
-    with patch("time.sleep") as mock_sleep:
-        results = trigger_and_get_workflow_info(mock_event, "feature-branch", ["ci.yml"], inputs={"tests": "true"})
+    results = trigger_and_get_workflow_info(mock_event, "feature-branch", ["ci.yml"], inputs={"tests": "true"})
 
     assert mock_event.post.call_args.kwargs["json"] == {
         "ref": "feature-branch",
         "return_run_details": True,
         "inputs": {"tests": "true"},
     }
-    mock_sleep.assert_called_once_with(0)
-    mock_event.get.assert_called_once_with("https://api.github.com/repos/test/repo/actions/runs/123")
+    mock_event.get.assert_called_once_with(
+        "https://api.github.com/repos/test/repo/actions/runs/123", retry_statuses=(404,)
+    )
     assert results == [
         {
             "name": "CI Workflow",
@@ -133,8 +133,7 @@ def test_trigger_and_get_workflow_info_reports_dispatch_failures():
     response.json.return_value = {"message": "No ref found for: deleted-branch"}
     mock_event.post.return_value = response
 
-    with patch("time.sleep") as mock_sleep:
-        results = trigger_and_get_workflow_info(mock_event, "deleted-branch", ["ci.yml"])
+    results = trigger_and_get_workflow_info(mock_event, "deleted-branch", ["ci.yml"])
 
     assert results == [
         {
@@ -145,7 +144,6 @@ def test_trigger_and_get_workflow_info_reports_dispatch_failures():
             "error": "No ref found for: deleted-branch",
         }
     ]
-    mock_sleep.assert_not_called()
     mock_event.get.assert_not_called()
 
 
@@ -161,11 +159,10 @@ def test_trigger_and_get_workflow_info_with_temp_branch():
     }
     mock_event.get.return_value.status_code = 404
 
-    with patch("time.sleep") as mock_sleep:  # a run that never becomes readable keeps its link, without a number
-        results = trigger_and_get_workflow_info(
-            mock_event, "temp-ci-123-456", ["ci.yml"], temp_branch="temp-ci-123-456"
-        )
-    assert [c.args[0] for c in mock_sleep.call_args_list] == [0, 2, 4, 8]
+    results = trigger_and_get_workflow_info(mock_event, "temp-ci-123-456", ["ci.yml"], temp_branch="temp-ci-123-456")
+    mock_event.get.assert_called_once_with(
+        "https://api.github.com/repos/test/repo/actions/runs/123", retry_statuses=(404,)
+    )
     assert results[0]["url"] == "https://github.com/test/repo/actions/runs/123"
     assert results[0]["run_number"] is None
 

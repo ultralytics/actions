@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import os
 import re
-import time
 from datetime import datetime, timezone
 
 from .utils import ACTIONS_CREDIT, GITHUB_API_URL, Action
@@ -104,11 +103,8 @@ def trigger_and_get_workflow_info(
             else:
                 run = response.json()
                 result["url"] = run["html_url"]
-                for delay in (0, 2, 4, 8):  # a just-dispatched run reaches the API asynchronously
-                    time.sleep(delay)
-                    if (response := event.get(run["run_url"])).status_code == 200:
-                        break
-                if response.status_code == 200:
+                # A just-dispatched run reaches the API asynchronously, so retry 404 via Action._request
+                if (response := event.get(run["run_url"], retry_statuses=(404,))).status_code == 200:
                     run = response.json()
                     result["name"] = run.get("name", result["name"])
                     result["run_number"] = run.get("run_number")

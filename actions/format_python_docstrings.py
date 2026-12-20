@@ -485,14 +485,8 @@ def iter_py_files(paths: list[Path]) -> list[Path]:
             out.append(p)
         elif p.is_dir():
             for root, dirs, files in os.walk(p, followlinks=False):
-                dirs[:] = sorted(
-                    d
-                    for d in dirs
-                    if d not in COMMON_EXCLUDED_DIRS
-                    and not d.endswith(".egg-info")
-                    and not (Path(root) / d).is_symlink()
-                )
-                out.extend(Path(root) / f for f in sorted(files) if f.endswith(".py") and (Path(root) / f).is_file())
+                dirs[:] = [d for d in dirs if d not in COMMON_EXCLUDED_DIRS and not d.endswith(".egg-info")]
+                out.extend(Path(root) / f for f in files if f.endswith(".py") and (Path(root) / f).is_file())
     return list(dict.fromkeys(sorted(out)))
 
 
