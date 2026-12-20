@@ -11,6 +11,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 from actions.utils import COMMON_EXCLUDED_DIRS
+from actions.utils.common_utils import iter_markdown_fences
 
 URLS = {"https", "http", "ftp"}
 SECTIONS = (
@@ -122,10 +123,9 @@ def is_list_item(s: str) -> bool:
     return bool(LIST_RX.match(s.lstrip()))
 
 
-def is_fence_line(s: str) -> bool:
-    """Return True if s is a Markdown code-fence line."""
-    t = s.lstrip()
-    return t.startswith("```")
+def _fenced_lines(lines: list[str]) -> set[int]:
+    """Return 0-based line indices inside Markdown fenced code blocks."""
+    return {k for start, end, *_ in iter_markdown_fences(lines, max_indent=None) for k in range(start, end + 1)}
 
 
 def is_table_like(s: str) -> bool:
@@ -181,10 +181,11 @@ def emit_paragraphs(
     out: list[str] = []
     buf: list[str] = []
     buf_indent = indent
-    in_fence = in_doctest = False
+    in_doctest = False
     list_base: int | None = None
     literal_base: int | None = None
     pre_indent = indent if block_indent is None else block_indent
+    fenced = _fenced_lines(src)
 
     def flush():
         """Flush buffered paragraph with wrapping."""
@@ -193,7 +194,7 @@ def emit_paragraphs(
             out.extend(wrap_words(" ".join(buf).split(), width, buf_indent, min_words_per_line=orphan_min))
             buf = []
 
-    for raw in src:
+    for idx, raw in enumerate(src):
         s = raw.rstrip("\n")
         stripped = s.strip()
         if not stripped:
@@ -201,17 +202,16 @@ def emit_paragraphs(
             in_doctest = False
             out.append("")
             continue
-        if is_fence_line(s):
+        if idx in fenced:
             flush()
             in_doctest = False
             literal_base = None
             out.append(s.rstrip())
-            in_fence = not in_fence
             continue
-        if not in_fence and is_doctest_prompt(s):
+        if is_doctest_prompt(s):
             flush()
             in_doctest = True
-        if in_fence or in_doctest or is_table_like(s) or is_tree_like(s):
+        if in_doctest or is_table_like(s) or is_tree_like(s):
             flush()
             out.append(s.rstrip())
             continue
@@ -254,13 +254,11 @@ def parse_sections(text: str) -> dict[str, list[str]]:
     """Parse Google-style docstring into sections."""
     parts = {k: [] for k in ("summary", "description", *SECTIONS)}
     cur = "summary"
-    in_fence = False
-    for raw in text.splitlines():
+    lines = text.splitlines()
+    fenced = _fenced_lines(lines)
+    for idx, raw in enumerate(lines):
         line = raw.rstrip("\n")
-        if is_fence_line(line):
-            in_fence = not in_fence
-            parts[cur].append(line)
-            continue
+        in_fence = idx in fenced
         if not in_fence and (h := header_name(line)):
             cur = h
             continue
@@ -314,16 +312,11 @@ def format_structured_block(lines: list[str], width: int, base: int) -> list[str
             continue
         # Join continuation lines that aren't new paragraphs into desc
         parts = [desc] if desc else []
+        fenced = _fenced_lines(item)
         tail, i = [], 1
         while i < len(item):
             line = item[i].strip()
-            if (
-                not line
-                or is_list_item(item[i])
-                or is_fence_line(item[i])
-                or is_table_like(item[i])
-                or is_doctest_prompt(item[i])
-            ):
+            if not line or is_list_item(item[i]) or i in fenced or is_table_like(item[i]) or is_doctest_prompt(item[i]):
                 tail = item[i:]
                 break
             parts.append(line)

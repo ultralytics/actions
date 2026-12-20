@@ -192,14 +192,13 @@ REDIRECT_END_REJECT_PATTERNS = (  # (destination pattern, reject only when the s
 CODE_PATTERN = re.compile(r"^[ \t>]*(`{3,}|~{3,}).*?^[ \t>]*\1|`[^`\n]+`", re.DOTALL | re.MULTILINE)  # fenced, inline
 FENCE_OPEN = re.compile(r"^((?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]))*)( *)(`{3,}|~{3,})")
 FENCE_CLOSE = re.compile(r"^( *)(`{3,}|~{3,})[ \t\r]*$")
-LIST_MARKER = re.compile(r"^([ ]*)(?:[-*+]|\d{1,9}[.)])([ ]+)")
+LIST_MARKER = re.compile(r"^([ ]*)(?:[-*+]|\d{1,9}[.)])([ ]+|$)")
 QUOTE_PREFIX = re.compile(r"^(?:[ \t]*>)+[ \t]?")
 QUOTE_BREAK = re.compile(
     r"^(?:[ \t]*$| {0,3}(?:>|#{1,6}(?:[ \t]|$)|(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)))"
 )
 SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
 THEMATIC_BREAK = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
-BARE_LIST = re.compile(r"^([ ]*)(?:[-*+]|\d{1,9}[.)])[ \t]*$")
 LINK_REF_DEF = re.compile(r"^ {0,3}\[[^\]]+\]:[ \t]*\S")
 HTML_RAW_OPEN = re.compile(r"^ {0,3}<(pre|script|style|textarea)(?:[ \t/>]|$)", re.IGNORECASE)
 HTML_RAW_TAGS = frozenset({"script", "style", "textarea"})
@@ -251,18 +250,28 @@ def is_fence_close(line: str, char: str, length: int, max_indent: int):
     )
 
 
-def _list_content_col(raw: str, base: int) -> int | None:
+def _list_content_col(raw: str, base: int, *, allow_empty: bool = True) -> int | None:
     """Return the CommonMark content column if `raw` opens a list item within 3 spaces of `base`, else None."""
+    if THEMATIC_BREAK.match(raw):
+        return None
     if (m := LIST_MARKER.match(raw)) and len(m.group(1)) <= base + 3:
         rest = raw[m.end() :]
+        if not allow_empty and not rest.strip():
+            return None
+        if not m.group(2):
+            return m.end() + 1  # bare marker at EOL reserves 1 space for its CommonMark content column
         return m.end() - len(m.group(2)) + 1 if not rest.strip() or len(m.group(2)) > 4 else m.end()
     return None
 
 
-def _consume_list_markers(raw: str, list_cols: list[int]) -> int:
+def _consume_list_markers(raw: str, list_cols: list[int], *, allow_empty: bool = True) -> int:
     """Push CommonMark list content columns for leading list markers on `raw`, returning content start index."""
     off = 0
-    while (col := _list_content_col(raw[off:], (list_cols[-1] if list_cols else 0) - off)) is not None:
+    while (
+        col := _list_content_col(
+            raw[off:], (list_cols[-1] if list_cols else 0) - off, allow_empty=allow_empty or off > 0
+        )
+    ) is not None:
         off += col
         list_cols.append(off)
     return off
@@ -291,23 +300,37 @@ def _html_block_close_end(line: str, closer: re.Pattern | str) -> int:
 
 def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
     """Yield `(start, end, prefix, indent, marker, tag, close)` for each fenced block in `lines`."""
-    i, n, list_cols = 0, len(lines), []
+    i, n, list_cols, empty_list, can_indent = 0, len(lines), [], False, True
     while i < n:
         raw = lines[i].rstrip("\r")
         expanded = raw.expandtabs(4)
-        if expanded.strip():
-            lead = len(expanded) - len(expanded.lstrip(" "))
-            while list_cols and lead < list_cols[-1]:
+        if not expanded.strip():
+            if empty_list and list_cols:
                 list_cols.pop()
-        else:
-            lead = 0
+            empty_list, can_indent = False, True
+            i += 1
+            continue
+        lead = len(expanded) - len(expanded.lstrip(" "))
+        while list_cols and lead < list_cols[-1]:
+            list_cols.pop()
+            empty_list = False
         base = list_cols[-1] if list_cols else 0
+        if not can_indent and lead <= base + 3 and SETEXT_UNDERLINE.match(expanded[base:]):
+            empty_list, can_indent = False, True
+            i += 1
+            continue
+        if can_indent and lead >= base + 4 and max_indent is not None:
+            empty_list = False
+            i += 1
+            continue
+        prev_can_indent = can_indent
         probe_cols = list_cols.copy()
-        off = _consume_list_markers(expanded, probe_cols)
+        off = _consume_list_markers(expanded, probe_cols, allow_empty=prev_can_indent)
         content = expanded[off:]
         content_lead = len(content) - len(content.lstrip(" ")) - (0 if off else base)
+        next_empty = bool(off) and not content.strip()
         if content_lead <= 3 and content.lstrip(" ").startswith("<!--"):
-            list_cols = probe_cols
+            list_cols, empty_list = probe_cols, False
             html_start = raw.find("<!--")
             if _unclosed_html_comment(raw[html_start:]) != -1:
                 i += 1
@@ -315,11 +338,12 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
                     if (end := lines[i].find("-->")) != -1 and _unclosed_html_comment(lines[i][end + 3 :]) == -1:
                         break
                     i += 1
+            can_indent = True
             i += 1
             continue
         rel_content = content[base:] if not off else content
         if content_lead <= 3 and (closer := _html_block_closer(rel_content)) is not None:
-            list_cols = probe_cols
+            list_cols, empty_list, can_indent = probe_cols, False, True
             if closer == "":
                 while i < n and lines[i].strip():
                     i += 1
@@ -330,7 +354,15 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
             continue
         opened = FENCE_OPEN.match(expanded)
         if not opened or (opened.group(3)[0] == "`" and "`" in expanded[opened.end() :]):
-            list_cols = probe_cols
+            list_cols, empty_list = probe_cols, next_empty
+            can_indent = next_empty or (
+                content_lead <= 3
+                and bool(
+                    ATX_HEADING.match(rel_content)
+                    or THEMATIC_BREAK.match(rel_content)
+                    or content.lstrip(" ").startswith(">")
+                )
+            )
             i += 1
             continue
         prefix, indent, marker, tag = (
@@ -342,9 +374,10 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
         base = list_cols[-1] if (list_cols and not prefix) else 0
         fence_indent = len(indent) - base - (1 if prefix.endswith(">") and indent.startswith(" ") else 0)
         if max_indent is not None and fence_indent > max_indent:
+            empty_list, can_indent = False, False
             i += 1
             continue
-        list_cols = probe_cols
+        list_cols, empty_list, can_indent = probe_cols, False, True
         quotes = prefix.count(">")
         quote_rx = re.compile(rf"^(?:[ \t]*>){{{quotes}}}[ \t]?") if quotes else None
         if prefix:
@@ -513,13 +546,12 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
         return ""
     lines = text.split("\n")
     fence_raws: dict[int, str] = {}
-    for start, end, prefix, *_ in iter_markdown_fences(lines, max_indent=3):
-        if prefix:
-            fence_raws[start] = lines[start].rstrip("\r")
+    for start, end, *_ in iter_markdown_fences(lines, max_indent=3):
+        fence_raws[start] = lines[start].rstrip("\r")
         for k in range(start, end + 1):
             lines[k] = " " * len(lines[k])
     # Resolve block HTML comments/raw blocks, blockquotes (with lazy continuations), link defs, tables, indented code
-    in_html = in_table = False
+    in_html = in_table = empty_list = False
     html_closer: re.Pattern | str | None = None
     quote_block, can_indent, list_cols, table_lines, raw_html_lines = "", True, [], set(), set()
     for k, line in enumerate(lines):
@@ -559,11 +591,13 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
             while list_cols and flead < list_cols[-1]:
                 list_cols.pop()
             _consume_list_markers(fraw, list_cols)
-            quote_block, can_indent, in_table = "", True, False
+            quote_block, can_indent, in_table, empty_list = "", True, False, False
             continue
         raw = line.rstrip("\r")
         if not raw.strip():
-            quote_block, can_indent, in_table = "", True, False
+            if empty_list and list_cols:
+                list_cols.pop()
+            quote_block, can_indent, in_table, empty_list = "", True, False, False
             continue
         expanded = raw.expandtabs(4)
         lead = len(expanded) - len(expanded.lstrip(" "))
@@ -586,16 +620,24 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                 quote_block = ""
         while list_cols and lead < list_cols[-1]:
             list_cols.pop()
+            empty_list = False
         base = list_cols[-1] if list_cols else 0
         if can_indent and lead >= base + 4:
             lines[k] = " " * len(line)
-            in_table = False
+            in_table = empty_list = False
             continue
         prev_can_indent = can_indent
         can_indent = False
-        off = _consume_list_markers(expanded, list_cols)
+        if not prev_can_indent and lead <= base + 3 and SETEXT_UNDERLINE.match(expanded[base:]):
+            can_indent, in_table, empty_list = True, False, False
+            continue
+        off = _consume_list_markers(expanded, list_cols, allow_empty=prev_can_indent)
         content = expanded[off:]
         content_lead = len(content) - len(content.lstrip(" ")) - (0 if off else base)
+        if off and not content.strip():
+            can_indent, in_table, empty_list = True, False, True
+            continue
+        empty_list = False
         if off and content_lead >= 4:
             lines[k] = " " * len(line)
             can_indent, in_table = True, False
@@ -660,15 +702,7 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
             lines[k] = " " * len(line)
             can_indent, in_table = True, False
             continue
-        if content_lead <= 3 and (
-            ATX_HEADING.match(rel_content)
-            or THEMATIC_BREAK.match(rel_content)
-            or (not prev_can_indent and not off and SETEXT_UNDERLINE.match(rel_content))
-        ):
-            can_indent, in_table = True, False
-            continue
-        if not off and content_lead <= 3 and BARE_LIST.match(rel_content):
-            list_cols.append(len(expanded.rstrip()) + 1)
+        if content_lead <= 3 and (ATX_HEADING.match(rel_content) or THEMATIC_BREAK.match(rel_content)):
             can_indent, in_table = True, False
             continue
         if in_table:

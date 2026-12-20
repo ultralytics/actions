@@ -97,7 +97,7 @@ class Action:
             try:
                 delay = float(r.headers["Retry-After"])
             except (KeyError, TypeError, ValueError):
-                delay = float(2**attempt)
+                delay = float(2 ** (attempt + 1))
             time.sleep(delay)
         expected = expected_status or self._default_status[method]
         status_expected = r.status_code in expected

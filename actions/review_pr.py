@@ -358,13 +358,11 @@ def build_review_agent_tools(
             return "list_files is unavailable: no PR head to list from."
         entries, truncated = _reviewable_blobs(path_glob)
         files = sorted(path for path, _ in entries)
-        if not files:
-            return "No matching files found."
-        result = "\n".join(files[:300])
+        result = "\n".join(files[:300]) if files else "No matching files found."
         if len(files) > 300:
             result += f"\n... (showing 300 of {len(files)} files; pass path_glob to narrow)"
-        elif truncated:
-            result += "\n... (repository tree truncated by GitHub API)"
+        if truncated:
+            result += "\n... (repository tree truncated by GitHub API; listing may be incomplete)"
         return _clip_tool_output(result)
 
     def search_repo(query: str, path_glob=None) -> str:
