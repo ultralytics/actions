@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import ast
 import re
 from pathlib import Path
 
@@ -83,21 +82,12 @@ def check_pypi_version(pyproject_toml="pyproject.toml"):
         module_path, attr_name = pyproject["tool"]["setuptools"]["dynamic"]["version"]["attr"].rsplit(".", 1)
         rel = Path(pyproject_toml).parent / module_path.replace(".", "/")
         source_file = rel / "__init__.py" if (rel / "__init__.py").is_file() else rel.with_suffix(".py")
-        tree = ast.parse(source_file.read_bytes(), filename=str(source_file))
-        local_version = None
-        for node in tree.body:
-            if isinstance(node, ast.Assign):
-                targets = node.targets
-            elif isinstance(node, ast.AnnAssign) and node.value is not None:
-                targets = (node.target,)
-            else:
-                continue
-            if any(isinstance(t, ast.Name) and t.id == attr_name for t in targets):
-                if not (isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)):
-                    raise ValueError(f"Dynamic version {attr_name!r} in {source_file} must be a string literal")
-                local_version = node.value.value
-        if local_version is None:
+        pattern = rf"^{re.escape(attr_name)}(?:\s*:[^=\r\n]+)?\s*=\s*(?:'([^'\r\n]*)'|\"([^\"\r\n]*)\")[ \t]*(?:#[^\r\n]*)?\r?$"
+        matches = list(re.finditer(pattern, source_file.read_text(encoding="utf-8"), re.MULTILINE))
+        if not matches:
             raise ValueError(f"Could not find dynamic version {attr_name!r} in {source_file}")
+        m = matches[-1]
+        local_version = m.group(1) if m.group(1) is not None else m.group(2)
     return _compare_registry_version(
         local_version, "PyPI", f"https://pypi.org/pypi/{package_name}/json", ("info", "version")
     )

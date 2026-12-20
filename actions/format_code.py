@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import sys
 
+from actions.utils import COMMON_EXCLUDED_DIRS
+
 # Ruff and codespell mirror action.yml. tests/test_format_code.py checks both.
 RUFF_CHECK = [
     "ruff",
@@ -20,6 +22,7 @@ RUFF_CHECK = [
 RUFF_FORMAT = ["ruff", "format", "--line-length=120", "."]
 DOCSTRINGS = ["ultralytics-actions-format-python-docstrings", "."]
 PRETTIER_VERSION = "3.10.2"
+_FIND_EXCLUDES = " ".join(f'! -path "*/{d}/*"' for d in sorted(COMMON_EXCLUDED_DIRS))
 PRETTIER = (
     f"""
 # Preinstalled pinned tools (the fork PR webhook image) are reused; its unprivileged formatter cannot install
@@ -36,12 +39,13 @@ extensions="css,less,scss,yml,yaml,html,vue,svelte"
 [ "${INPUTS_BIOME:-false}" = "true" ] && { [ -f "biome.json" ] || [ -f "biome.jsonc" ]; } || extensions="js,jsx,ts,tsx,json,$extensions"
 prettier --no-error-on-unmatched-pattern --write --list-different --print-width 120 "**/*.{$extensions}" '!**/*lock.{json,yaml,yml}' '!**/*.lock' '!**/model.json' '!**/*.min.js' '!**/*.min.css' || status=1
 # Handle Markdown separately (keep */docs/* out of the 2-space pass so MkDocs 4-space indentation is preserved)
-find . -name "*.md" -type f ! -path "*/docs/*" ! -path "*/.git/*" ! -path "*/node_modules/*" ! -path "*/.venv/*" ! -path "*/venv/*" ! -path "*/build/*" ! -path "*/dist/*" -exec prettier --no-error-on-unmatched-pattern --write --list-different --print-width 120 {} + || status=1
+"""
+    + f"""find . -name "*.md" -type f {_FIND_EXCLUDES} ! -path "*/docs/*" -exec prettier --no-error-on-unmatched-pattern --write --list-different --print-width 120 {{}} + || status=1
 if [ -d "./docs" ]; then
-    find ./docs -name "*.md" -type f ! -path "*/reference/*" -exec prettier --no-error-on-unmatched-pattern --tab-width 4 --print-width 120 --write --list-different {} + || status=1
+    find ./docs -name "*.md" -type f {_FIND_EXCLUDES} ! -path "*/reference/*" -exec prettier --no-error-on-unmatched-pattern --tab-width 4 --print-width 120 --write --list-different {{}} + || status=1
 fi
 # Bash last: a script that fails to parse would otherwise skip the formatting above
-find . -name "*.sh" -type f -not -path "*/node_modules/*" -not -path "*/.git/*" -not -path "*/.venv/*" -exec shfmt -i 2 -sr -bn -ci -l -w {} + || status=1
+find . -name "*.sh" -type f {_FIND_EXCLUDES} -exec shfmt -i 2 -sr -bn -ci -l -w {{}} + || status=1
 exit "$status"
 """
 )

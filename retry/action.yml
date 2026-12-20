@@ -131,7 +131,7 @@ runs:
             $startInfo.Arguments = "`"$script`""
         } else {
             $startInfo.FileName = $exe
-            $startInfo.Arguments = "-eo pipefail `"$script`""
+            $startInfo.Arguments = "-e `"$script`""
         }
         $startInfo.UseShellExecute = $false
         $process = New-Object System.Diagnostics.Process
@@ -228,7 +228,7 @@ runs:
                     pass
 
         shell_type, script, timeout, timeout_marker = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
-        command = [sys.executable, script] if shell_type == "python" else ["bash", "-eo", "pipefail", script]
+        command = [sys.executable, script] if shell_type == "python" else ["bash", "-e", script]
         token = uuid.uuid4().hex
         environment = os.environ.copy()
         environment["ULTRALYTICS_RETRY_TOKEN"] = token
