@@ -237,22 +237,29 @@ def parse_diff_path(line: str) -> str | None:
     return match.group(1).rstrip('"') if (match := DIFF_FILE_PATTERN.search(line)) else None
 
 
-def filter_diff_text(diff_text: str) -> tuple[str, list[str]]:
+def filter_diff_text(diff_text: str, return_added: bool = False):
     """Filter diff text to exclude lock files and other generated files, returning (filtered_diff, skipped_files)."""
     if not diff_text or diff_text.startswith("ERROR"):
-        return diff_text, []
-    filtered_lines, skipped_files, skip_current = [], set(), False
+        return (diff_text, [], []) if return_added else (diff_text, [])
+    filtered_lines, skipped_files, added_skipped = [], set(), set()
+    current, skip_current, header_lines = None, False, 0
     for line in diff_text.split("\n"):
         if line.startswith("diff --git"):
             current = parse_diff_path(line)
             skip_current = bool(current and should_skip_file(current))
+            header_lines = 0
             if skip_current:
                 skipped_files.add(current)
             else:
                 filtered_lines.append(line)
         elif not skip_current:
             filtered_lines.append(line)
-    return "\n".join(filtered_lines), sorted(skipped_files)
+        elif header_lines < 3:
+            header_lines += 1
+            if line.startswith("new file mode"):
+                added_skipped.add(current)
+    result = ("\n".join(filtered_lines), sorted(skipped_files))
+    return (*result, sorted(added_skipped)) if return_added else result
 
 
 def format_skipped_files_dropdown(skipped_files: list[str], max_files: int = 100) -> str:

@@ -74,6 +74,7 @@ class Action:
         self.verbose = verbose
         self.eyes_reaction_id = None
         self._pr_diff_cache = None
+        self._added_skipped_files = None
         self._username_cache = None
         self._default_status = {
             "get": [200, 204],
@@ -213,32 +214,49 @@ class Action:
                 break
         if response.status_code == 200:
             diff = response.text or "ERROR: EMPTY DIFF, NO CODE CHANGES IN THIS PR."
-            self._pr_diff_cache = filter_diff_text(diff)
+            filtered, skipped, self._added_skipped_files = filter_diff_text(diff, return_added=True)
+            self._pr_diff_cache = (filtered, skipped)
             return self._pr_diff_cache
         if response.status_code == 406:
             # Lockfile-bloated PRs exceed GitHub's 20,000-line raw diff cap; rebuild from pinned compare JSON patches
             json_resp = self.get(url)
             files = json_resp.json().get("files") if json_resp.status_code == 200 else None
             if isinstance(files, list) and 0 < len(files) < 300:
-                chunks, skipped = [], []
+                chunks, skipped, added_skipped = [], [], []
                 for f in files:
                     if not (name := f.get("filename")):
                         continue
                     if should_skip_file(name):
                         skipped.append(name)
-                    elif (patch := f.get("patch")) or f.get("changes") == 0:
-                        prev = f.get("previous_filename") or name
-                        mode = "new file mode 100644\n" if f.get("status") == "added" else ""
-                        body = f"--- a/{prev}\n+++ b/{name}\n{patch}" if patch else ""
-                        chunks.append(f"diff --git a/{prev} b/{name}\n{mode}{body}".rstrip("\n"))
-                    else:  # non-excluded file with omitted text changes: fail closed so approval is never granted
+                        if f.get("status") in {"added", "copied"}:
+                            added_skipped.append(name)
+                        continue
+                    patch = f.get("patch")
+                    patch_lines = patch.splitlines() if patch else []
+                    complete = (
+                        isinstance(f.get("additions"), int)
+                        and isinstance(f.get("deletions"), int)
+                        and sum(line.startswith("+") for line in patch_lines) == f["additions"]
+                        and sum(line.startswith("-") for line in patch_lines) == f["deletions"]
+                        if patch
+                        else f.get("changes") == 0
+                    )
+                    if (
+                        not complete
+                    ):  # omitted or truncated non-excluded patch: fail closed so approval is never granted
                         break
+                    prev = f.get("previous_filename") or name
+                    mode = "new file mode 100644\n" if f.get("status") in {"added", "copied"} else ""
+                    body = f"--- a/{prev}\n+++ b/{name}\n{patch}" if patch else ""
+                    chunks.append(f"diff --git a/{prev} b/{name}\n{mode}{body}".rstrip("\n"))
                 else:
+                    self._added_skipped_files = sorted(set(added_skipped))
                     self._pr_diff_cache = ("\n".join(chunks), sorted(set(skipped)))
                     return self._pr_diff_cache
             diff = "ERROR: PR diff exceeds GitHub's 20,000 line limit, unable to retrieve diff."
         else:
             diff = "ERROR: UNABLE TO RETRIEVE DIFF."
+        self._added_skipped_files = []
         self._pr_diff_cache = filter_diff_text(diff)
         return self._pr_diff_cache
 

@@ -172,8 +172,12 @@ def _format_review_history(
     reviews = history.get("reviews") or []
     shown = reviews[-limit:] if limit else reviews
     remaining = max(0, budget - sum(len(s) + 2 for s in sections)) if budget else None
-    review_clip = min(clip, remaining) if (clip and remaining) else (clip or remaining)
-    rendered = [f"### Review {r['number']} (commit {r['commit']})\n{_clip(r['body'], review_clip)}" for r in shown]
+    rendered = []
+    for r in shown:
+        heading = f"### Review {r['number']} (commit {r['commit']})\n"
+        body_limit = max(1, remaining - len(heading)) if remaining is not None else None
+        review_clip = min(clip, body_limit) if (clip and body_limit) else (clip or body_limit)
+        rendered.append(f"{heading}{_clip(r['body'], review_clip)}")
     kept, dropped = _fit(rendered, remaining, separator=2)
     if omitted := dropped + len(reviews) - len(shown):
         kept.insert(0, f"### {omitted} older review(s) omitted for length")
@@ -246,7 +250,8 @@ def _find_oversized_added_files(
 ) -> list[tuple[str, int]] | None:
     """Return newly added files larger than `limit` bytes, or None when candidate sizes could not be verified."""
     added = {p for p, lines in diff_chunks.items() if any(line.startswith("new file mode") for line in lines[:4])}
-    candidates = list(dict.fromkeys([*sorted(added), *skipped_files]))
+    added_skipped = getattr(event, "_added_skipped_files", None)
+    candidates = sorted(added | set(added_skipped if isinstance(added_skipped, (list, set)) else skipped_files))
     if not candidates:
         return []
     if not head_sha or (not local_checkout and not event):
@@ -255,26 +260,11 @@ def _find_oversized_added_files(
         blobs, truncated = _head_blobs(event, head_sha, local_checkout)
         if blob_cache is not None:
             blob_cache.append((blobs, truncated))
-        large = {
-            p: sz
+        return [
+            (p, sz)
             for p in candidates
             if (sz := _blob_size(event, head_sha, p, blobs, truncated, limit)) is not None and sz > limit
-        }
-        if (skipped_large := [p for p in large if p not in added]) and (
-            base_sha := ((event.pr or {}).get("base") or {}).get("sha") if event else None
-        ):
-            try:
-                base_blobs, base_trunc = _head_blobs(
-                    event, base_sha, local_checkout and _verified_local_checkout(base_sha)
-                )
-                large = {
-                    p: sz
-                    for p, sz in large.items()
-                    if p not in skipped_large or _blob_size(event, base_sha, p, base_blobs, base_trunc, limit) is None
-                }
-            except Exception:
-                pass
-        return sorted(large.items())
+        ]
     except Exception:
         return None
 

@@ -146,24 +146,20 @@ def fake_runs_api(monkeypatch, failed, later=()):
     def fake_paginate(path, params=None, **kwargs):
         if path == "/orgs/ultralytics/repos":
             return [{"full_name": "ultralytics/repo", "default_branch": "main", "visibility": "public"}]
-        assert path == "/repos/ultralytics/repo/actions/runs" and params["branch"] == "main"
-        since = params.get("created", ">=")[2:]
-        return [run for run in failed if run["conclusion"] == params["status"] and run["created_at"] >= since]
-
-    def fake_get(path, params=None, **kwargs):
-        assert params["status"] == "success" and params["per_page"] == 10 and params["branch"] == "main"
+        assert params["branch"] == "main"
+        if path == "/repos/ultralytics/repo/actions/runs":
+            since = params.get("created", ">=")[2:]
+            return [run for run in failed if run["conclusion"] == params["status"] and run["created_at"] >= since]
+        assert params["status"] == "success"
         workflow_id, since = int(path.split("/")[-2]), params["created"][1:]
-        return {
-            "workflow_runs": [
-                r
-                for r in later
-                if (r["workflow_id"], r["event"], r["conclusion"]) == (workflow_id, params["event"], "success")
-                and r["created_at"] > since
-            ][:10]
-        }
+        return [
+            r
+            for r in later
+            if (r["workflow_id"], r["event"], r["conclusion"]) == (workflow_id, params["event"], "success")
+            and r["created_at"] > since
+        ]
 
     monkeypatch.setattr(failed_scheduled_actions, "paginate", fake_paginate)
-    monkeypatch.setattr(failed_scheduled_actions, "github_get", fake_get)
 
 
 def test_collect_failed_actions_newest_run_per_workflow_and_trigger(monkeypatch):
