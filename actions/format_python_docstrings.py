@@ -181,6 +181,7 @@ def emit_paragraphs(
     out: list[str] = []
     buf: list[str] = []
     in_fence = in_doctest = False
+    list_base: int | None = None
     pre_indent = indent if block_indent is None else block_indent
 
     def flush():
@@ -196,25 +197,36 @@ def emit_paragraphs(
         if not stripped:
             flush()
             in_doctest = False
+            list_base = None
             out.append("")
             continue
         if is_fence_line(s):
             flush()
             in_doctest = False
+            list_base = None
             out.append(s.rstrip())
             in_fence = not in_fence
             continue
         if not in_fence and is_doctest_prompt(s):
             flush()
             in_doctest = True
-        if in_fence or in_doctest or is_table_like(s) or is_tree_like(s) or is_indented_block_line(s, pre_indent):
+        if in_fence or in_doctest or is_table_like(s) or is_tree_like(s):
             flush()
+            list_base = None
             out.append(s.rstrip())
             continue
-        if is_list_item(s):
+        if is_list_item(s) and (list_base is not None or not is_indented_block_line(s, pre_indent)):
             flush()
-            out.append((" " * list_indent + stripped) if list_indent is not None else s.rstrip())
+            lead = len(s) - len(s.lstrip(" "))
+            list_base = lead if list_base is None else min(list_base, lead)
+            out.append((" " * (list_indent + lead - list_base) + stripped) if list_indent is not None else s.rstrip())
             continue
+        if is_indented_block_line(s, pre_indent):
+            flush()
+            list_base = None
+            out.append(s.rstrip())
+            continue
+        list_base = None
         buf.append(s)
     flush()
     while out and out[-1] == "":

@@ -73,7 +73,7 @@ def check_pypi_version(pyproject_toml="pyproject.toml"):
         module_path, attr_name = pyproject["tool"]["setuptools"]["dynamic"]["version"]["attr"].rsplit(".", 1)
         rel = Path(pyproject_toml).parent / module_path.replace(".", "/")
         source_file = rel / "__init__.py" if (rel / "__init__.py").is_file() else rel.with_suffix(".py")
-        tree = ast.parse(source_file.read_text(encoding="utf-8"), filename=str(source_file))
+        tree = ast.parse(source_file.read_bytes(), filename=str(source_file))
         local_version = None
         for node in tree.body:
             if isinstance(node, ast.Assign):

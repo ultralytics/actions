@@ -218,11 +218,8 @@ class Action:
         ):
             self.pr["head"]["sha"] = pushed_sha
         url = f"{GITHUB_API_URL}/repos/{self.repository}/compare/{self.pr['base']['sha']}...{self.pr['head']['sha']}"
-        for delay in (0, 2, 4, 8):  # a head just pushed to a fork reaches the base repo asynchronously
-            time.sleep(delay)
-            response = self.get(url, headers=self.headers_diff)
-            if response.status_code in {200, 406}:
-                break
+        # A head just pushed to a fork can briefly 404 on the base repo while propagating asynchronously
+        response = self.get(url, headers=self.headers_diff, retry_statuses=(404,))
         if response.status_code == 200:
             diff = response.text or "ERROR: EMPTY DIFF, NO CODE CHANGES IN THIS PR."
             filtered, skipped, self._added_skipped_files = filter_diff_text(diff, return_added=True)

@@ -271,7 +271,7 @@ def test_pr_diff_is_filtered_at_retrieval():
     assert review_pr.Action.get_pr_diff(event) == (diff, skipped_files)
     assert event.get.call_args_list == [
         call("https://api.github.com/repos/org/repo/pulls/1", hard=True),
-        call("https://api.github.com/repos/org/repo/compare/base...formatted", headers={}),
+        call("https://api.github.com/repos/org/repo/compare/base...formatted", headers={}, retry_statuses=(404,)),
     ]
 
     assert "+kept" in diff

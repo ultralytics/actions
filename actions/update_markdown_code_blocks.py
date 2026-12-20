@@ -136,7 +136,14 @@ def _scan_code_blocks(markdown_content: str) -> dict[str, list[tuple[str, str, t
     blocks: dict[str, list[tuple[str, str, tuple[int, int]]]] = {"python": [], "bash": []}
     lines = markdown_content.split("\n")
     for start, end, prefix, indent, marker, tag, close in iter_markdown_fences(lines, max_indent=None):
-        if close and not prefix and marker == "```" and close.group(1) == indent and end > start + 1:
+        if (
+            close
+            and not prefix
+            and marker == "```"
+            and lines[start].startswith(indent + marker)
+            and close.group(1) == indent
+            and end > start + 1
+        ):
             body = "\n".join(lines[start + 1 : end])
             if PY_LANG.fullmatch(tag):
                 blocks["python"].append((indent, body, (start + 1, end)))

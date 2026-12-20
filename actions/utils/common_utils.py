@@ -220,7 +220,7 @@ def split_pr_summary(body: str) -> tuple[str, str]:
 
 def is_fence_close(line: str, char: str, length: int, max_indent: int):
     """Return the closing fence match when `line` closes a fence with `char`, `length`, and `max_indent`."""
-    close = FENCE_CLOSE.match(line)
+    close = FENCE_CLOSE.match(line.expandtabs(4))
     return (
         close
         if close and close.group(2)[0] == char and len(close.group(2)) >= length and len(close.group(1)) <= max_indent
@@ -250,18 +250,21 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
     i, n, list_cols = 0, len(lines), []
     while i < n:
         raw = lines[i].rstrip("\r")
-        if raw.strip():
-            lead = len(raw) - len(raw.lstrip(" "))
+        expanded = raw.expandtabs(4)
+        if expanded.strip():
+            lead = len(expanded) - len(expanded.lstrip(" "))
             while list_cols and lead < list_cols[-1]:
                 list_cols.pop()
         else:
             lead = 0
         base = list_cols[-1] if list_cols else 0
-        col = _list_content_col(raw, base)
-        html_start = col if col is not None else lead
-        if (col is not None or lead <= base + 3) and raw[html_start:].startswith("<!--"):
-            if col is not None:
-                list_cols.append(col)
+        probe_cols = list_cols.copy()
+        off = _consume_list_markers(expanded, probe_cols)
+        content = expanded[off:]
+        content_lead = len(content) - len(content.lstrip(" ")) - (0 if off else base)
+        if content_lead <= 3 and content.lstrip(" ").startswith("<!--"):
+            list_cols = probe_cols
+            html_start = raw.find("<!--")
             if _unclosed_html_comment(raw[html_start:]) != -1:
                 i += 1
                 while i < n:
@@ -270,22 +273,27 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
                     i += 1
             i += 1
             continue
-        opened = FENCE_OPEN.match(raw)
-        if not opened or (opened.group(3)[0] == "`" and "`" in raw[opened.end() :]):
-            if col is not None:
-                list_cols.append(col)
+        opened = FENCE_OPEN.match(expanded)
+        if not opened or (opened.group(3)[0] == "`" and "`" in expanded[opened.end() :]):
+            list_cols = probe_cols
             i += 1
             continue
-        prefix, indent, marker, tag = opened.group(1), opened.group(2), opened.group(3), raw[opened.end() :].strip()
+        prefix, indent, marker, tag = (
+            opened.group(1),
+            opened.group(2),
+            opened.group(3),
+            expanded[opened.end() :].strip(),
+        )
         base = list_cols[-1] if (list_cols and not prefix) else 0
         fence_indent = len(indent) - base - (1 if prefix.endswith(">") and indent.startswith(" ") else 0)
         if max_indent is not None and fence_indent > max_indent:
             i += 1
             continue
+        list_cols = probe_cols
         quotes = prefix.count(">")
         quote_rx = re.compile(rf"^(?:[ \t]*>){{{quotes}}}[ \t]?") if quotes else None
         if prefix:
-            container_col = len(quote_rx.sub("", prefix)) if quote_rx else len(prefix)
+            container_col = len(quote_rx.sub("", prefix)) if quotes else (probe_cols[-1] if probe_cols else len(prefix))
         elif max_indent is None:
             container_col = max(base, (len(indent) // 4) * 4)
         else:
@@ -294,13 +302,13 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
         container_min = container_col if (not quotes and container_col > 0) else 0
         end, close = i + 1, None
         while end < n:
-            candidate = lines[end].rstrip("\r")
+            candidate = lines[end].rstrip("\r").expandtabs(4)
             if quote_rx:
                 stripped = quote_rx.sub("", candidate)
                 if stripped == candidate:  # exited blockquote container before any closing fence
                     break
                 candidate = stripped
-            if container_min and candidate.strip() and len(candidate) - len(candidate.lstrip(" \t")) < container_min:
+            if container_min and candidate.strip() and len(candidate) - len(candidate.lstrip(" ")) < container_min:
                 break  # exited list/indented container before any closing fence
             if close := is_fence_close(candidate, marker[0], len(marker), close_max):
                 break
