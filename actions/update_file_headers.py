@@ -74,7 +74,7 @@ IGNORE_PATHS = {
 }
 
 
-def update_file(file_path, prefix, block_start, block_end, base_header, year=None):
+def update_file(file_path, prefix, block_start, block_end, base_header):
     """Update file with header and proper spacing, respecting Python docstrings."""
     try:
         with open(file_path, encoding="utf-8") as f:
@@ -119,7 +119,7 @@ def update_file(file_path, prefix, block_start, block_end, base_header, year=Non
         inner = candidate[len(block_start.strip()) : -len(block_end.strip())]
         if block_end.strip() not in inner:  # single-line complete block comment only; never split multiline or code
             header = inner.strip()
-    target_year = year if year is not None else (m.group(0)[-4:] if (m := YEAR_RANGE.search(base_header)) else None)
+    target_year = m.group(0)[-4:] if (m := YEAR_RANGE.search(base_header)) else None
     known_header = (
         header.startswith(("Ultralytics 🚀 AGPL-3.0 License", "Ultralytics Inc. 🚀 Copyright"))
         or (header.startswith("© 2014-") and " Ultralytics Inc." in header)
@@ -190,7 +190,7 @@ def main(*args, **kwargs):
                 continue
 
             total += 1
-            if update_file(file_path, prefix, block_start, block_end, header, current_year):
+            if update_file(file_path, prefix, block_start, block_end, header):
                 print(f"Updated: {relative_path}")
                 changed += 1
             else:

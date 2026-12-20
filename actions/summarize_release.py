@@ -100,14 +100,20 @@ def get_new_contributors(event, prs: list) -> set:
 
         time.sleep(2)  # Rate limit: GitHub search API has strict limits
         merged_at = pr.get("merged_at")
-        query = f"repo:{event.repository}+author:{author}+is:pr+is:merged" + (
-            f"+merged:<{merged_at}" if merged_at else ""
+        base_q = f"repo:{event.repository}+author:{author}+is:pr+is:merged"
+        url = (
+            f"{GITHUB_API_URL}/search/issues?q={base_q}+merged:<{merged_at}&per_page=1"
+            if merged_at
+            else f"{GITHUB_API_URL}/search/issues?q={base_q}&sort=created&order=asc&per_page=1"
         )
-        url = f"{GITHUB_API_URL}/search/issues?q={query}&per_page=1"
         r = event.get(url)
         if r.status_code == 200:
             data = r.json()
-            if not data.get("incomplete_results") and data.get("total_count") == 0:
+            if not data.get("incomplete_results") and (
+                data.get("total_count") == 0
+                if merged_at
+                else bool(data.get("items")) and data["items"][0]["number"] == pr["number"]
+            ):
                 new_contributors.add(author)
         elif r.status_code in {403, 429}:
             print(f"⚠️ Rate limit hit checking {author}, stopping contributor check")
