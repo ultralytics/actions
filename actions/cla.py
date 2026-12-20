@@ -51,8 +51,8 @@ def _retry_delay(response, attempt: int) -> float:
         return float(2**attempt)
 
 
-def _request(action: Action, method: str, url: str, retry_statuses=TRANSIENT_STATUS, **kwargs):
-    """Retry a GitHub request on transient responses."""
+def _request(action: Action, method: str, url: str, retry_statuses=(), **kwargs):
+    """Send a GitHub request, retrying only caller-specific statuses beyond Action's session retries."""
     for attempt in range(4):
         response = getattr(action, method)(url, **kwargs)
         if response.status_code not in retry_statuses:
@@ -63,7 +63,7 @@ def _request(action: Action, method: str, url: str, retry_statuses=TRANSIENT_STA
     response.raise_for_status()
 
 
-def _paginate(action: Action, url: str, key=None, retry_statuses=TRANSIENT_STATUS) -> list[dict]:
+def _paginate(action: Action, url: str, key=None, retry_statuses=()) -> list[dict]:
     """Fetch every page from a GitHub REST collection."""
     items = []
     for page in range(1, 102):  # one page past 10,000 so an exact 10,000-item collection finishes cleanly
@@ -92,7 +92,7 @@ def _contributors(action: Action, number: int) -> list[dict]:
             raise RuntimeError("GitHub returned commits for a different PR head")
     else:  # Paginate immutable SHAs: a push cannot mix pages; retry brief 404 while a fork commit propagates.
         url = f"{GITHUB_API_URL}/repos/{action.repository}/compare/{pr['base']['sha']}...{head}"
-        commits = _paginate(action, url, "commits", retry_statuses=(*TRANSIENT_STATUS, 404))
+        commits = _paginate(action, url, "commits", retry_statuses=(404,))
     if len(commits) != pr["commits"]:
         raise RuntimeError(f"GitHub returned {len(commits)} of {pr['commits']} PR commits")
     for commit in commits:
@@ -161,10 +161,10 @@ def _persist(action: Action, records: list[dict], source: Action, number: int) -
         )
         if response.status_code in (200, 201):
             return
-        if response.status_code not in (409, 429, 500, 502, 503, 504):
+        if response.status_code != 409:  # Action's session already retries transient PUT 429/5xx
             response.raise_for_status()
         if attempt < 3:
-            time.sleep(0.5 * (attempt + 1) if response.status_code == 409 else _retry_delay(response, attempt))
+            time.sleep(0.5 * (attempt + 1))
     response.raise_for_status()
 
 
@@ -214,6 +214,7 @@ def _update_comment(action: Action, number: int, comments: list[dict], body: str
             action,
             "patch",
             f"{GITHUB_API_URL}/repos/{action.repository}/issues/comments/{existing[0]['id']}",
+            retry_statuses=TRANSIENT_STATUS,
             json={"body": body},
         )
 

@@ -162,12 +162,18 @@ def add_header(lines: list[str], indent: int, title: str) -> None:
 
 
 def emit_paragraphs(
-    src: list[str], width: int, indent: int, list_indent: int | None = None, orphan_min: int = 1
+    src: list[str],
+    width: int,
+    indent: int,
+    list_indent: int | None = None,
+    orphan_min: int = 1,
+    block_indent: int | None = None,
 ) -> list[str]:
     """Wrap text while preserving lists, fenced code, tables, trees, and deeply-indented blocks."""
     out: list[str] = []
     buf: list[str] = []
     in_fence = False
+    pre_indent = indent if block_indent is None else block_indent
 
     def flush():
         """Flush buffered paragraph with wrapping."""
@@ -188,7 +194,7 @@ def emit_paragraphs(
             out.append(s.rstrip())
             in_fence = not in_fence
             continue
-        if in_fence or is_table_like(s) or is_tree_like(s) or is_indented_block_line(s, indent):
+        if in_fence or is_table_like(s) or is_tree_like(s) or is_indented_block_line(s, pre_indent):
             flush()
             out.append(s.rstrip())
             continue
@@ -280,7 +286,7 @@ def format_structured_block(lines: list[str], width: int, base: int) -> list[str
         desc = " ".join(parts)
         head = " " * cont + (f"{name}: " if (desc or had_colon) else name)
         out.extend(wrap_hanging(head, desc, width, cont + 4))
-        if tail and (body := emit_paragraphs(tail, width, cont + 4, lst, orphan_min=2)):
+        if tail and (body := emit_paragraphs(tail, width, cont + 4, lst, orphan_min=2, block_indent=cont)):
             out.extend(body)
     return out
 

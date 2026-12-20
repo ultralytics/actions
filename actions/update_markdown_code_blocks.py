@@ -14,6 +14,7 @@ from actions.utils import COMMON_EXCLUDED_DIRS
 TABLE_ROW = re.compile(r"^( {4,})\|(.*)$")
 DIVIDER = re.compile(r"^:?-+:?$")
 FENCE = re.compile(r"^( *)(`{3,}|~{3,})")
+FENCE_PREFIX = re.compile(r"^((?:[ ]*(?:>[ ]?|(?:[-*+]|\d{1,9}[.)])[ ]+))*)( *)(`{3,}|~{3,})")
 FENCE_CLOSE = re.compile(r"^( *)(`{3,}|~{3,})[ \t]*$")
 CONTAINER = re.compile(r"^(?:(?:!!!|\?\?\?\+?)\s+\S|===[+!]?\s+([\"']).+\1\s*$)")
 PY_LANG = re.compile(r"^(?:python|py|\{[ ]*\.py[ ]*\.annotate[ ]*\})$")
@@ -142,28 +143,45 @@ def format_markdown_tables(content: str) -> str:
 
 
 def _scan_code_blocks(markdown_content: str) -> dict[str, list[tuple[str, str, str]]]:
-    """Scan Markdown fences cleanly (respecting outer fences and anchored closers) for Python/Bash blocks."""
+    """Scan Markdown fences cleanly (respecting container/outer fences and anchored closers) for Python/Bash blocks."""
     blocks: dict[str, list[tuple[str, str, str]]] = {"python": [], "bash": []}
     lines = markdown_content.split("\n")
     i, n = 0, len(lines)
     while i < n:
-        opened = FENCE.match(lines[i])
-        if not opened or (opened.group(2)[0] == "`" and "`" in lines[i][opened.end() :]):
+        opened = FENCE_PREFIX.match(lines[i])
+        if not opened or (opened.group(3)[0] == "`" and "`" in lines[i][opened.end() :]):
             i += 1
             continue
-        indent, marker, tag = opened.group(1), opened.group(2), lines[i][opened.end() :].strip()
+        prefix, indent, marker, tag = (
+            opened.group(1),
+            opened.group(2),
+            opened.group(3),
+            lines[i][opened.end() :].strip(),
+        )
+        col, quotes = opened.start(3), prefix.count(">")
         end, close = i + 1, None
-        while end < n and not (close := _is_fence_close(lines[end], marker[0], len(marker), len(indent) + 3)):
+        while end < n:
+            candidate = lines[end]
+            if quotes:
+                stripped = re.sub(rf"^(?:[ ]*>[ ]?){{{quotes}}}", "", candidate)
+                if stripped == candidate:  # exited blockquote container before any closing fence
+                    break
+                candidate = stripped
+            if close := _is_fence_close(candidate, marker[0], len(marker), col + 3):
+                break
             end += 1
-        if not close:
+        if close:
+            if not prefix and marker == "```" and close.group(1) == indent and close.group(2) == "```" and end > i + 1:
+                body = "\n".join(lines[i + 1 : end])
+                if PY_LANG.fullmatch(tag):
+                    blocks["python"].append((indent, body, tag))
+                elif BASH_LANG.fullmatch(tag):
+                    blocks["bash"].append((indent, body, tag))
+            i = end + 1
+        elif quotes and end < n:
+            i = end  # resume scanning after the blockquote ended
+        else:
             break  # unclosed fence runs to EOF
-        if marker == "```" and close.group(1) == indent and close.group(2) == "```" and end > i + 1:
-            body = "\n".join(lines[i + 1 : end])
-            if PY_LANG.fullmatch(tag):
-                blocks["python"].append((indent, body, tag))
-            elif BASH_LANG.fullmatch(tag):
-                blocks["bash"].append((indent, body, tag))
-        i = end + 1
     return blocks
 
 

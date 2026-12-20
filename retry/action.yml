@@ -180,8 +180,9 @@ runs:
 
         def attempt_processes(token, process_group):
             """Return the attempt's live processes: subreaped descendants on Linux, else process tree/pgid + env marker."""
-            children, roots = {}, {os.getpid()}
+            children, roots = {}, set()
             if sys.platform.startswith("linux"):  # subreaper keeps every descendant in this tree; ps may be absent
+                roots.add(os.getpid())
                 while True:
                     try:
                         if os.waitpid(-1, os.WNOHANG)[0] == 0:
@@ -199,17 +200,17 @@ runs:
                         except (FileNotFoundError, PermissionError, ValueError, IndexError):
                             pass
                 return walk_tree(children, roots)
-            for line in subprocess.check_output(["ps", "-axo", "pid=,ppid=,pgid="], text=True, errors="replace").splitlines():
+            for line in subprocess.check_output(["ps", "-axo", "pid=,ppid=,pgid=,stat="], text=True, errors="replace").splitlines():
                 parts = line.split()
-                if len(parts) == 3 and all(p.isdigit() for p in parts):
+                if len(parts) >= 4 and all(p.isdigit() for p in parts[:3]) and not parts[3].startswith("Z"):
                     pid, ppid, pgid = int(parts[0]), int(parts[1]), int(parts[2])
                     children.setdefault(ppid, []).append(pid)
-                    if pgid == process_group:
+                    if pid == process_group or pgid == process_group:
                         roots.add(pid)
             marker = f"ULTRALYTICS_RETRY_TOKEN={token}"
-            for line in subprocess.check_output(["ps", "axeww", "-o", "pid=", "-o", "command="], text=True, errors="replace").splitlines():
-                if marker in line and (head := line.split(None, 1)[0]).isdigit():
-                    roots.add(int(head))
+            for line in subprocess.check_output(["ps", "axeww", "-o", "pid=", "-o", "stat=", "-o", "command="], text=True, errors="replace").splitlines():
+                if marker in line and len(parts := line.split(None, 2)) >= 2 and parts[0].isdigit() and not parts[1].startswith("Z"):
+                    roots.add(int(parts[0]))
             return walk_tree(children, roots)
 
         def send_signal(process_group, process_ids, sig):
@@ -245,8 +246,9 @@ runs:
             send_signal(process.pid, attempt_processes(token, process.pid), signal.SIGTERM)
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
+                reaped = process.poll() is not None
                 process_ids = attempt_processes(token, process.pid)
-                if process.poll() is not None and not process_ids:
+                if reaped and not process_ids:
                     break
                 send_signal(process.pid, process_ids, signal.SIGTERM)
                 time.sleep(0.1)

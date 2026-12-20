@@ -256,7 +256,7 @@ def filter_diff_text(diff_text: str, return_added: bool = False):
             filtered_lines.append(line)
         elif header_lines < 3:
             header_lines += 1
-            if line.startswith("new file mode"):
+            if line.startswith("new file mode") and not line.startswith("new file mode 160000"):
                 added_skipped.add(current)
     result = ("\n".join(filtered_lines), sorted(skipped_files))
     return (*result, sorted(added_skipped)) if return_added else result

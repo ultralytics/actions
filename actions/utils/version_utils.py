@@ -88,11 +88,19 @@ def check_pypi_version(pyproject_toml="pyproject.toml"):
     )
 
 
+def _pubspec_field(content: str, key: str) -> str:
+    """Return a complete top-level YAML scalar field from pubspec.yaml."""
+    pattern = rf"^{key}:[ \t]+(?:'([^'\r\n]*)'|\"([^\"\r\n]*)\"|([^\s#'\"][^\r\n]*?))[ \t]*(?:[ \t]+#[^\r\n]*)?\r?$"
+    if not (m := re.search(pattern, content, re.MULTILINE)):
+        raise ValueError(f"Could not parse {key!r} from pubspec.yaml")
+    return next(g for g in m.groups() if g is not None)
+
+
 def check_pubdev_version(pubspec_yaml="pubspec.yaml"):
     """Compare local and pub.dev package versions to determine if a new version should be published."""
     content = Path(pubspec_yaml).read_text(encoding="utf-8")
-    package_name = re.search(r"^name:\s*['\"]?([^\s#'\"]+)['\"]?", content, re.MULTILINE).group(1)
-    local_version = re.search(r"^version:\s*['\"]?([^\s#'\"]+)['\"]?", content, re.MULTILINE).group(1)
+    package_name = _pubspec_field(content, "name")
+    local_version = _pubspec_field(content, "version")
     return _compare_registry_version(
         local_version, "pub.dev", f"https://pub.dev/api/packages/{package_name}", ("latest", "version")
     )

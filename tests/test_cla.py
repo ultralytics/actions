@@ -160,28 +160,29 @@ def test_persist_rereads_and_merges_after_conflict():
     assert store.put.call_args.kwargs["json"]["sha"] == "sha-2"
 
 
-def test_persist_honors_retry_after_for_transient_write(monkeypatch):
-    """Back off before re-reading after an ambiguous transient ledger write."""
-    source, store = action(), action()
-    new = {"name": "new", "id": 2}
-    store.get.side_effect = [ledger_response([], "sha-1"), ledger_response([], "sha-2")]
-    store.put.side_effect = [response(429, headers={"Retry-After": "3"}), response(200)]
+def test_persist_honors_retry_after_for_transient_patch(monkeypatch):
+    """Back off using Retry-After on transient comment PATCH updates not retried by Action's session."""
+    source = action()
+    source.patch.side_effect = [response(429, headers={"Retry-After": "3"}), response(200)]
     sleep = MagicMock()
     monkeypatch.setattr("actions.cla.time.sleep", sleep)
 
-    cla._persist(store, [new], source, 7)
+    cla._update_comment(
+        source, 7, [{"id": 40, "body": cla.COMMENT_MARKER, "user": {"login": cla.BOT_LOGIN}}], "updated"
+    )
 
     sleep.assert_called_once_with(3.0)
+    assert source.patch.call_count == 2
 
 
 @pytest.mark.parametrize(
     ("statuses", "message"),
-    [([502, 502, 502, 502], "502 Bad Gateway"), ([502, 502, 502, 409], "409 Conflict"), ([422], "422 Unprocessable")],
+    [([409, 409, 409, 409], "409 Conflict"), ([502], "502 Bad Gateway"), ([422], "422 Unprocessable")],
 )
 def test_persist_surfaces_final_exhausted_error(monkeypatch, statuses, message):
-    """Preserve the final HTTP error when mixed write retries are exhausted."""
+    """Preserve the final HTTP error when ledger conflict retries are exhausted or non-conflict writes fail."""
     source, store = action(), action()
-    store.get.side_effect = [ledger_response([], f"sha-{i}") for i in range(4)]
+    store.get.side_effect = [ledger_response([], f"sha-{i}") for i in range(len(statuses))]
     failures = [response(status) for status in statuses]
     failures[-1].raise_for_status.side_effect = RuntimeError(message)
     store.put.side_effect = failures
@@ -337,13 +338,13 @@ def test_update_comment_ignores_marker_from_another_bot():
     source.patch.assert_not_called()
 
 
-def test_read_retries_transient_responses(monkeypatch):
-    """Retry a transient GitHub read without changing unrelated API clients."""
+def test_read_retries_caller_specific_statuses(monkeypatch):
+    """Retry only caller-specific statuses like compare 404 propagation without duplicating session GET retries."""
     source = action()
-    source.get.side_effect = [response(502), response(200, {"ok": True})]
+    source.get.side_effect = [response(404), response(200, {"ok": True})]
     monkeypatch.setattr("actions.cla.time.sleep", MagicMock())
 
-    assert cla._request(source, "get", "url").json() == {"ok": True}
+    assert cla._request(source, "get", "url", retry_statuses=(404,)).json() == {"ok": True}
     assert source.get.call_count == 2
 
 
@@ -383,13 +384,13 @@ def test_rerun_leaves_queued_exact_head_to_complete(monkeypatch):
 
 
 def test_read_paginate_and_ledger_guards(monkeypatch):
-    """Surface exhausted read retries, oversized collections, and invalid ledger schemas."""
+    """Surface exhausted retries, oversized collections, and invalid ledger schemas."""
     source = action()
     monkeypatch.setattr("actions.cla.time.sleep", MagicMock())
-    source.get.return_value = response(502)
-    source.get.return_value.raise_for_status.side_effect = RuntimeError("502")
-    with pytest.raises(RuntimeError, match="502"):
-        cla._request(source, "get", "url")
+    source.get.return_value = response(404)
+    source.get.return_value.raise_for_status.side_effect = RuntimeError("404")
+    with pytest.raises(RuntimeError, match="404"):
+        cla._request(source, "get", "url", retry_statuses=(404,))
     assert source.get.call_count == 4
 
     source.get.return_value = response(data=[{}] * 100)

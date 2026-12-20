@@ -75,6 +75,7 @@ class Action:
         self.eyes_reaction_id = None
         self._pr_diff_cache = None
         self._added_skipped_files = None
+        self._diff_incomplete = False
         self._username_cache = None
         self._default_status = {
             "get": [200, 204],
@@ -215,6 +216,7 @@ class Action:
         if response.status_code == 200:
             diff = response.text or "ERROR: EMPTY DIFF, NO CODE CHANGES IN THIS PR."
             filtered, skipped, self._added_skipped_files = filter_diff_text(diff, return_added=True)
+            self._diff_incomplete = False
             self._pr_diff_cache = (filtered, skipped)
             return self._pr_diff_cache
         if response.status_code == 406:
@@ -222,13 +224,14 @@ class Action:
             json_resp = self.get(url)
             files = json_resp.json().get("files") if json_resp.status_code == 200 else None
             if isinstance(files, list) and 0 < len(files) < 300:
-                chunks, skipped, added_skipped = [], [], []
+                chunks, skipped, added_skipped, incomplete = [], [], [], False
                 for f in files:
                     if not (name := f.get("filename")):
                         continue
+                    status = f.get("status")
                     if should_skip_file(name):
                         skipped.append(name)
-                        if f.get("status") in {"added", "copied"}:
+                        if status in {"added", "copied"}:
                             added_skipped.append(name)
                         continue
                     patch = f.get("patch")
@@ -241,22 +244,43 @@ class Action:
                         if patch
                         else f.get("changes") == 0
                     )
-                    if (
-                        not complete
-                    ):  # omitted or truncated non-excluded patch: fail closed so approval is never granted
+                    if not complete:  # omitted or truncated non-excluded patch: fail closed
                         break
                     prev = f.get("previous_filename") or name
-                    mode = "new file mode 100644\n" if f.get("status") in {"added", "copied"} else ""
-                    body = f"--- a/{prev}\n+++ b/{name}\n{patch}" if patch else ""
-                    chunks.append(f"diff --git a/{prev} b/{name}\n{mode}{body}".rstrip("\n"))
+                    headers = [f"diff --git a/{prev} b/{name}"]
+                    if status == "added":
+                        headers.append("new file mode 100644")
+                    elif status == "removed":
+                        headers.append("deleted file mode 100644")
+                    elif status == "renamed":
+                        headers.extend((f"rename from {prev}", f"rename to {name}"))
+                    elif status == "copied":
+                        headers.extend((f"copy from {prev}", f"copy to {name}"))
+                    if patch:
+                        headers.extend(
+                            (
+                                f"--- {'/dev/null' if status == 'added' else f'a/{prev}'}",
+                                f"+++ {'/dev/null' if status == 'removed' else f'b/{name}'}",
+                                patch,
+                            )
+                        )
+                    else:  # compare JSON omits mode bits and binary diffs on patchless entries; block auto-approval
+                        incomplete = True
+                        if status not in {"added", "removed", "renamed", "copied"}:
+                            headers.append(
+                                f"# status: {status or 'unknown'} (mode/binary change; raw diff unavailable)"
+                            )
+                    chunks.append("\n".join(headers))
                 else:
                     self._added_skipped_files = sorted(set(added_skipped))
+                    self._diff_incomplete = incomplete
                     self._pr_diff_cache = ("\n".join(chunks), sorted(set(skipped)))
                     return self._pr_diff_cache
             diff = "ERROR: PR diff exceeds GitHub's 20,000 line limit, unable to retrieve diff."
         else:
             diff = "ERROR: UNABLE TO RETRIEVE DIFF."
         self._added_skipped_files = []
+        self._diff_incomplete = False
         self._pr_diff_cache = filter_diff_text(diff)
         return self._pr_diff_cache
 

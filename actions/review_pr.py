@@ -59,14 +59,12 @@ def _match_glob(path: str, pattern: str | None) -> bool:
 def _head_blobs(event: Action | None, head_sha: str | None, local_checkout: bool) -> tuple[dict[str, int], bool]:
     """Return `({path: size}, truncated)` for every blob at `head_sha` from local Git objects or the GitHub tree API."""
     if local_checkout:
-        result = subprocess.run(
-            ["git", "ls-tree", "-rlz", head_sha], capture_output=True, text=True, errors="ignore", check=True
-        )
+        result = subprocess.run(["git", "ls-tree", "-rlz", head_sha], capture_output=True, check=True)
         return {
-            path: int(meta.split()[-1])
-            for entry in result.stdout.split("\0")
-            for meta, _, path in (entry.partition("\t"),)
-            if path and meta.split()[1] == "blob"
+            path.decode("utf-8", errors="replace"): int(meta.split()[-1])
+            for entry in result.stdout.split(b"\0")
+            for meta, _, path in (entry.partition(b"\t"),)
+            if path and meta.split()[1] == b"blob"
         }, False
     response = event.get(f"{GITHUB_API_URL}/repos/{event.repository}/git/trees/{head_sha}?recursive=1")
     if response.status_code != 200:
@@ -249,7 +247,14 @@ def _find_oversized_added_files(
     limit: int = 1_000_000,
 ) -> list[tuple[str, int]] | None:
     """Return newly added files larger than `limit` bytes, or None when candidate sizes could not be verified."""
-    added = {p for p, lines in diff_chunks.items() if any(line.startswith("new file mode") for line in lines[:4])}
+    added = {
+        p
+        for p, lines in diff_chunks.items()
+        if any(
+            line.startswith(("new file mode", "copy to")) and not line.startswith("new file mode 160000")
+            for line in lines[:4]
+        )
+    }
     added_skipped = getattr(event, "_added_skipped_files", None)
     candidates = sorted(added | set(added_skipped if isinstance(added_skipped, (list, set)) else skipped_files))
     if not candidates:
@@ -260,11 +265,13 @@ def _find_oversized_added_files(
         blobs, truncated = _head_blobs(event, head_sha, local_checkout)
         if blob_cache is not None:
             blob_cache.append((blobs, truncated))
-        return [
-            (p, sz)
-            for p in candidates
-            if (sz := _blob_size(event, head_sha, p, blobs, truncated, limit)) is not None and sz > limit
-        ]
+        oversized = []
+        for p in candidates:
+            if (sz := _blob_size(event, head_sha, p, blobs, truncated, limit)) is None:
+                return None  # identified addition missing from tree/API: fail closed so approval is never granted
+            if sz > limit:
+                oversized.append((p, sz))
+        return oversized
     except Exception:
         return None
 
@@ -901,6 +908,7 @@ def post_review_summary(event: Action, review_data: dict, review_number: int = 1
         or not summary
         or ERROR_MARKER in summary
         or review_data.get("oversized_added_files", []) != []  # non-empty or None (unverified)
+        or getattr(event, "_diff_incomplete", False) is True
         or head_moved
         or not review_data.get("diff_files")
         or review_data.get("comments_before_filtering", 0) > 0
