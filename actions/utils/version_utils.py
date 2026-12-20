@@ -11,34 +11,11 @@ from pathlib import Path
 import requests
 
 _LOCAL_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
-_PEP440_RE = re.compile(
-    r"v?(?:0!)?(?P<rel>\d+(?:\.\d+)*)"
-    r"(?P<pre>[._-]?(?:alpha|beta|preview|pre|rc|a|b|c)(?:[._-]?\d+)?)?"
-    r"(?P<post>(?:[._-]?(?:post|rev|r)(?:[._-]?\d+)?|-\d+))?"
-    r"(?P<dev>[._-]?dev(?:[._-]?\d+)?)?"
-    r"(?:\+[0-9A-Za-z]+(?:[._-][0-9A-Za-z]+)*)?",
-    re.IGNORECASE,
-)
 _SEMVER_RE = re.compile(
     r"(\d+)\.(\d+)\.(\d+)"
     r"(?P<pre>-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
     r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
 )
-
-
-def _parse_remote_version(version: str, semver: bool = False) -> tuple[tuple[int, int, int], bool] | None:
-    """Return ((major, minor, patch), is_prerelease_of_triple) under PEP 440 (PyPI) or SemVer 2.0 (pub.dev)."""
-    if semver:
-        if not (m := _SEMVER_RE.fullmatch(version.strip())):
-            return None
-        return (int(m.group(1)), int(m.group(2)), int(m.group(3))), bool(m.group("pre"))
-    if not (m := _PEP440_RE.fullmatch(version.strip())):
-        return None
-    parts = tuple(int(p) for p in m.group("rel").split("."))
-    triple = (parts[0], parts[1] if len(parts) > 1 else 0, parts[2] if len(parts) > 2 else 0)
-    # Only prereleases of this exact triple (not e.g. 1.2.3.1a1 > 1.2.3 or 1.2.3.post1.dev0 > 1.2.3) precede it
-    is_pre = bool(m.group("pre") or (m.group("dev") and not m.group("post"))) and not any(parts[3:])
-    return triple, is_pre
 
 
 def should_publish(local_version, remote_version, *, semver: bool = False):
@@ -47,11 +24,24 @@ def should_publish(local_version, remote_version, *, semver: bool = False):
         return False
     if not remote_version:
         return True  # possible first release
-    remote = _parse_remote_version(remote_version, semver=semver)
-    if not remote:
-        raise ValueError(f"Unsupported remote version format: {remote_version!r}")
     local_ver = tuple(int(g) for g in local_m.groups())
-    remote_ver, remote_pre = remote
+    if semver:
+        if not (m := _SEMVER_RE.fullmatch(remote_version.strip())):
+            raise ValueError(f"Unsupported remote version format: {remote_version!r}")
+        remote_ver = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        remote_pre = bool(m.group("pre"))
+    else:
+        from packaging.version import InvalidVersion, Version
+
+        try:
+            rv = Version(remote_version)
+        except InvalidVersion as e:
+            raise ValueError(f"Unsupported remote version format: {remote_version!r}") from e
+        if rv.epoch != 0:
+            return False  # epoch-0 local version is older than any positive epoch
+        parts = rv.release
+        remote_ver = (parts[0], parts[1] if len(parts) > 1 else 0, parts[2] if len(parts) > 2 else 0)
+        remote_pre = rv.is_prerelease and not rv.is_postrelease and not any(parts[3:])
     major_diff, minor_diff, patch_diff = [a - b for a, b in zip(local_ver, remote_ver)]
     return (
         (remote_pre and local_ver == remote_ver)  # final release replacing a pre-release

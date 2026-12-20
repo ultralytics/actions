@@ -340,15 +340,13 @@ def test_auto_merge_actions_prs_merges_eligible_update(monkeypatch):
                     "stderr": "",
                 },
             )
-        if cmd[:2] == ["gh", "api"] and "/actions/runs" in cmd[2]:
-            runs = {"total_count": 1, "workflow_runs": [{"name": "CI", "status": "completed", "conclusion": "success"}]}
-            return type("Result", (), {"returncode": 0, "stdout": json.dumps(runs), "stderr": ""})
         if cmd[:3] == ["gh", "pr", "merge"]:
             return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})
         raise AssertionError(cmd)
 
     monkeypatch.setattr(github_report.subprocess, "run", fake_run)
     monkeypatch.setattr(github_report, "dependabot_pr_state", lambda *args: (True, False))
+    monkeypatch.setattr(github_report, "ci_passed", lambda *args, **kwargs: True)
 
     report = github_report.auto_merge_actions_prs("ultralytics", {"repo": "https://github.com/ultralytics/repo"})
 
@@ -474,9 +472,6 @@ def test_auto_merge_actions_prs_skips_without_passing_checks(monkeypatch):
                     "stderr": "",
                 },
             )
-        if cmd[:2] == ["gh", "api"] and "/actions/runs" in cmd[2]:
-            runs = {"total_count": 1, "workflow_runs": [{"name": "CI", "status": "completed", "conclusion": "success"}]}
-            return type("Result", (), {"returncode": 0, "stdout": json.dumps(runs), "stderr": ""})
         if cmd[:3] == ["gh", "pr", "merge"]:
             raise AssertionError("Unexpected merge")
         raise AssertionError(cmd)
@@ -609,13 +604,11 @@ def test_auto_merge_actions_prs_conflicts_failures_and_repo_limit(monkeypatch):
                 pr(5, "MERGEABLE", "Other"),
             ]
             return SimpleNamespace(returncode=0, stdout=json.dumps(prs), stderr="")
-        if cmd[:2] == ["gh", "api"] and "/actions/runs" in cmd[2]:
-            runs = {"total_count": 1, "workflow_runs": [{"name": "CI", "status": "completed", "conclusion": "success"}]}
-            return SimpleNamespace(returncode=0, stdout=json.dumps(runs), stderr="")
         return SimpleNamespace(returncode=int(cmd[3] == "2"), stdout="", stderr="boom")
 
     monkeypatch.setattr(github_report.subprocess, "run", fake_run)
     monkeypatch.setattr(github_report, "dependabot_pr_state", lambda *args: (True, False))
+    monkeypatch.setattr(github_report, "ci_passed", lambda *args, **kwargs: True)
     report = github_report.auto_merge_actions_prs("ultralytics", {"repo": "url"})
 
     assert "- ❌ ultralytics/repo#1: merge conflicts" in report

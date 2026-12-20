@@ -400,10 +400,6 @@ def test_read_paginate_and_ledger_guards(monkeypatch):
     assert real.session.get.call_count == 4
 
     source = action()
-    source.get.return_value = response(data=[{}] * 100)
-    with pytest.raises(RuntimeError, match="exceeded 10,000 items"):
-        source.paginate("url", hard=True)
-
     source.get.return_value = ledger_response({})
     with pytest.raises(TypeError, match="invalid schema"):
         cla._ledger(source)

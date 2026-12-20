@@ -130,26 +130,22 @@ def format_markdown_tables(content: str, fenced: set[int] | None = None) -> str:
     return "\n".join(output)
 
 
-def _scan_code_blocks(markdown_content: str) -> tuple[dict[str, list[tuple[str, str, tuple[int, int]]]], set[int]]:
-    """Scan Markdown fences once, returning Python/Bash block ranges alongside all fenced line indices."""
+def extract_code_blocks(
+    markdown_content: str, fenced: set[int] | None = None
+) -> dict[str, list[tuple[str, str, tuple[int, int]]]]:
+    """Scan Markdown fences once, returning Python/Bash `(indent, body, range)` entries and optional fenced indices."""
     blocks: dict[str, list[tuple[str, str, tuple[int, int]]]] = {"python": [], "bash": []}
-    fenced: set[int] = set()
     lines = markdown_content.split("\n")
     for start, end, indent, marker, tag, close in iter_markdown_fences(lines, max_indent=None):
-        fenced.update(range(start, end + 1))
+        if fenced is not None:
+            fenced.update(range(start, end + 1))
         if close and marker == "```" and close.group(1) == indent and end > start + 1:
             body = "\n".join(lines[start + 1 : end])
             if PY_LANG.fullmatch(tag):
                 blocks["python"].append((indent, body, (start + 1, end)))
             elif BASH_LANG.fullmatch(tag):
                 blocks["bash"].append((indent, body, (start + 1, end)))
-    return blocks, fenced
-
-
-def extract_code_blocks(markdown_content):
-    """Extracts Python and Bash code blocks from Markdown content."""
-    scanned, _ = _scan_code_blocks(markdown_content)
-    return {k: [(indent, body) for indent, body, _ in v] for k, v in scanned.items()}
+    return blocks
 
 
 def remove_indentation(code_block, num_spaces):
@@ -238,13 +234,10 @@ _SNIPPET_COUNTER = itertools.count()
 
 
 def generate_temp_filename(file_path, index, code_type):
-    """Creates unique temp filename capped well below OS filename limits."""
-    stem = file_path.stem[:64]
-    code_letter = code_type[0]  # 'p' for python, 'b' for bash
-    path_part = str(file_path.parent).replace("/", "_").replace("\\", "_").replace(" ", "-")[-64:]
+    """Creates unique ASCII temp filename bounded well below OS 255-byte filename limits."""
+    stem = re.sub(r"[^A-Za-z0-9_.-]", "_", file_path.stem)[:64] or "md"
     ext = ".py" if code_type == "python" else ".sh"
-    filename = f"{stem}_{path_part}_{code_letter}{index}_{next(_SNIPPET_COUNTER)}{ext}"
-    return re.sub(r"[^\w\-.]", "_", filename)
+    return f"{stem}_{code_type[0]}{index}_{next(_SNIPPET_COUNTER)}{ext}"
 
 
 def process_markdown_file(
@@ -253,18 +246,14 @@ def process_markdown_file(
     """Processes a Markdown file, extracting code blocks into temp files and returning the content and file info."""
     try:
         markdown_content = Path(file_path).read_text(encoding="utf-8")
-        code_blocks_by_type, scanned_fenced = _scan_code_blocks(markdown_content)
-        if fenced is not None:
-            fenced.update(scanned_fenced)
+        code_blocks_by_type = extract_code_blocks(markdown_content, fenced=fenced)
         temp_files = []
-        for code_type, offset in [
-            (t, o) for t, o, on in (("python", 0, process_python), ("bash", 1000, process_bash)) if on
-        ]:
+        for code_type in (t for t, on in (("python", process_python), ("bash", process_bash)) if on):
             for i, (spaces, code_block, line_range) in enumerate(code_blocks_by_type[code_type]):
                 if verbose:
                     print(f"Extracting {code_type} code block {i} from {file_path}")
                 num_spaces = len(spaces)
-                temp_file_path = temp_dir / generate_temp_filename(file_path, i + offset, code_type)
+                temp_file_path = temp_dir / generate_temp_filename(file_path, i, code_type)
                 with open(temp_file_path, "w", encoding="utf-8") as temp_file:
                     temp_file.write(f"{remove_indentation(code_block, num_spaces)}\n")
                 temp_files.append((num_spaces, temp_file_path, line_range))

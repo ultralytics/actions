@@ -37,9 +37,7 @@ SECTION_ALIASES = {
     "Note": "Notes",
     "Reference": "References",
 }
-LIST_RX = re.compile(
-    r"""^(\s*)(?:[-*+•]\s+|(?:\d+|[A-Za-z]|x{1,3}(?:ix|iv|v?i{0,3})|ix|iv|vi{1,3}|i{2,3}|X{1,3}(?:IX|IV|V?I{0,3})|IX|IV|VI{1,3}|I{2,3})[\.\)]\s+)"""
-)
+LIST_RX = re.compile(r"""^(\s*)(?:[-*+•]\s+|(?:\d+\.|[A-Za-z]\.|(?:\d+|[A-Za-z]+)\))\s+)""")
 TABLE_RX = re.compile(r"^\s*\|.*\|\s*$")
 TABLE_RULE_RX = re.compile(r"^\s*[:\-\|\s]{3,}$")
 TREE_CHARS = ("└", "├", "│", "─")

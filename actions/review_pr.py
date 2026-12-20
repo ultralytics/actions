@@ -27,7 +27,6 @@ from .utils import (
     sanitize_ai_text,
     should_skip_file,
 )
-from .utils.common_utils import is_added_diff_header
 
 REVIEW_MARKER = "## 🔍 PR Review"
 ERROR_MARKER = "⚠️ Review generation encountered an error"
@@ -51,25 +50,15 @@ def _clip_tool_output(text: str, limit: int = MAX_TOOL_OUTPUT_CHARS) -> str:
 
 
 def _match_glob(path: str, pattern: str | None) -> bool:
-    """Match a repo-relative path against a glob, supporting independent `**` segments for zero or more directories."""
+    """Match a repo-relative path against a glob pattern."""
     if not pattern:
         return True
     pat = (pattern[2:] if pattern.startswith("./") else pattern) + ("*" if pattern.endswith("/") else "")
-    if "**" not in (parts := pat.split("/")):
-        return fnmatch(path, pat)
-    states = {0}
-    for seg in [*path.split("/"), None]:
-        while nxt := {i + 1 for i in states if i < len(parts) and parts[i] == "**"} - states:
-            states |= nxt
-        if seg is None:
-            return len(parts) in states
-        states = {
-            t
-            for i in states
-            if i < len(parts)
-            for t in ((i,) if parts[i] == "**" else (i + 1,) if fnmatch(seg, parts[i]) else ())
-        }
-    return False
+    return (
+        fnmatch(path, pat)
+        or (pat.startswith("**/") and fnmatch(path, pat[3:]))
+        or ("/**/" in pat and fnmatch(path, pat.replace("/**/", "/")))
+    )
 
 
 def _head_blobs(event: Action | None, head_sha: str | None, local_checkout: bool) -> tuple[dict[str, int | None], bool]:
@@ -91,28 +80,6 @@ def _head_blobs(event: Action | None, head_sha: str | None, local_checkout: bool
         for t in payload.get("tree", [])
         if t.get("type") == "blob"
     }, bool(payload.get("truncated"))
-
-
-def _blob_size(
-    event: Action | None, sha: str, path: str, blobs: dict[str, int | None], truncated: bool, limit: int
-) -> int | None:
-    """Return byte size of `path` at `sha`, or None if absent/unverifiable; raises if lookup fails."""
-    if (size := blobs.get(path)) is not None:
-        return size
-    if path not in blobs and not truncated:
-        return None
-    if not event:
-        raise RuntimeError(f"cannot verify size of {path} without GitHub client")
-    r = event.get(
-        f"{GITHUB_API_URL}/repos/{event.repository}/contents/{quote(path)}?ref={sha}", expected_status=[200, 403, 404]
-    )
-    if r.status_code == 200 and isinstance(meta := r.json(), dict):
-        return meta["size"] if isinstance(meta.get("size"), int) else None
-    if r.status_code == 404:
-        return None
-    if r.status_code == 403 and "too_large" in (r.text or ""):
-        return limit + 1
-    raise RuntimeError(f"contents lookup failed for {path}: HTTP {r.status_code}")
 
 
 def _clip(text: str, limit: int | None) -> str:
@@ -182,28 +149,45 @@ def _fit(entries: list[str], budget: int | None, separator: int = 1) -> tuple[li
 def _format_review_history(
     history: dict, limit: int | None = None, clip: int | None = None, budget: int | None = None
 ) -> str:
-    """Render prior reviews and the responses to them as review context, oldest dropped first when over budget."""
-    sections = []
-    share = budget // 4 if budget else None  # each response section gets a quarter, leaving half for the reviews
-    for title, key in (("Other review comments on this PR", "others"), ("Replies to your findings", "replies")):
-        if entries := history.get(key):
-            kept, dropped = _fit([_clip(e, share or clip) for e in entries], share)  # clipped to fit, never dropped
-            note = f" ({dropped} older comment(s) omitted for length)" if dropped else ""
-            sections.append(f"### {title}{note}\n" + "\n".join(kept))
-
+    """Render prior reviews and responses/discussion as review context, oldest dropped first when over budget."""
+    active = [
+        (title, entries)
+        for title, key in (
+            ("Other review comments on this PR", "others"),
+            ("Replies to your findings", "replies"),
+            ("PR discussion comments", "discussion"),
+        )
+        if (entries := history.get(key))
+    ]
     reviews = history.get("reviews") or []
     shown = reviews[-limit:] if limit else reviews
-    remaining = max(0, budget - sum(len(s) + 2 for s in sections)) if budget else None
+    sec_reserve = (
+        min(sum(sum(len(e) + 1 for e in entries) + 80 for _, entries in active), budget // 2)
+        if budget and active
+        else 0
+    )
+    rev_budget = budget - sec_reserve if budget else None
     rendered = []
     for r in shown:
         heading = f"### Review {r['number']} (commit {r['commit']})\n"
-        body_limit = max(1, remaining - len(heading)) if remaining is not None else None
+        body_limit = max(1, rev_budget - len(heading)) if rev_budget is not None else None
         review_clip = min(clip, body_limit) if (clip and body_limit) else (clip or body_limit)
         rendered.append(f"{heading}{_clip(r['body'], review_clip)}")
-    kept, dropped = _fit(rendered, remaining, separator=2)
-    if omitted := dropped + len(reviews) - len(shown):
-        kept.insert(0, f"### {omitted} older review(s) omitted for length")
-    return "\n\n".join(kept + sections)
+    kept_rev, dropped_rev = _fit(rendered, rev_budget, separator=2)
+    if omitted := dropped_rev + len(reviews) - len(shown):
+        kept_rev.insert(0, f"### {omitted} older review(s) omitted for length")
+    sec_rem = max(0, budget - sum(len(s) + 2 for s in kept_rev)) if budget else None
+    sections = []
+    for idx, (title, entries) in enumerate(active):
+        share = max(0, sec_rem - 80) // (len(active) - idx) if sec_rem is not None else None
+        kept, dropped = _fit([_clip(e, share or clip) for e in entries], share)
+        if kept:
+            note = f" ({dropped} older comment(s) omitted for length)" if dropped else ""
+            block = f"### {title}{note}\n" + "\n".join(kept)
+            sections.append(block)
+            if sec_rem is not None:
+                sec_rem = max(0, sec_rem - len(block) - 2)
+    return "\n\n".join(kept_rev + sections)
 
 
 def _fetch_head_file(event: Action, sha: str, path: str) -> str | None:
@@ -262,8 +246,6 @@ def _split_augmented_diff_by_file(augmented_diff: str) -> dict[str, list[str]]:
 
 
 def _find_oversized_added_files(
-    diff_chunks: dict[str, list[str]],
-    skipped_files: list[str],
     event: Action | None,
     head_sha: str | None,
     local_checkout: bool,
@@ -271,10 +253,8 @@ def _find_oversized_added_files(
     limit: int = 1_000_000,
 ) -> list[tuple[str, int]] | None:
     """Return newly added files larger than `limit` bytes, or None when candidate sizes could not be verified."""
-    added = {p for p, lines in diff_chunks.items() if is_added_diff_header(lines[1:])}
-    added_skipped = getattr(event, "_added_skipped_files", None)
-    candidates = sorted(added | set(added_skipped if isinstance(added_skipped, (list, set)) else skipped_files))
-    if not candidates:
+    candidates = getattr(event, "_added_files", None)
+    if not isinstance(candidates, list) or not candidates:
         return []
     if not head_sha or (not local_checkout and not event):
         return None
@@ -284,8 +264,8 @@ def _find_oversized_added_files(
             blob_cache.append((blobs, truncated))
         oversized = []
         for p in candidates:
-            if (sz := _blob_size(event, head_sha, p, blobs, truncated, limit)) is None:
-                return None  # identified addition missing from tree/API: fail closed so approval is never granted
+            if (sz := blobs.get(p)) is None:
+                return None  # identified addition missing from tree (e.g. truncated): fail closed
             if sz > limit:
                 oversized.append((p, sz))
         return oversized
@@ -442,18 +422,8 @@ def build_review_agent_tools(
                         for c in event.paginate(url, hard=True)
                     ]
                 )
-        comments = discussion[0] if discussion else []
-        disc_reserve = min(sum(len(c) + 1 for c in comments) + 160, MAX_TOOL_OUTPUT_CHARS // 4) if comments else 0
-        hist = _format_review_history(review_history, budget=MAX_TOOL_OUTPUT_CHARS - disc_reserve)
-        disc_budget = max(0, MAX_TOOL_OUTPUT_CHARS - (len(hist) + 2 if hist else 0) - 80)
-        kept, dropped = _fit(comments, disc_budget)
-        disc = (
-            f"### PR discussion comments{f' ({dropped} older comment(s) omitted for length)' if dropped else ''}\n"
-            + "\n".join(kept)
-            if kept
-            else ""
-        )
-        return _clip_tool_output("\n\n".join(p for p in (hist, disc) if p))
+        combined = {**review_history, "discussion": discussion[0]} if discussion and discussion[0] else review_history
+        return _clip_tool_output(_format_review_history(combined, budget=MAX_TOOL_OUTPUT_CHARS))
 
     def _tool(name: str, description: str, **props) -> dict:
         return {
@@ -628,9 +598,7 @@ def generate_pr_review(
     guidelines_section = get_repo_guidelines(review_model, event, head_sha, local_checkout)
     diff_chunks = _split_augmented_diff_by_file(augmented_diff)
     blob_cache = []
-    oversized_added_files = _find_oversized_added_files(
-        diff_chunks, skipped_files, event, head_sha, local_checkout, blob_cache
-    )
+    oversized_added_files = _find_oversized_added_files(event, head_sha, local_checkout, blob_cache)
 
     # Carry prior reviews and human comments forward so findings are not repeated, contradicted, or silently reversed
     history_section = ""
@@ -907,7 +875,7 @@ def clear_previous_review(event: Action) -> tuple[dict, list[tuple[str, str | No
         and REVIEW_MARKER in (r.get("body") or "")
     ]
     comments = event.paginate(f"{GITHUB_API_URL}/repos/{event.repository}/pulls/{pr_number}/comments", hard=True)
-    history = _build_review_history(owned, comments, bot_username, [r for r in reviews if r not in owned])
+    history = _build_review_history(owned, comments, bot_username, reviews)
     owned_ids = {r["id"] for r in owned}
     dismiss_urls = [
         (f"{reviews_base}/{r['id']}/dismissals", r.get("commit_id"))

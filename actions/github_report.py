@@ -282,14 +282,6 @@ def auto_merge_actions_prs(org, repos):
             if len(checks) >= 100:  # gh reads at most 100 checks, so a failing one may be unread
                 skip(pr_ref, "too many status checks to read")
                 continue
-            if not ci_passed(org, repo_name, pr["headRefOid"], require_ci=labeled):
-                skip(
-                    pr_ref,
-                    "the repository's CI workflow has not passed"
-                    if labeled
-                    else "workflow runs on head have not all completed cleanly",
-                )
-                continue
             if merged >= 1:
                 skip(pr_ref, f"already merged 1 PR in {repo_name}", icon="⏭️", record=False)
                 continue
@@ -300,6 +292,14 @@ def auto_merge_actions_prs(org, repos):
             if unpassed := get_unpassed_status_checks(pr.get("statusCheckRollup")):
                 names = ", ".join(check.get("name") or check.get("context") or "?" for check in unpassed)
                 skip(pr_ref, f"checks not passing ({names})")
+                continue
+            if not ci_passed(org, repo_name, pr["headRefOid"], require_ci=labeled):
+                skip(
+                    pr_ref,
+                    "the repository's CI workflow has not passed"
+                    if labeled
+                    else "workflow runs on head have not all completed cleanly",
+                )
                 continue
 
             print(f"    🔀 Merging (mergeable={mergeable})...")

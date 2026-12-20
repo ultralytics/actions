@@ -60,7 +60,7 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
     max_errors = max(1, chars // 4000)
     tail_cap = max(chars * 2, 65536)
     tail, tail_len, pos = deque(), 0, 0
-    substantive, generic, saved = [], [], None  # each error entry is (end_pos, excerpt)
+    substantive, generic, saved = [], [], None  # each error entry is (start_pos, end_pos, excerpt)
 
     def _strip(m: re.Match) -> str:
         nonlocal prev
@@ -95,9 +95,10 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
             target = generic if any(g in err_match.group(0) for g in GENERIC_ERRORS) else substantive
             if len(target) < max_errors:
                 snap = "".join(tail)
+                err_start = pos - (len(cleaned) - err_match.start())
                 err_end = pos - (len(cleaned) - err_match.end())
                 excerpt = snap[: len(snap) - (pos - err_end)][-max(1, chars // 2) :]
-                target.append((err_end, excerpt))
+                target.append((err_start, err_end, excerpt))
 
     # Stream line-by-line with bounded tail & error snapshots so multi-MB logs or verbose cleanup cannot OOM or hide errors
     carry = b""
@@ -120,14 +121,13 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
     tail_text, substantive, generic, end_pos = (
         saved if saved is not None else ("".join(tail), substantive, generic, pos)
     )
-    early_sub = [(ep, ex) for ep, ex in substantive if ep <= end_pos - chars // 2]
-    early_gen = [(ep, ex) for ep, ex in generic if ep <= end_pos - chars // 2]
+    cutoff = end_pos - chars // 2
+    early_sub = [(ep, ex) for es, ep, ex in substantive if es < cutoff]
+    early_gen = [(ep, ex) for es, ep, ex in generic if es < cutoff]
     chosen = early_sub[:max_errors]
-    if early_gen:
-        if len(chosen) == max_errors and early_gen[0][0] < chosen[0][0]:
-            chosen = [early_gen[0], *chosen[:-1]]  # reserve one slot for an earlier primary failure
-        elif len(chosen) < max_errors:
-            chosen = sorted([*chosen, *early_gen[: max_errors - len(chosen)]], key=lambda item: item[0])
+    if early_gen and (len(chosen) < max_errors or early_gen[0][0] < chosen[0][0]):
+        keep = max_errors - (len(chosen) == max_errors)
+        chosen = sorted([*chosen[:keep], *early_gen[: max_errors - len(chosen[:keep])]], key=lambda item: item[0])
     if end_pos > chars and chosen:  # a long log's tail misses failures annotated earlier, such as pytest's
         room, prev_end, parts = chars // 2 // len(chosen), 0, []
         for ep, ex in chosen:

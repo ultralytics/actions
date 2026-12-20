@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import os
 import re
 import socket
@@ -61,7 +62,6 @@ SKIP_PATTERNS = (
 
 # Regex to extract file path from git diff header (handles quoted paths with spaces/renames)
 DIFF_FILE_PATTERN = re.compile(r' "?b/(.+?)"?$')
-_GIT_UNESCAPE = {b"a": b"\a", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v"}
 
 REQUESTS_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36",
@@ -252,59 +252,39 @@ def parse_diff_path(line: str) -> str | None:
         return None
     rest = line[11:]
     if rest.endswith('"') and (idx := rest.rfind(' "b/')) != -1:
-        raw = re.sub(
-            rb"\\([0-7]{3}|.)",
-            lambda m: bytes([int(m[1], 8)]) if len(m[1]) == 3 else _GIT_UNESCAPE.get(m[1], m[1]),
-            rest[idx + 4 : -1].encode(),
-        )
-        return raw.decode("utf-8", errors="replace")
+        return codecs.escape_decode(rest[idx + 4 : -1].encode())[0].decode("utf-8", errors="replace")
     mid = (len(rest) - 1) // 2
     if rest.startswith("a/") and len(rest) % 2 == 1 and rest[mid : mid + 3] == " b/" and rest[2:mid] == rest[mid + 3 :]:
         return rest[mid + 3 :]
     return match.group(1).rstrip('"') if (match := DIFF_FILE_PATTERN.search(line)) else None
 
 
-def is_added_diff_header(lines) -> bool:
-    """Return True if a diff chunk's header lines indicate a newly added or copied blob (not a submodule)."""
-    added = False
-    for line in lines:
-        if line.startswith(("--- ", "+++ ", "@@ ", "Binary files ")):
-            break
-        if line.startswith(("new file mode 160000", "new mode 160000")):
-            return False
-        if line.startswith(("new file mode", "copy to ")):
-            added = True
-    return added
-
-
-def filter_diff_text(diff_text: str, return_added: bool = False):
-    """Filter diff text to exclude lock files and other generated files, returning (filtered_diff, skipped_files)."""
+def filter_diff_text(diff_text: str, added_files: set[str] | None = None) -> tuple[str, list[str]]:
+    """Filter diff text to exclude lock/generated files, optionally recording all added/copied non-submodule paths."""
     if not diff_text or diff_text.startswith("ERROR"):
-        return (diff_text, [], []) if return_added else (diff_text, [])
-    filtered_lines, skipped_files, added_skipped = [], set(), set()
-    current, skip_current, skipped_chunk = None, False, []
-
-    def flush_skipped():
-        if skip_current and current and is_added_diff_header(skipped_chunk):
-            added_skipped.add(current)
+        return diff_text, []
+    filtered_lines, skipped_files = [], set()
+    current, skip_current, in_header = None, False, False
 
     for line in diff_text.split("\n"):
         if line.startswith("diff --git"):
-            flush_skipped()
             current = parse_diff_path(line)
             skip_current = bool(current and should_skip_file(current))
-            skipped_chunk = []
+            in_header = added_files is not None and bool(current)
             if skip_current:
                 skipped_files.add(current)
             else:
                 filtered_lines.append(line)
-        elif not skip_current:
-            filtered_lines.append(line)
-        elif len(skipped_chunk) < 10:  # diff headers precede ---/Binary/@@ within a few lines
-            skipped_chunk.append(line)
-    flush_skipped()
-    result = ("\n".join(filtered_lines), sorted(skipped_files))
-    return (*result, sorted(added_skipped)) if return_added else result
+        else:
+            if in_header:
+                if line.startswith(("--- ", "+++ ", "@@ ", "Binary files ", "new file mode 160000", "new mode 160000")):
+                    in_header = False
+                elif line.startswith(("new file mode", "copy to ")):
+                    added_files.add(current)
+                    in_header = False
+            if not skip_current:
+                filtered_lines.append(line)
+    return "\n".join(filtered_lines), sorted(skipped_files)
 
 
 def format_skipped_files_dropdown(skipped_files: list[str], max_files: int = 100) -> str:

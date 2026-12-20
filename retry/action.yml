@@ -60,24 +60,17 @@ runs:
       shell: bash
       env:
         # Note: Workflow env vars are automatically inherited; use internal names so caller RETRY_* vars stay intact.
-        _ULTRALYTICS_RETRY_COMMANDS: ${{ inputs.run }}
-        _ULTRALYTICS_RETRY_RUNNER_OS: ${{ runner.os }}
-        _ULTRALYTICS_RETRY_TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
-        _ULTRALYTICS_RETRY_RETRIES: ${{ inputs.retries }}
-        _ULTRALYTICS_RETRY_DELAY_SECONDS: ${{ inputs.retry_delay_seconds }}
-        _ULTRALYTICS_RETRY_BACKOFF: ${{ inputs.backoff }}
-        _ULTRALYTICS_RETRY_JITTER: ${{ inputs.jitter }}
-        _ULTRALYTICS_RETRY_SHELL: ${{ inputs.shell }}
+        _ul_commands: ${{ inputs.run }}
+        _ul_timeout_mins: ${{ inputs.timeout_minutes }}
+        _ul_retries: ${{ inputs.retries }}
+        _ul_delay_secs: ${{ inputs.retry_delay_seconds }}
+        _ul_backoff: ${{ inputs.backoff }}
+        _ul_jitter: ${{ inputs.jitter }}
+        _ul_shell: ${{ inputs.shell }}
       run: |
         set +e  # Don't exit on error - we handle errors manually
-
-        _ul_commands="$_ULTRALYTICS_RETRY_COMMANDS"; _ul_runner_os="$_ULTRALYTICS_RETRY_RUNNER_OS"
-        _ul_retries="$_ULTRALYTICS_RETRY_RETRIES"; _ul_delay_secs="$_ULTRALYTICS_RETRY_DELAY_SECONDS"
-        _ul_timeout_mins="$_ULTRALYTICS_RETRY_TIMEOUT_MINUTES"; _ul_backoff="$_ULTRALYTICS_RETRY_BACKOFF"
-        _ul_jitter="$_ULTRALYTICS_RETRY_JITTER"; _ul_shell="$_ULTRALYTICS_RETRY_SHELL"; _ul_exit_code=0
-        unset _ULTRALYTICS_RETRY_COMMANDS _ULTRALYTICS_RETRY_RUNNER_OS _ULTRALYTICS_RETRY_TIMEOUT_MINUTES \
-            _ULTRALYTICS_RETRY_RETRIES _ULTRALYTICS_RETRY_DELAY_SECONDS _ULTRALYTICS_RETRY_BACKOFF \
-            _ULTRALYTICS_RETRY_JITTER _ULTRALYTICS_RETRY_SHELL
+        export -n _ul_commands _ul_timeout_mins _ul_retries _ul_delay_secs _ul_backoff _ul_jitter _ul_shell
+        _ul_exit_code=0
 
         # Validate string and numeric inputs before arithmetic
         case "$_ul_backoff" in exponential|fixed) ;; *) echo "::error::Invalid backoff '$_ul_backoff'; must be 'exponential' or 'fixed'"; exit 1 ;; esac
@@ -93,7 +86,7 @@ runs:
         _ul_max_attempts=$((1 + 10#$_ul_retries))  # Initial run + retries
 
         _ul_python_bin=""
-        if [ "$_ul_runner_os" = "Windows" ]; then
+        if [ "$RUNNER_OS" = "Windows" ]; then
             if [ "$_ul_shell" = "python" ] && ! _ul_python_bin=$(command -v python || command -v python3); then
                 echo "::error::Python 3 is required for shell: python on this runner"; exit 1
             fi
@@ -118,7 +111,7 @@ runs:
             # Execute the script with a deadline, terminating its process group and tracked descendants on timeout.
             _ul_timeout_marker="${_ul_temp_script}.timeout"
             rm -f "$_ul_timeout_marker"
-            if [ "$_ul_runner_os" = "Windows" ]; then
+            if [ "$RUNNER_OS" = "Windows" ]; then
                 _ul_python=""
                 [ "$_ul_shell" = "python" ] && _ul_python=$(cygpath -w "$_ul_python_bin")
                 _ULTRALYTICS_RETRY_EXECUTABLE=$(cygpath -w "$BASH") \
