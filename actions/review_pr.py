@@ -670,9 +670,10 @@ def generate_pr_review(
 
     continuity_section = ""
     if prior_reviews:
+        review_number = review_history.get("total_reviews", len(prior_reviews)) + 1
         continuity_section = (
             f"CONTINUITY - you already reviewed this PR {len(prior_reviews)} time(s), this is review "
-            f"{len(prior_reviews) + 1}:\n"
+            f"{review_number}:\n"
             "- PRIOR REVIEWS below carries your earlier summaries and findings plus the replies to them; the diff "
             "shows the current state\n"
             "- Never contradict yourself without cause: a change made to satisfy an earlier finding is not a new "

@@ -122,9 +122,12 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
     )
     early_sub = [(ep, ex) for ep, ex in substantive if ep <= end_pos - chars // 2]
     early_gen = [(ep, ex) for ep, ex in generic if ep <= end_pos - chars // 2]
-    chosen = list(early_sub[:max_errors])
-    if early_gen and (not chosen or early_gen[0][0] < chosen[0][0]):  # keep an earlier primary failure before teardown
-        chosen = [early_gen[0], *chosen[: max_errors - 1]] if chosen else early_gen[:max_errors]
+    chosen = early_sub[:max_errors]
+    if early_gen:
+        if len(chosen) == max_errors and early_gen[0][0] < chosen[0][0]:
+            chosen = [early_gen[0], *chosen[:-1]]  # reserve one slot for an earlier primary failure
+        elif len(chosen) < max_errors:
+            chosen = sorted([*chosen, *early_gen[: max_errors - len(chosen)]], key=lambda item: item[0])
     if end_pos > chars and chosen:  # a long log's tail misses failures annotated earlier, such as pytest's
         room, prev_end, parts = chars // 2 // len(chosen), 0, []
         for ep, ex in chosen:

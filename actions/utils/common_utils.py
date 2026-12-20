@@ -199,6 +199,8 @@ SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
 THEMATIC_BREAK = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
 BARE_LIST = re.compile(r"^([ ]*)(?:[-*+]|\d{1,9}[.)])[ \t]*$")
 LINK_REF_DEF = re.compile(r"^ {0,3}\[[^\]]+\]:[ \t]*\S")
+HTML_RAW_OPEN = re.compile(r"^ {0,3}<(pre|script|style|textarea)(?:[ \t/>]|$)", re.IGNORECASE)
+HTML_BLOCK_QUOTE = re.compile(r"^ {0,3}<blockquote(?:[ \t/>]|$)", re.IGNORECASE)
 HTML_BLOCK_OPEN = re.compile(
     r"^ {0,3}(?:<\?|<![A-Z]|<!\[CDATA\[|</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(?:[ \t/>]|$))",
     re.IGNORECASE,
@@ -259,6 +261,27 @@ def _consume_list_markers(raw: str, list_cols: list[int]) -> int:
     return off
 
 
+def _html_block_closer(s: str) -> re.Pattern | str | None:
+    """Return closing pattern/token for a CommonMark HTML block (types 1, 3-6), `""` for blank-ended, or None."""
+    if m := HTML_RAW_OPEN.match(s):
+        return re.compile(rf"</{m.group(1)}>", re.IGNORECASE)
+    stripped = s.lstrip(" ")
+    if stripped.startswith("<?"):
+        return "?>"
+    if stripped.startswith("<![CDATA["):
+        return "]]>"
+    if len(stripped) >= 3 and stripped.startswith("<!") and "A" <= stripped[2] <= "Z":
+        return ">"
+    return "" if HTML_BLOCK_OPEN.match(s) else None
+
+
+def _html_block_close_end(line: str, closer: re.Pattern | str) -> int:
+    """Return exclusive end index where `line` closes an HTML block with `closer`, or -1 if unclosed."""
+    if isinstance(closer, re.Pattern):
+        return m.end() if (m := closer.search(line)) else -1
+    return (idx + len(closer)) if (idx := line.find(closer)) != -1 else -1
+
+
 def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
     """Yield `(start, end, prefix, indent, marker, tag, close)` for each fenced block in `lines`."""
     i, n, list_cols = 0, len(lines), []
@@ -286,6 +309,17 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
                         break
                     i += 1
             i += 1
+            continue
+        rel_content = content[base:] if not off else content
+        if content_lead <= 3 and (closer := _html_block_closer(rel_content)) is not None:
+            list_cols = probe_cols
+            if closer == "":
+                while i < n and lines[i].strip():
+                    i += 1
+            else:
+                while i < n and _html_block_close_end(lines[i], closer) == -1:
+                    i += 1
+                i += 1
             continue
         opened = FENCE_OPEN.match(expanded)
         if not opened or (opened.group(3)[0] == "`" and "`" in expanded[opened.end() :]):
@@ -384,13 +418,15 @@ def _html_tag_end(text: str, i: int, limit: int) -> int:
     return 0
 
 
-def _inline_block_end(text: str, pos: int, line_starts: list[int], table_lines: set[int]) -> int:
+def _inline_block_end(
+    text: str, pos: int, line_starts: list[int], table_lines: set[int], raw_html_lines: set[int]
+) -> int:
     """Return exclusive end index of the CommonMark inline block (table cell, heading, or paragraph) containing `pos`."""
     n = len(text)
     ls = text.rfind("\n", 0, pos) + 1
     nl = text.find("\n", pos)
     le = nl if nl != -1 else n
-    ln = bisect.bisect_right(line_starts, pos) - 1 if table_lines else -1
+    ln = bisect.bisect_right(line_starts, pos) - 1 if line_starts else -1
     if ln in table_lines:
         p = pos
         while p < le:
@@ -401,13 +437,18 @@ def _inline_block_end(text: str, pos: int, line_starts: list[int], table_lines: 
                 return p
             p += 1
         return le
+    if ln in raw_html_lines:
+        while nl != -1 and (ln + 1) in raw_html_lines:
+            ln += 1
+            nl = text.find("\n", nl + 1)
+        return nl if nl != -1 else n
     if ATX_HEADING.match(text[ls:le].rstrip("\r")):
         return le
     while nl != -1:
         ln += 1
         next_nl = text.find("\n", nl + 1)
         end = next_nl if next_nl != -1 else n
-        if ln in table_lines or BLOCK_START.match(text[nl + 1 : end].rstrip("\r")):
+        if ln in table_lines or ln in raw_html_lines or BLOCK_START.match(text[nl + 1 : end].rstrip("\r")):
             return nl
         nl = next_nl
     return n
@@ -430,8 +471,8 @@ def _unclosed_html_comment(line: str) -> int:
     return -1
 
 
-def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = True) -> str:
-    """Replace Markdown fenced blocks, HTML comments, and optional blockquotes/inline code with equal-length spaces."""
+def mask_markdown(text: str, *, inline_code: bool = True) -> str:
+    """Replace Markdown fenced blocks, blockquotes, HTML comments/raw blocks, and optional inline code with spaces."""
     if not text:
         return ""
     lines = text.split("\n")
@@ -441,9 +482,10 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
             fence_raws[start] = lines[start].rstrip("\r")
         for k in range(start, end + 1):
             lines[k] = " " * len(lines[k])
-    # Resolve block HTML comments, blockquotes (including lazy continuations), link defs, tables, and indented code
-    in_html = in_table = False
-    quote_block, can_indent, list_cols, table_lines = "", True, [], set()
+    # Resolve block HTML comments/raw blocks, blockquotes (with lazy continuations), link defs, tables, indented code
+    in_html = in_table = html_blank = False
+    html_closer: re.Pattern | str | None = None
+    quote_block, can_indent, list_cols, table_lines, raw_html_lines = "", True, [], set(), set()
     for k, line in enumerate(lines):
         if in_html:
             in_table = False
@@ -456,6 +498,27 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
                 lines[k] = line[:open_idx] + " " * (len(line) - open_idx)
                 in_html = True
             can_indent = not line.strip()
+            continue
+        if html_closer is not None:
+            in_table = False
+            if html_closer == "":
+                if not line.strip():
+                    html_closer = None
+                    can_indent = True
+                    continue
+                if html_blank:
+                    lines[k] = " " * len(line)
+                else:
+                    raw_html_lines.add(k)
+                continue
+            if (end := _html_block_close_end(line, html_closer)) == -1:
+                lines[k] = " " * len(line)
+                continue
+            lines[k] = " " * end + line[end:]
+            if lines[k].strip():
+                raw_html_lines.add(k)
+            html_closer = None
+            can_indent = True
             continue
         if k in fence_raws:
             fraw = fence_raws[k].expandtabs(4)
@@ -472,7 +535,7 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
         expanded = raw.expandtabs(4)
         lead = len(expanded) - len(expanded.lstrip(" "))
         base = list_cols[-1] if list_cols else 0
-        if not (blockquotes and lead <= base + 3 and expanded.lstrip(" ").startswith(">")):
+        if not (lead <= base + 3 and expanded.lstrip(" ").startswith(">")):
             if quote_block == "para":
                 rel = expanded[base:] if lead >= base else expanded
                 if (
@@ -504,7 +567,7 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
             lines[k] = " " * len(line)
             can_indent, in_table = True, False
             continue
-        if blockquotes and content_lead <= 3 and content.lstrip(" ").startswith(">"):
+        if content_lead <= 3 and content.lstrip(" ").startswith(">"):
             lines[k] = " " * len(line)
             can_indent, in_table = True, False
             inner = QUOTE_PREFIX.sub("", content)
@@ -546,6 +609,24 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
                 can_indent = True
             continue
         rel_content = content[base:] if not off else content
+        if content_lead <= 3 and (closer := _html_block_closer(rel_content)) is not None:
+            in_table = False
+            if closer == "":
+                html_blank = bool(HTML_BLOCK_QUOTE.match(rel_content))
+                if html_blank:
+                    lines[k] = " " * len(line)
+                else:
+                    raw_html_lines.add(k)
+                html_closer = ""
+            elif (end := _html_block_close_end(line, closer)) != -1:
+                lines[k] = " " * end + line[end:]
+                if lines[k].strip():
+                    raw_html_lines.add(k)
+                can_indent = True
+            else:
+                lines[k] = " " * len(line)
+                html_closer, html_blank = closer, True
+            continue
         if prev_can_indent and content_lead <= 3 and LINK_REF_DEF.match(rel_content):
             lines[k] = " " * len(line)
             can_indent, in_table = True, False
@@ -573,7 +654,7 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
             can_indent = True
     joined = "\n".join(lines)
     line_starts: list[int] = []
-    if table_lines:
+    if table_lines or raw_html_lines:
         pos = 0
         for line in lines:
             line_starts.append(pos)
@@ -585,13 +666,19 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
             if chars[p] != "\n":
                 chars[p] = " "
 
+    def _in_raw_html(pos: int) -> bool:
+        return bool(raw_html_lines) and (bisect.bisect_right(line_starts, pos) - 1) in raw_html_lines
+
     while i < n:
         if chars[i] == "\\" and i + 1 < n and chars[i + 1] in ASCII_PUNCT:
             i += 2  # CommonMark backslash escape never starts a code span or HTML comment
             continue
         if chars[i] == "`":
+            if _in_raw_html(i):
+                i += 1
+                continue
             if i >= block_limit:
-                block_limit = _inline_block_end(joined, i, line_starts, table_lines)
+                block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines)
             nxt, matched_end = _close_code_span(joined, i, block_limit)
             if inline_code and matched_end:
                 _blank(i, matched_end)
@@ -599,7 +686,7 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
             continue
         if joined.startswith("<!--", i):
             if i >= block_limit:
-                block_limit = _inline_block_end(joined, i, line_starts, table_lines)
+                block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines)
             if (end := joined.find("-->", i + 4, block_limit)) != -1:
                 _blank(i, end + 3)
                 i = end + 3
@@ -608,15 +695,18 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
             continue
         if chars[i] == "<":
             if i >= block_limit:
-                block_limit = _inline_block_end(joined, i, line_starts, table_lines)
+                block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines)
             if tag_end := _html_tag_end(joined, i, block_limit):
                 if inline_code:  # preserve HTML tags when inline_code=False so markup like <del> never creates a match
                     _blank(i, tag_end)
                 i = tag_end
                 continue
         if chars[i] == "]":
+            if _in_raw_html(i):
+                i += 1
+                continue
             if i >= block_limit:
-                block_limit = _inline_block_end(joined, i, line_starts, table_lines)
+                block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines)
             if m := INLINE_LINK_DEST.match(joined, i, block_limit):
                 if inline_code:
                     _blank(i + 1, m.end())
