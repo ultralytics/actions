@@ -242,7 +242,7 @@ class Action:
                             added_skipped.append(name)
                         continue
                     patch = f.get("patch")
-                    patch_lines = patch.splitlines() if patch else []
+                    patch_lines = patch.split("\n") if patch else []
                     complete = (
                         isinstance(f.get("additions"), int)
                         and isinstance(f.get("deletions"), int)

@@ -215,6 +215,10 @@ HTML_BLOCK_OPEN = re.compile(
     re.IGNORECASE,
 )
 HTML_TAG_NAME = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)(?=[ \t\r\n/>])")
+HTML_MD_ATTR = re.compile(
+    r"""(?:^|\s)markdown(?:\s*=\s*(?:"(?:1|block|span)"|'(?:1|block|span)'|1|block|span))?(?=[\s/>]|$)""",
+    re.IGNORECASE,
+)
 HTML_MASKED_CLOSE = {
     tag: re.compile(rf"</{tag}[ \t\r\n]*>", re.IGNORECASE)
     for tag in ("pre", "code", "blockquote", "del", "script", "style", "textarea")
@@ -349,7 +353,7 @@ def markdown_block_lines(lines: list[str], max_indent: int | None = None) -> tup
     fences: list = []
     table_lines: set[int] = set()
     verbatim_lines: set[int] = set()
-    state = _BlockState(max_indent=max_indent, fences=fences)
+    state = _BlockState(max_indent=max_indent, fences=fences, doc_mode=True)
     for k, line in enumerate(lines):
         state.step(line, k, None, table_lines, verbatim_lines, ref_lines=verbatim_lines)
     state.flush(len(lines) - 1)
@@ -374,7 +378,7 @@ def markdown_block_lines(lines: list[str], max_indent: int | None = None) -> tup
 def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
     """Yield `(start, end, prefix, indent, marker, tag, close)` for each fenced block in `lines`."""
     fences: list = []
-    state = _BlockState(max_indent=max_indent, fences=fences)
+    state = _BlockState(max_indent=max_indent, fences=fences, doc_mode=True)
     for k, line in enumerate(lines):
         state.step(line, k)
     state.flush(len(lines) - 1)
@@ -416,12 +420,12 @@ def _table_row_cols(s: str) -> int:
     return hi - lo + 1
 
 
-def _table_delim_cols(s: str) -> int:
+def _table_delim_cols(s: str, *, allow_list_delim: bool = False) -> int:
     """Return the GFM table column count if `s` is a valid delimiter row (<=3 spaces indent), else 0."""
     if len(s) - len(s.lstrip(" ")) > 3:
         return 0
     st = s.strip(" \t")
-    if "|" not in st or "-" not in st or LIST_MARKER.match(s):
+    if "|" not in st or "-" not in st or (not allow_list_delim and LIST_MARKER.match(s)):
         return 0
     if st.startswith("|"):
         st = st[1:]
@@ -587,9 +591,10 @@ def _breaks_lazy(expanded: str, rel: str, base: int) -> bool:
 class _BlockState:
     """Incremental CommonMark/GFM block container state shared across fence scanning, masking, and nested quotes."""
 
-    def __init__(self, *, max_indent: int | None = 3, fences: list | None = None) -> None:
+    def __init__(self, *, max_indent: int | None = 3, fences: list | None = None, doc_mode: bool = False) -> None:
         self.max_indent = max_indent
         self.fences = fences
+        self.doc_mode = doc_mode
         self.list_cols: list[int] = []
         self.empty_list = False
         self.can_indent = True
@@ -602,6 +607,7 @@ class _BlockState:
         self.fence: tuple[int, str, str, str, str, int, int] | None = None
         self.html_closer: re.Pattern | str | None = None
         self.html_col = 0
+        self.md_html_tags: list[str] = []
         self.child_quote: _BlockState | None = None
 
     def ends_in_para(self) -> bool:
@@ -821,7 +827,15 @@ class _BlockState:
                 self.can_indent, self.in_table, self.empty_list = True, False, False
             return
 
-        off = _consume_list_markers(expanded, self.list_cols, allow_empty=prev_can_indent)
+        doc_table_line = self.doc_mode and (
+            (self.in_table and "|" in expanded[base:])
+            or (
+                prev_in_para
+                and prev_table_cols
+                and _table_delim_cols(expanded[base:], allow_list_delim=True) == prev_table_cols
+            )
+        )
+        off = 0 if doc_table_line else _consume_list_markers(expanded, self.list_cols, allow_empty=prev_can_indent)
         if off:
             self._close_quote(k - 1)
             self.in_table = False
@@ -848,7 +862,7 @@ class _BlockState:
             self.can_indent, self.in_table = True, False
             inner = SINGLE_QUOTE.sub("", rel_content, count=1)
             if self.child_quote is None:
-                self.child_quote = _BlockState(max_indent=self.max_indent, fences=self.fences)
+                self.child_quote = _BlockState(max_indent=self.max_indent, fences=self.fences, doc_mode=self.doc_mode)
             if depth < 50:
                 self.child_quote.step(inner, k=k, depth=depth + 1, prefix=f"{prefix}{expanded[:off]}> ")
             else:
@@ -864,6 +878,24 @@ class _BlockState:
             if closer == "":
                 if raw_html_lines is not None:
                     raw_html_lines.add(k)
+                if self.doc_mode:  # doc/docstring mode: honor Python-Markdown md_in_html containers
+                    tag_start = len(rel_content) - len(rel_content.lstrip(" "))
+                    tag_end, open_tag = _html_tag_end(rel_content, tag_start, len(rel_content))
+                    md_open = bool(open_tag and HTML_MD_ATTR.search(rel_content[tag_start:tag_end]))
+                    if md_open or self.md_html_tags:
+                        if md_open and f"</{open_tag}" not in rel_content[tag_end:].lower():
+                            self.md_html_tags.append(open_tag)
+                        elif (
+                            self.md_html_tags
+                            and (cm := HTML_TAG_NAME.match(rel_content, tag_start))
+                            and cm.group(1)
+                            and cm.group(2).lower() in self.md_html_tags
+                        ):
+                            close_name = cm.group(2).lower()
+                            while self.md_html_tags and self.md_html_tags.pop() != close_name:
+                                pass
+                        self.can_indent = True
+                        return
                 self.html_closer, self.html_col = "", container_col
             elif closer == "<!--":
                 if lines is None and raw_html_lines is not None:
@@ -922,7 +954,12 @@ class _BlockState:
         ):
             return
 
-        if prev_in_para and prev_table_cols and not off and _table_delim_cols(rel_content) == prev_table_cols:
+        if (
+            prev_in_para
+            and prev_table_cols
+            and not off
+            and _table_delim_cols(rel_content, allow_list_delim=self.doc_mode) == prev_table_cols
+        ):
             if table_lines is not None:
                 table_lines.add(k - 1)
                 table_lines.add(k)
