@@ -155,12 +155,17 @@ def _failed_steps(job: dict) -> list[str]:
     return [s["name"] for s in job.get("steps") or [] if s.get("conclusion") in {*FAILED_CONCLUSIONS, "cancelled"}]
 
 
-def failure_signature(event: Action, run: dict, failed: list[dict] | None = None) -> set | None:
+def _resolve_failed(event: Action, run: dict, failed) -> list[dict]:
+    """Return failed jobs from a preloaded list, lazy loader callable, or fresh API fetch."""
+    return failed() if callable(failed) else get_failed_jobs(event, run) if failed is None else failed
+
+
+def failure_signature(event: Action, run: dict, failed=None) -> set | None:
     """Return a run attempt's failed jobs with their failed steps and error annotations, GitHub's record of each error,
     or None when a failed job's errors are unreadable or only generic lines, which tell no causes apart.
     """
     repo, signature = run["repository"]["full_name"], set()
-    for job in get_failed_jobs(event, run) if failed is None else failed:
+    for job in _resolve_failed(event, run, failed):
         notes = event.get(f"{GITHUB_API_URL}/repos/{repo}/check-runs/{job['id']}/annotations")
         errors = tuple(
             sorted(
@@ -175,9 +180,7 @@ def failure_signature(event: Action, run: dict, failed: list[dict] | None = None
     return signature or None  # no failed job, such as a manual cancel, matches nothing
 
 
-def repeats_previous_failure(
-    event: Action, run: dict, failed: list[dict] | None = None, rerun: bool | str = False
-) -> bool:
+def repeats_previous_failure(event: Action, run: dict, failed=None, rerun: bool | str = False) -> bool:
     """Return True when the workflow's previous completed run of this event and branch failed the same way in an attempt
     that alerted. A run cancelled at a job timeout never counts, so a job that times out every run alerts every run.
     """
@@ -195,11 +198,11 @@ def repeats_previous_failure(
     return (sig := failure_signature(event, run, failed)) is not None and sig == failure_signature(event, prev)
 
 
-def analyze_run(event: Action, run: dict, rerun: bool | str = False, failed: list[dict] | None = None) -> str:
+def analyze_run(event: Action, run: dict, rerun: bool | str = False, failed=None) -> str:
     """Return a Markdown triage of the run's failed jobs, or an empty string without an API key or a failed job."""
     if event.should_skip_llm():
         return ""
-    failed = get_failed_jobs(event, run) if failed is None else failed
+    failed = _resolve_failed(event, run, failed)
     if not failed:
         return ""
 
@@ -310,13 +313,18 @@ def run(
                 hard=True,
             ).json()
         )
+
+        def load_failed() -> list[dict]:
+            nonlocal failed
+            if failed is None:
+                failed = get_failed_jobs(event, run_info)
+            return failed
+
         always_rerun_first = bool(source and rerun == "always" and source["run_attempt"] == 1)
-        if not always_rerun_first:
-            failed = get_failed_jobs(event, run_info) if failed is None else failed
-            if repeats_previous_failure(event, run_info, failed, rerun=rerun):
-                print(f"Skipping alert for {run_info['html_url']}: the previous run failed the same way and alerted")
-                return
-        analysis = "" if always_rerun_first else analyze_run(event, run_info, rerun, failed)
+        if not always_rerun_first and repeats_previous_failure(event, run_info, load_failed, rerun=rerun):
+            print(f"Skipping alert for {run_info['html_url']}: the previous run failed the same way and alerted")
+            return
+        analysis = "" if always_rerun_first else analyze_run(event, run_info, rerun, load_failed)
     except Exception as e:  # the alert matters more than its analysis
         print(f"::warning::Failure analysis skipped: {e}")
         analysis = ""

@@ -57,7 +57,8 @@ RST_FIELD_RX = re.compile(
 )
 EPYDOC_RX = re.compile(r"^\s*@(?:param|type|return|rtype|raise)\b", re.MULTILINE)
 NUMPY_UNDERLINE_SECTION_RX = re.compile(
-    r"^\s*(Parameters|Returns|Yields|Raises|Notes|Examples)\n[ \t]*-{3,}\s*$", re.MULTILINE
+    r"^\s*(?:Parameters|Returns|Yields|Receives|Other Parameters|Raises|Warns|Warnings|See Also|Notes|References|Examples|Attributes|Methods)[ \t]*\n[ \t]*-{3,}\s*$",
+    re.MULTILINE,
 )
 TYPED_PARAM_RX = re.compile(  # "name (type):" starts a param at any indent; type tokens joined only by | or ,
     r"""\*{0,2}[A-Za-z_]\w*\s*\(\s*[\w.\[\]'"*-]+(?:\s*[|,]\s*[\w.\[\]'"*-]+)*\s*\)\s*:"""

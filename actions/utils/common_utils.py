@@ -1066,6 +1066,7 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                             break
                         closes -= 1
                     end -= 1
+                _blank(i, end)
                 i = end
                 continue
         if joined.startswith("<!--", i):
