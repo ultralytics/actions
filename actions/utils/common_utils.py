@@ -218,7 +218,7 @@ HTML_MASKED_CLOSE = {
 }
 AUTOLINK = re.compile(r"<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>")
 GFM_AUTOLINK_SCHEME = re.compile(r"(?:https?|ftp)://", re.IGNORECASE)
-ATX_HEADING = re.compile(r"^(?: {0,3}|[ ]*(?:[-*+]|\d{1,9}[.)]) {1,4})#{1,6}(?:[ \t]|$)")
+ATX_HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
 ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 URL_PATTERN = re.compile(
     r"\[(?P<md_text>[^]]+)]\((?P<md_url>[^)\s]+)(?:\s+\"[^\"]*\")?\)"  # Markdown links [text](url "title")
@@ -392,7 +392,7 @@ def _table_delim_cols(s: str) -> int:
     if len(s) - len(s.lstrip(" ")) > 3:
         return 0
     st = s.strip(" \t")
-    if "|" not in st or "-" not in st or LIST_MARKER.match(s):
+    if ("|" not in st and ":" not in st) or "-" not in st or LIST_MARKER.match(s):
         return 0
     if st.startswith("|"):
         st = st[1:]

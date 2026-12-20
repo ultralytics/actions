@@ -442,14 +442,17 @@ def build_review_agent_tools(
                         for c in event.paginate(url, hard=True)
                     ]
                 )
-        kept, dropped = _fit(discussion[0] if discussion else [], MAX_TOOL_OUTPUT_CHARS // 4)
+        comments = discussion[0] if discussion else []
+        disc_reserve = min(sum(len(c) + 1 for c in comments) + 160, MAX_TOOL_OUTPUT_CHARS // 4) if comments else 0
+        hist = _format_review_history(review_history, budget=MAX_TOOL_OUTPUT_CHARS - disc_reserve)
+        disc_budget = max(0, MAX_TOOL_OUTPUT_CHARS - (len(hist) + 2 if hist else 0) - 80)
+        kept, dropped = _fit(comments, disc_budget)
         disc = (
             f"### PR discussion comments{f' ({dropped} older comment(s) omitted for length)' if dropped else ''}\n"
             + "\n".join(kept)
             if kept
             else ""
         )
-        hist = _format_review_history(review_history, budget=MAX_TOOL_OUTPUT_CHARS - (len(disc) + 2 if disc else 0))
         return _clip_tool_output("\n\n".join(p for p in (hist, disc) if p))
 
     def _tool(name: str, description: str, **props) -> dict:
