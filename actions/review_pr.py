@@ -907,11 +907,12 @@ def clear_previous_review(event: Action) -> tuple[dict, list[tuple[str, str | No
     return history, dismiss_urls, stale
 
 
-def post_review_summary(event: Action, review_data: dict, review_number: int = 1) -> None:
-    """Post overall review summary and inline comments as a single PR review."""
+def post_review_summary(event: Action, review_data: dict, review_number: int = 1) -> str | None:
+    """Post overall review summary and inline comments as a single PR review; return the live head SHA."""
     pr_number = event.pr["number"]
     commit_sha = review_data["head_sha"]
-    if head_moved := event.get_pr_head_sha() != commit_sha:
+    live_head = event.get_pr_head_sha()
+    if head_moved := live_head != commit_sha:
         print(f"PR head moved during review; anchoring findings to reviewed commit {commit_sha[:7]}")
 
     comments = review_data.get("comments", [])
@@ -972,7 +973,7 @@ def post_review_summary(event: Action, review_data: dict, review_number: int = 1
         # One anchor GitHub cannot resolve rejects the whole review; the body logs every finding, so post it alone
         response = event.post(url, json={**payload, "comments": review_comments}, expected_status=[200, 422], hard=True)
         if response.status_code != 422:
-            return
+            return live_head
         print("GitHub rejected the inline comments; posting the review body alone")
         payload["body"] = payload["body"].replace(
             posted_summary,
@@ -980,6 +981,7 @@ def post_review_summary(event: Action, review_data: dict, review_number: int = 1
             1,
         )
     event.post(url, json=payload, hard=True)
+    return live_head
 
 
 def run_review(event: Action, pr_title: str | None = None, pr_description: str | None = None) -> None:
@@ -993,10 +995,10 @@ def run_review(event: Action, pr_title: str | None = None, pr_description: str |
     description = event.pr.get("body") or "" if pr_description is None else pr_description
     history, dismiss_urls, stale_comments = clear_previous_review(event)
     review = generate_pr_review(event.repository, diff, title, description, event, head_sha, history)
-    post_review_summary(event, review, review_number=len(history["reviews"]) + 1)
+    live_head = post_review_summary(event, review, review_number=len(history["reviews"]) + 1)
     errored = ERROR_MARKER in (review.get("summary") or "")
     for url, commit_id in dismiss_urls:
-        if not errored or commit_id != head_sha:  # keep same-head decision on error, but always dismiss stale heads
+        if not errored or not live_head or commit_id != live_head:  # dismiss stale heads even if this run errored
             event.put(url, json={"message": "Superseded by new review"}, hard=True)
     if not errored:  # keep prior inline comments if this run errored
         for url in stale_comments:  # 404: already deleted by a person or run

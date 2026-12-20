@@ -196,6 +196,8 @@ QUOTE_BREAK = re.compile(
     r"^(?:[ \t]*$| {0,3}(?:>|#{1,6}(?:[ \t]|$)|(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)))"
 )
 SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
+THEMATIC_BREAK = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
+BARE_LIST = re.compile(r"^([ ]*)(?:[-*+]|\d{1,9}[.)])[ \t]*$")
 LINK_REF_DEF = re.compile(r"^ {0,3}\[[^\]]+\]:[ \t]*\S")
 HTML_BLOCK_OPEN = re.compile(
     r"^ {0,3}(?:<\?|<![A-Z]|<!\[CDATA\[|</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(?:[ \t/>]|$))",
@@ -489,7 +491,7 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
         while list_cols and lead < list_cols[-1]:
             list_cols.pop()
         base = list_cols[-1] if list_cols else 0
-        if inline_code and can_indent and lead >= base + 4:
+        if can_indent and lead >= base + 4:
             lines[k] = " " * len(line)
             in_table = False
             continue
@@ -498,7 +500,7 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
         off = _consume_list_markers(expanded, list_cols)
         content = expanded[off:]
         content_lead = len(content) - len(content.lstrip(" ")) - (0 if off else base)
-        if inline_code and off and content_lead >= 4:
+        if off and content_lead >= 4:
             lines[k] = " " * len(line)
             in_table = False
             continue
@@ -540,9 +542,23 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
             if (open_idx := _unclosed_html_comment(line[html_start:])) != -1:
                 lines[k] = line[: html_start + open_idx] + " " * (len(line) - html_start - open_idx)
                 in_html = True
+            else:
+                can_indent = True
             continue
-        if prev_can_indent and content_lead <= 3 and LINK_REF_DEF.match(content):
+        rel_content = content[base:] if not off else content
+        if prev_can_indent and content_lead <= 3 and LINK_REF_DEF.match(rel_content):
             lines[k] = " " * len(line)
+            can_indent, in_table = True, False
+            continue
+        if content_lead <= 3 and (
+            ATX_HEADING.match(rel_content)
+            or THEMATIC_BREAK.match(rel_content)
+            or (not prev_can_indent and not off and SETEXT_UNDERLINE.match(rel_content))
+        ):
+            can_indent, in_table = True, False
+            continue
+        if not off and content_lead <= 3 and BARE_LIST.match(rel_content):
+            list_cols.append(len(expanded.rstrip()) + 1)
             can_indent, in_table = True, False
             continue
         if in_table:
@@ -550,9 +566,11 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
                 in_table = False
             else:
                 table_lines.add(k)
+                can_indent = True
         if not in_table and "|" in content and k + 1 < len(lines) and _is_table_delim(lines[k + 1].rstrip("\r")):
             in_table = True
             table_lines.add(k)
+            can_indent = True
     joined = "\n".join(lines)
     line_starts: list[int] = []
     if table_lines:

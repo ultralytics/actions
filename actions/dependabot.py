@@ -250,6 +250,7 @@ def run():
 
     cache = {}
     summary = []
+    failed_repos = []
     total_prs_created = 0
     total_prs_skipped = 0
 
@@ -308,6 +309,8 @@ def run():
             open_titles = get_open_pr_titles(org, repo_name, client)
         except Exception as e:
             print(f"  ⚠️  Skipping {org}/{repo_name} (failed to list open PRs: {e})")
+            summary.append(f"- ❌ {org}/{repo_name}: failed to list open PRs ({e})")
+            failed_repos.append(f"{org}/{repo_name}: {e}")
             continue
 
         for (action_repo, new_ref), info in updates.items():
@@ -351,6 +354,9 @@ def run():
         ]
         with open(summary_file, "a", encoding="utf-8") as f:
             f.write("\n".join(lines))
+
+    if failed_repos:
+        raise RuntimeError(f"Failed to scan {len(failed_repos)} repo(s): " + "; ".join(failed_repos))
 
 
 if __name__ == "__main__":
