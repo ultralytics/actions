@@ -484,12 +484,22 @@ def _unclosed_html_comment(line: str) -> int:
     return -1
 
 
-def _open_fence(s: str, *, allow_indented: bool = False) -> tuple[str, str, str] | None:
+def open_fence(s: str, *, allow_indented: bool = False) -> tuple[str, str, str] | None:
     """Return `(indent, marker, tag)` if `s` opens a fenced code block, else None."""
     m = (INDENTED_FENCE if allow_indented else BARE_FENCE).match(s)
     if not m or (m.group(2)[0] == "`" and "`" in s[m.end() :]):
         return None
     return m.group(1), m.group(2), s[m.end() :].strip()
+
+
+def _breaks_lazy(expanded: str, rel: str, base: int) -> bool:
+    """Return True if `expanded` (with `rel` from `base`) starts a block that ends a lazy paragraph continuation."""
+    return bool(
+        QUOTE_BREAK.match(rel)
+        or _html_block_closer(rel) is not None
+        or open_fence(rel) is not None
+        or _list_content_col(expanded, base) is not None
+    )
 
 
 class _BlockState:
@@ -618,33 +628,36 @@ class _BlockState:
         base = self.list_cols[-1] if self.list_cols else 0
         if self.child_quote is not None and not (lead <= base + 3 and expanded.lstrip(" ").startswith(">")):
             rel = expanded[base:] if lead >= base else expanded
-            if (
-                self.child_quote.ends_in_para()
-                and not QUOTE_BREAK.match(rel)
-                and _html_block_closer(rel) is None
-                and _open_fence(rel) is None
-                and _list_content_col(expanded, base) is None
-            ):
+            if self.child_quote.ends_in_para() and not _breaks_lazy(expanded, rel, base):
                 if lines is not None:
                     lines[k] = " " * len(line)
                 self.can_indent = self.in_table = self.prev_pipe = False
                 return
             self._close_quote(k - 1)
 
-        popped = False
-        while self.list_cols and lead < self.list_cols[-1]:
-            self.list_cols.pop()
+        if self.list_cols and lead < self.list_cols[-1]:
+            rem_base = next((col for col in reversed(self.list_cols) if col <= lead), 0)
+            rel = expanded[rem_base:]
+            if (
+                self.in_para
+                and not _breaks_lazy(expanded, rel, rem_base)
+                and not (self.prev_pipe and _is_table_delim(rel))
+            ):
+                self.prev_pipe = "|" in rel
+                return
+            while self.list_cols and lead < self.list_cols[-1]:
+                self.list_cols.pop()
             self.empty_list = False
-            popped = True
-        if popped:
             self._close_quote(k - 1)
-            self.prev_pipe = False
+            self.can_indent = True
+            if not (self.prev_pipe and _is_table_delim(rel)):
+                self.in_para = self.prev_pipe = False
         base = self.list_cols[-1] if self.list_cols else 0
 
         if (
             self.can_indent
             and lead >= base + 4
-            and (self.max_indent is not None or _open_fence(expanded[base:], allow_indented=True) is None)
+            and (self.max_indent is not None or open_fence(expanded[base:], allow_indented=True) is None)
         ):
             if lines is not None:
                 lines[k] = " " * len(line)
@@ -673,7 +686,7 @@ class _BlockState:
         if (
             off
             and content_lead >= 4
-            and (self.max_indent is not None or _open_fence(content, allow_indented=True) is None)
+            and (self.max_indent is not None or open_fence(content, allow_indented=True) is None)
         ):
             if lines is not None:
                 lines[k] = " " * len(line)
@@ -726,7 +739,7 @@ class _BlockState:
 
         allow_indented = self.max_indent is None
         if (allow_indented or content_lead <= 3) and (
-            opened := _open_fence(rel_content, allow_indented=allow_indented)
+            opened := open_fence(rel_content, allow_indented=allow_indented)
         ) is not None:
             if lines is not None:
                 lines[k] = " " * len(line)

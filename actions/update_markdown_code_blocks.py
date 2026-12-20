@@ -10,11 +10,10 @@ import unicodedata
 from pathlib import Path
 
 from actions.utils import COMMON_EXCLUDED_DIRS
-from actions.utils.common_utils import is_fence_close, iter_markdown_fences
+from actions.utils.common_utils import is_fence_close, iter_markdown_fences, open_fence
 
 TABLE_ROW = re.compile(r"^( {4,})\|(.*)$")
 DIVIDER = re.compile(r"^:?-+:?$")
-FENCE = re.compile(r"^( *)(`{3,}|~{3,})")
 CONTAINER = re.compile(r"^(?:(?:!!!|\?\?\?\+?)\s+\S|===[+!]?\s+([\"']).+\1\s*$)")
 PY_LANG = re.compile(r"^(?:python|py|\{[ ]*\.py[ ]*\.annotate[ ]*\})$")
 BASH_LANG = re.compile(r"^(?:bash|sh|shell)$")
@@ -113,10 +112,10 @@ def format_markdown_tables(content: str) -> str:
         marker = CONTAINER.match(line[indent:])
         if marker and (indent == 0 or (containers and indent == containers[-1] + 4)):
             containers.append(indent)
-        opened = FENCE.match(line)
+        opened = open_fence(line, allow_indented=True)
         base = containers[-1] + 4 if containers else 0
-        if opened and base <= indent <= base + 3 and not (opened.group(2)[0] == "`" and "`" in line[opened.end() :]):
-            fence = (opened.group(2)[0], len(opened.group(2)), base + 3)
+        if opened and base <= len(opened[0]) <= base + 3:
+            fence = (opened[1][0], len(opened[1]), base + 3)
 
         row = TABLE_ROW.match(line)
         if row and containers and len(row.group(1)) == containers[-1] + 4:

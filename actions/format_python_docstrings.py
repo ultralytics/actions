@@ -11,7 +11,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 from actions.utils import COMMON_EXCLUDED_DIRS
-from actions.utils.common_utils import iter_markdown_fences
+from actions.utils.common_utils import ATX_HEADING, SETEXT_UNDERLINE, THEMATIC_BREAK, iter_markdown_fences
 
 URLS = {"https", "http", "ftp"}
 SECTIONS = (
@@ -128,6 +128,17 @@ def _fenced_lines(lines: list[str]) -> set[int]:
     return {k for start, end, *_ in iter_markdown_fences(lines, max_indent=None) for k in range(start, end + 1)}
 
 
+def _is_markdown_block(s: str) -> bool:
+    """Return True if `s` starts a Markdown heading, blockquote, rule, or admonition line."""
+    st = s.strip()
+    return bool(
+        st.startswith((">", "!!! ", "??? ", "???+ ", '=== "'))
+        or ATX_HEADING.match(st)
+        or THEMATIC_BREAK.match(st)
+        or SETEXT_UNDERLINE.match(st)
+    )
+
+
 def is_table_like(s: str) -> bool:
     """Return True if s resembles a simple Markdown table or rule line."""
     return bool(TABLE_RX.match(s)) or bool(TABLE_RULE_RX.match(s))
@@ -211,7 +222,7 @@ def emit_paragraphs(
         if is_doctest_prompt(s):
             flush()
             in_doctest = True
-        if in_doctest or is_table_like(s) or is_tree_like(s):
+        if in_doctest or is_table_like(s) or is_tree_like(s) or _is_markdown_block(s):
             flush()
             out.append(s.rstrip())
             continue
@@ -316,7 +327,14 @@ def format_structured_block(lines: list[str], width: int, base: int) -> list[str
         tail, i = [], 1
         while i < len(item):
             line = item[i].strip()
-            if not line or is_list_item(item[i]) or i in fenced or is_table_like(item[i]) or is_doctest_prompt(item[i]):
+            if (
+                not line
+                or is_list_item(item[i])
+                or i in fenced
+                or is_table_like(item[i])
+                or is_doctest_prompt(item[i])
+                or _is_markdown_block(item[i])
+            ):
                 tail = item[i:]
                 break
             parts.append(line)
