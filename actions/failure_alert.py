@@ -120,7 +120,9 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
     tail_text, substantive, generic, end_pos = (
         saved if saved is not None else ("".join(tail), substantive, generic, pos)
     )
-    chosen = [(ep, ex) for ep, ex in (substantive or generic) if ep <= end_pos - chars // 2][:max_errors]
+    early_sub = [(ep, ex) for ep, ex in substantive if ep <= end_pos - chars // 2]
+    early_gen = [(ep, ex) for ep, ex in generic if ep <= end_pos - chars // 2]
+    chosen = (early_sub or early_gen)[:max_errors]
     if end_pos > chars and chosen:  # a long log's tail misses failures annotated earlier, such as pytest's
         room, prev_end, parts = chars // 2 // len(chosen), 0, []
         for ep, ex in chosen:

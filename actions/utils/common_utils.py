@@ -190,6 +190,9 @@ CODE_PATTERN = re.compile(r"^[ \t>]*(`{3,}|~{3,}).*?^[ \t>]*\1|`[^`\n]+`", re.DO
 FENCE_OPEN = re.compile(r"^((?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]))*)( *)(`{3,}|~{3,})")
 FENCE_CLOSE = re.compile(r"^( *)(`{3,}|~{3,})[ \t\r]*$")
 LIST_MARKER = re.compile(r"^([ ]*)(?:[-*+]|\d{1,9}[.)])([ ]+)")
+BLOCK_START = re.compile(
+    r"^(?:[ \t]*$| {0,3}(?:>|#{1,6}(?:[ \t]|$)|(?:\*(?:[ \t]*\*){2,}|-(?:[ \t]*-){2,}|_(?:[ \t]*_){2,})[ \t]*$)|[ ]*(?:[-*+]|\d{1,9}[.)])[ ]+)"
+)
 ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 URL_PATTERN = re.compile(
     r"\[(?P<md_text>[^]]+)]\((?P<md_url>[^)\s]+)(?:\s+\"[^\"]*\")?\)"  # Markdown links [text](url "title")
@@ -332,11 +335,11 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
                 j += 1
             ticks, k = j - i, j
             while k < n:
-                if chars[k] == "\n":  # inline code spans cannot cross a blank line
-                    m = k + 1
-                    while m < n and chars[m] in " \t\r":
-                        m += 1
-                    if m < n and chars[m] == "\n":
+                if (
+                    chars[k] == "\n"
+                ):  # inline code spans cannot cross a block boundary (blank line, list, heading, etc.)
+                    nl = joined.find("\n", k + 1)
+                    if BLOCK_START.match(joined[k + 1 : nl if nl != -1 else n].rstrip("\r")):
                         break
                     k += 1
                 elif chars[k] == "`":

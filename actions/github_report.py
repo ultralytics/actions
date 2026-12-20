@@ -4,6 +4,7 @@
 import json
 import os
 import subprocess
+import sys
 from datetime import datetime, timezone
 from urllib.parse import quote
 
@@ -55,8 +56,14 @@ def get_unpassed_status_checks(rollup):
 
 def gh_json(args, check=True):
     """Run a GitHub CLI command and return parsed JSON output, or None when a check=False call fails."""
-    result = subprocess.run(["gh", *args], capture_output=True, text=True, check=check)
-    return json.loads(result.stdout or "[]") if result.returncode == 0 else None
+    result = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        if stderr := getattr(result, "stderr", ""):
+            print(stderr.strip(), file=sys.stderr)
+        if check:
+            result.check_returncode()
+        return None
+    return json.loads(result.stdout or "[]")
 
 
 def collect_repos(org, visibility="public", repo_visibility="public"):

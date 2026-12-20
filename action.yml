@@ -410,7 +410,7 @@ runs:
     # Broken links -----------------------------------------------------------------------------------------------------
     # lychee-action only ships Linux binaries, so install lychee directly to support macOS runners (Swift repos) too.
     - name: Broken Link Checker
-      if: inputs.links == 'true' && github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize')
+      if: inputs.links == 'true' && github.event_name == 'pull_request' && github.event.action != 'closed'
       env:
         GITHUB_TOKEN: ${{ inputs.token }}
       # Check all markdown and html files in repo. Ignores the following status codes to reduce false positives:
