@@ -219,7 +219,8 @@ def iter_markdown_fences(lines: list[str], max_indent: int | None = 3):
                 indent, prefix, marker, rest = m.group(1), m.group(2) or "", m.group(3), m.group(4)
                 if marker[0] != "`" or "`" not in rest:
                     col = len(indent.expandtabs(4)) + len(prefix)
-                    fence = (k, None if prefix or "\t" in indent else indent, marker, rest.strip(), col + 3)
+                    base = col if prefix else (col // 4) * 4
+                    fence = (k, None if prefix or "\t" in indent else indent, marker, rest.strip(), base + 3)
         elif (
             (close := FENCE_CLOSE.match(line))
             and close.group(2)[0] == fence[2][0]
