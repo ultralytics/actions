@@ -95,13 +95,7 @@ def remove_outer_codeblocks(string):
     lines = re.split(r"\r\n?|\n", string)  # preserve Unicode line separators (U+2028/U+2029) inside JSON strings
     if len(lines) >= 2 and lines[0].startswith("```"):
         fences = list(iter_markdown_fences(lines, max_indent=3))
-        if (
-            len(fences) == 1
-            and fences[0][0] == 0
-            and fences[0][1] == len(lines) - 1
-            and not fences[0][2]
-            and fences[0][6] is not None
-        ):
+        if len(fences) == 1 and fences[0][0] == 0 and fences[0][1] == len(lines) - 1 and fences[0][5] is not None:
             return "\n".join(lines[1:-1]).strip()
     return string
 

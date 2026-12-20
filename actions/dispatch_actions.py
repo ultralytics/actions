@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 import time
 from datetime import datetime, timezone
 
 from .utils import ACTIONS_CREDIT, GITHUB_API_URL, Action
-from .utils.common_utils import mask_markdown
 
 # Configuration
 RUN_CI_KEYWORD = "@ultralytics/run-ci"
@@ -172,12 +172,17 @@ def main(*args, **kwargs):
     ):
         return
 
-    # Mask code blocks/spans, blockquotes, and HTML comments so quoted commands never trigger workflows
     comment_body = event.event_data["comment"].get("body") or ""
     username = (event.event_data["comment"].get("user") or {}).get("login") or ""
-    masked = mask_markdown(comment_body)
-
-    command, idx = next(((kw, pos) for kw in WORKFLOW_FILES if (pos := masked.find(kw)) != -1), (None, -1))
+    command, idx = next(
+        (
+            (kw, m.start())
+            for kw in WORKFLOW_FILES
+            for m in re.finditer(re.escape(kw), comment_body)
+            if not (m.start() > 0 and comment_body[m.start() - 1] == "`" and comment_body[m.end() : m.end() + 1] == "`")
+        ),
+        (None, -1),
+    )
     if not command or not event.is_org_member(username, live=True):
         return
 

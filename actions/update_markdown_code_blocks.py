@@ -92,12 +92,10 @@ def _align_table(lines: list[str]) -> list[str]:
 
 
 def format_markdown_tables(content: str, fenced: set[int] | None = None) -> str:
-    """Align tables in MkDocs containers while leaving code and raw HTML blocks untouched."""
+    """Align tables in MkDocs containers while leaving code blocks untouched."""
     lines = content.split("\n")
     if fenced is None:
-        fenced = set()
-        for start, end, *_ in iter_markdown_fences(lines, max_indent=None, raw_html_lines=fenced):
-            fenced.update(range(start, end + 1))
+        fenced = {k for start, end, *_ in iter_markdown_fences(lines, max_indent=None) for k in range(start, end + 1)}
     output, containers = [], []
     i = 0
     while i < len(lines):
@@ -137,18 +135,9 @@ def _scan_code_blocks(markdown_content: str) -> tuple[dict[str, list[tuple[str, 
     blocks: dict[str, list[tuple[str, str, tuple[int, int]]]] = {"python": [], "bash": []}
     fenced: set[int] = set()
     lines = markdown_content.split("\n")
-    for start, end, prefix, indent, marker, tag, close in iter_markdown_fences(
-        lines, max_indent=None, raw_html_lines=fenced
-    ):
+    for start, end, indent, marker, tag, close in iter_markdown_fences(lines, max_indent=None):
         fenced.update(range(start, end + 1))
-        if (
-            close
-            and not prefix
-            and marker == "```"
-            and lines[start].startswith(indent + marker)
-            and close.group(1) == indent
-            and end > start + 1
-        ):
+        if close and marker == "```" and close.group(1) == indent and end > start + 1:
             body = "\n".join(lines[start + 1 : end])
             if PY_LANG.fullmatch(tag):
                 blocks["python"].append((indent, body, (start + 1, end)))

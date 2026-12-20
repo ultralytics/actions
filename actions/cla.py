@@ -16,7 +16,6 @@ import os
 import time
 
 from actions.utils import GITHUB_API_URL, Action
-from actions.utils.common_utils import mask_markdown
 
 CLA_REPOSITORY = "ultralytics/cla"
 CLA_PATH = "signatures/version1/cla.json"
@@ -209,15 +208,6 @@ def _rerun_pr_check(action: Action, number: int) -> None:
         action.post(f"{GITHUB_API_URL}/repos/{action.repository}/actions/runs/{run['id']}/rerun", hard=True)
 
 
-def _signed_in_body(body: str) -> bool:
-    """Return whether a comment/review body contains the exact CLA signature outside code, quotes, and HTML comments."""
-    cleaned = mask_markdown(body, inline_code=False)
-    return any(
-        o == c and c.rstrip("\r").strip(SIGN_STRIP).casefold() == SIGN_TEXT
-        for o, c in zip(body.split("\n"), cleaned.split("\n"))
-    )
-
-
 def run(action: Action, ledger_action: Action) -> None:
     """Check the PR contributors against the central CLA ledger."""
     number = (action.event_data.get("pull_request") or action.event_data.get("issue"))["number"]
@@ -239,7 +229,8 @@ def run(action: Action, ledger_action: Action) -> None:
     records = {
         comment["user"]["id"]: _record(comment, action, number)
         for comment in sources
-        if (comment.get("user") or {}).get("id") in unsigned_ids and _signed_in_body(comment.get("body") or "")
+        if (comment.get("user") or {}).get("id") in unsigned_ids
+        and any(line.strip(SIGN_STRIP).casefold() == SIGN_TEXT for line in (comment.get("body") or "").splitlines())
     }
     if records:
         _persist(ledger_action, list(records.values()), action, number)
