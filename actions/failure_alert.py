@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import html
 import os
 import re
 import signal
@@ -279,7 +280,7 @@ def resolve_file_links(event: Action, repo: str, sha: str, repo_url: str, markdo
 
 def to_mrkdwn(markdown: str) -> str:
     """Convert the Markdown bullets, bold and links of a model reply to Slack mrkdwn."""
-    text = markdown.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    text = html.escape(markdown, quote=False)
     text = re.sub(r"^([ \t]*)[-*+] ", r"\1• ", text, flags=re.MULTILINE)
     text = re.sub(r"(`[^`\n]+`)|\*\*(.+?)\*\*", lambda m: m.group(1) or f"*{m.group(2)}*", text)
     return re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r"<\2|\1>", text)
@@ -309,7 +310,7 @@ def run(
         if all(j["conclusion"] != "timed_out" for j in failed):
             return
     if source:
-        workflow_name = source["name"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("*", "∗")
+        workflow_name = html.escape(source["name"], quote=False).replace("*", "∗")
         text = (
             f"{mention + ' ' if mention else ''}*{workflow_name}* ❌ "
             f"`{source['repository']['full_name']}`  <{source['html_url']}|*Run*>"

@@ -11,6 +11,7 @@ from actions.utils import Action
 
 # Base header text
 HEADER = os.getenv("HEADER")
+YEAR_RANGE = re.compile(r"(\d{4}[–-])\d{4}")
 
 # Map file extensions to comment styles (avoid .vue: Prettier wraps HTML comments at 80 chars)
 COMMENT_MAP = {
@@ -73,7 +74,7 @@ IGNORE_PATHS = {
 }
 
 
-def update_file(file_path, prefix, block_start, block_end, base_header):
+def update_file(file_path, prefix, block_start, block_end, base_header, year=None):
     """Update file with header and proper spacing, respecting Python docstrings."""
     try:
         with open(file_path, encoding="utf-8") as f:
@@ -118,14 +119,11 @@ def update_file(file_path, prefix, block_start, block_end, base_header):
         inner = candidate[len(block_start.strip()) : -len(block_end.strip())]
         if block_end.strip() not in inner:  # single-line complete block comment only; never split multiline or code
             header = inner.strip()
+    target_year = year if year is not None else (m.group(0)[-4:] if (m := YEAR_RANGE.search(base_header)) else None)
     known_header = (
         header.startswith(("Ultralytics 🚀 AGPL-3.0 License", "Ultralytics Inc. 🚀 Copyright"))
         or (header.startswith("© 2014-") and " Ultralytics Inc." in header)
-        or (
-            bool(header)
-            and re.sub(r"(\d{4}[–-])\d{4}", r"\g<1>YYYY", header)
-            == re.sub(r"(\d{4}[–-])\d{4}", r"\g<1>YYYY", base_header)
-        )
+        or (bool(header) and (YEAR_RANGE.sub(rf"\g<1>{target_year}", header) if target_year else header) == base_header)
     )
     header_index = candidate_index if candidate == formatted_header.strip() or known_header else -1
 
@@ -174,7 +172,7 @@ def main(*args, **kwargs):
         return
 
     # Update any year range to current year (handles both - and en-dash)
-    header = re.sub(r"(\d{4}[–-])\d{4}", rf"\g<1>{current_year}", header)
+    header = YEAR_RANGE.sub(rf"\g<1>{current_year}", header)
 
     directory = Path.cwd()
     total = changed = unchanged = 0
@@ -192,7 +190,7 @@ def main(*args, **kwargs):
                 continue
 
             total += 1
-            if update_file(file_path, prefix, block_start, block_end, header):
+            if update_file(file_path, prefix, block_start, block_end, header, current_year):
                 print(f"Updated: {relative_path}")
                 changed += 1
             else:
