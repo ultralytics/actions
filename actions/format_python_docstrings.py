@@ -48,7 +48,6 @@ LIST_RX = re.compile(
 )
 TABLE_RX = re.compile(r"^\s*\|.*\|\s*$")
 TABLE_RULE_RX = re.compile(r"^\s*[:\-\|\s]{3,}$")
-RST_DIRECTIVE_RX = re.compile(r"^\.\.\s+[\w-]+::(?:\s|$)")
 TREE_CHARS = ("└", "├", "│", "─")
 
 # Antipatterns for non-Google docstring styles
@@ -173,14 +172,14 @@ def _markdown_blocks(lines: list[str], indent: int = 0) -> tuple[set[int], set[i
 
 
 def _is_markdown_block(s: str) -> bool:
-    """Return True if `s` starts a Markdown heading, blockquote, rule, definition, directive, or admonition line."""
+    """Return True if `s` starts a Markdown/reST block (heading, quote, rule, def, target/directive, line block, admonition)."""
     st = s.strip()
     return bool(
-        st.startswith((">", "!!! ", "??? ", "???+ ", '=== "', ": ", ":\t"))
+        st.startswith((">", "!!! ", "??? ", "???+ ", '=== "', ": ", ":\t", ".. ", "| ", "__ "))
+        or st in {"..", "|"}
         or ATX_HEADING.match(st)
         or THEMATIC_BREAK.match(st)
         or SETEXT_UNDERLINE.match(st)
-        or RST_DIRECTIVE_RX.match(st)
     )
 
 
@@ -281,7 +280,11 @@ def emit_paragraphs(
             else:
                 flush()
             out.append(s.rstrip())
-            if RST_DIRECTIVE_RX.match(stripped):
+            if (
+                stripped.startswith(".. ")
+                or stripped == ".."
+                or ((stripped.startswith("| ") or stripped == "|") and idx not in tables and not is_table_like(s))
+            ):
                 literal_base = len(s) - len(s.lstrip(" "))
             continue
         lead = len(s) - len(s.lstrip(" "))

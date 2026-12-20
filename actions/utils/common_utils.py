@@ -224,6 +224,7 @@ HTML_MASKED_CLOSE = {
     for tag in ("pre", "code", "blockquote", "del", "script", "style", "textarea")
 }
 AUTOLINK = re.compile(r"<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>")
+GFM_AUTOLINK = re.compile(r"(?:https?://|www\.)[A-Za-z0-9-]+\.[A-Za-z0-9][^\s<]*", re.IGNORECASE)
 ATX_HEADING = re.compile(r"^(?: {0,3}|[ ]*(?:[-*+]|\d{1,9}[.)]) {1,4})#{1,6}(?:[ \t]|$)")
 ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 URL_PATTERN = re.compile(
@@ -553,6 +554,16 @@ def _inline_block_end(
     return nl if nl != -1 else n
 
 
+def _html_comment_end(text: str, i: int, limit: int) -> int:
+    """Given `text.startswith('<!--', i)`, return exclusive end index of the comment before `limit`, or -1."""
+    if text.startswith("<!-->", i, limit):
+        return i + 5
+    if text.startswith("<!--->", i, limit):
+        return i + 6
+    end = text.find("-->", i + 4, limit)
+    return end + 3 if end != -1 else -1
+
+
 def _unclosed_html_comment(line: str) -> int:
     """Return index of an unclosed HTML comment opener on `line` (outside escapes/inline code), or -1."""
     i, n = 0, len(line)
@@ -562,9 +573,9 @@ def _unclosed_html_comment(line: str) -> int:
         elif line[i] == "`":
             i, _ = close_code_span(line, i, n)
         elif line.startswith("<!--", i):
-            if (end := line.find("-->", i + 4)) == -1:
+            if (end := _html_comment_end(line, i, n)) == -1:
                 return i
-            i = end + 3
+            i = end
         else:
             i += 1
     return -1
@@ -1028,13 +1039,35 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
                 _blank(i, matched_end)
             i = nxt
             continue
+        if (
+            chars[i] in "hHwW"
+            and (i == 0 or chars[i - 1] in " \t\r\n(*_~[")
+            and not _in_raw_html(i)
+            and open_counts.get("pre", 0) == 0
+            and not (open_counts.get("code", 0) > 0 and i < code_suppress_until)
+        ):
+            if i >= block_limit:
+                block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines, para_cont_lines)
+            if m := GFM_AUTOLINK.match(joined, i, block_limit):
+                end = m.end()
+                opens = closes = -1
+                while end > i and joined[end - 1] in "?!.,:*_~')":
+                    if joined[end - 1] == ")":
+                        if opens == -1:
+                            opens, closes = joined.count("(", i, end), joined.count(")", i, end)
+                        if opens >= closes:
+                            break
+                        closes -= 1
+                    end -= 1
+                i = end
+                continue
         if joined.startswith("<!--", i):
             if i >= block_limit:
                 block_limit = _inline_block_end(joined, i, line_starts, table_lines, raw_html_lines, para_cont_lines)
             in_raw = _in_raw_html(i)
-            if (end := joined.find("-->", i + 4, n if in_raw else block_limit)) != -1:
-                _blank(i, end + 3)
-                i = end + 3
+            if (end := _html_comment_end(joined, i, n if in_raw else block_limit)) != -1:
+                _blank(i, end)
+                i = end
             elif in_raw:
                 _blank(i, n)
                 i = n
