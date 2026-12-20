@@ -592,14 +592,16 @@ def mask_markdown(text: str, *, inline_code: bool = True, blockquotes: bool = Tr
             if i >= block_limit:
                 block_limit = _inline_block_end(joined, i, line_starts, table_lines)
             if tag_end := _html_tag_end(joined, i, block_limit):
-                _blank(i, tag_end)
+                if inline_code:  # preserve HTML tags when inline_code=False so markup like <del> never creates a match
+                    _blank(i, tag_end)
                 i = tag_end
                 continue
         if chars[i] == "]":
             if i >= block_limit:
                 block_limit = _inline_block_end(joined, i, line_starts, table_lines)
             if m := INLINE_LINK_DEST.match(joined, i, block_limit):
-                _blank(i + 1, m.end())
+                if inline_code:
+                    _blank(i + 1, m.end())
                 i = m.end()
                 continue
         i += 1

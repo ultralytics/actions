@@ -193,7 +193,7 @@ def test_update_comment_function():
     with patch("actions.dispatch_actions.datetime") as mock_datetime:
         mock_datetime.now.return_value = datetime(2023, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
         # Call without capturing return value
-        update_comment(mock_event, comment_body, RUN_CI_KEYWORD, triggered_actions)
+        update_comment(mock_event, comment_body, RUN_CI_KEYWORD, triggered_actions, comment_body.index(RUN_CI_KEYWORD))
 
     # Check that patch was called with expected content
     mock_event.patch.assert_called_once()
@@ -210,8 +210,9 @@ def test_update_comment_function():
 def test_update_comment_skips_empty_actions():
     """No comment update is needed if no workflow was triggered."""
     mock_event = MagicMock()
+    body = f"Run tests {RUN_CI_KEYWORD}"
 
-    update_comment(mock_event, f"Run tests {RUN_CI_KEYWORD}", RUN_CI_KEYWORD, [])
+    update_comment(mock_event, body, RUN_CI_KEYWORD, [], body.index(RUN_CI_KEYWORD))
 
     mock_event.patch.assert_not_called()
 
@@ -221,10 +222,11 @@ def test_update_comment_reports_failed_action_guidance():
     mock_event = MagicMock()
     mock_event.repository = "test/repo"
     mock_event.event_data = {"comment": {"id": 456}}
+    body = f"Run tests {RUN_CI_KEYWORD}"
 
     update_comment(
         mock_event,
-        f"Run tests {RUN_CI_KEYWORD}",
+        body,
         RUN_CI_KEYWORD,
         [
             {
@@ -235,6 +237,7 @@ def test_update_comment_reports_failed_action_guidance():
                 "error": "No ref found for: deleted-branch",
             }
         ],
+        body.index(RUN_CI_KEYWORD),
     )
 
     body = mock_event.patch.call_args.kwargs["json"]["body"]

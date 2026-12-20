@@ -92,7 +92,7 @@ def sanitize_ai_text(s: str) -> str:
 def remove_outer_codeblocks(string):
     """Removes outer code block markers and language identifiers from a string while preserving inner content."""
     string = string.strip()
-    lines = string.splitlines()
+    lines = re.split(r"\r\n?|\n", string)  # preserve Unicode line separators (U+2028/U+2029) inside JSON strings
     if len(lines) >= 2 and lines[0].startswith("```") and lines[-1].strip() == "```":
         depth = 0
         for line in lines[1:-1]:

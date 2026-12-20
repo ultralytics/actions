@@ -121,7 +121,7 @@ def trigger_and_get_workflow_info(
     return results
 
 
-def update_comment(event, comment_body: str, command: str, triggered_actions: list[dict], index: int | None = None):
+def update_comment(event, comment_body: str, command: str, triggered_actions: list[dict], index: int):
     """Updates the comment with workflow information."""
     if not triggered_actions:
         return
@@ -155,11 +155,7 @@ Commands: `{RUN_ALL_KEYWORD}`, `{RUN_CI_KEYWORD}`, `{RUN_DOCKER_KEYWORD}`.
             run_info = f" run {action['run_number']}" if action["run_number"] else ""
             summary += f"* ✅ [{action['name']}]({action['url']}): `{action['file']}`{run_info}\n"
 
-    new_body = (
-        comment_body.replace(command, summary, 1)
-        if index is None
-        else comment_body[:index] + summary + comment_body[index + len(command) :]
-    ).strip()
+    new_body = (comment_body[:index] + summary + comment_body[index + len(command) :]).strip()
     comment_id = event.event_data["comment"]["id"]
     event.patch(f"{GITHUB_API_URL}/repos/{event.repository}/issues/comments/{comment_id}", json={"body": new_body})
 

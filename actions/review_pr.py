@@ -874,8 +874,8 @@ def _verified_local_checkout(head_sha: str | None) -> bool:
     )
 
 
-def clear_previous_review(event: Action) -> tuple[dict, list[str], list[str]]:
-    """Capture prior bot reviews and return `(history, dismiss_urls, stale_comment_urls)` without mutating yet."""
+def clear_previous_review(event: Action) -> tuple[dict, list[tuple[str, str | None]], list[str]]:
+    """Capture prior bot reviews and return `(history, dismissals, stale_comment_urls)` without mutating yet."""
     pr_number, bot_username = event.pr.get("number"), event.get_username()
     reviews_base = f"{GITHUB_API_URL}/repos/{event.repository}/pulls/{pr_number}/reviews"
     reviews = event.paginate(reviews_base, hard=True)
@@ -890,7 +890,9 @@ def clear_previous_review(event: Action) -> tuple[dict, list[str], list[str]]:
     history = _build_review_history(owned, comments, bot_username, [r for r in reviews if r not in owned])
     owned_ids = {r["id"] for r in owned}
     dismiss_urls = [
-        f"{reviews_base}/{r['id']}/dismissals" for r in owned if r.get("state") in ("APPROVED", "CHANGES_REQUESTED")
+        (f"{reviews_base}/{r['id']}/dismissals", r.get("commit_id"))
+        for r in owned
+        if r.get("state") in ("APPROVED", "CHANGES_REQUESTED")
     ]
     replied = {
         c["in_reply_to_id"]
@@ -992,9 +994,11 @@ def run_review(event: Action, pr_title: str | None = None, pr_description: str |
     history, dismiss_urls, stale_comments = clear_previous_review(event)
     review = generate_pr_review(event.repository, diff, title, description, event, head_sha, history)
     post_review_summary(event, review, review_number=len(history["reviews"]) + 1)
-    if ERROR_MARKER not in (review.get("summary") or ""):  # keep prior valid approvals/comments if this run errored
-        for url in dismiss_urls:
+    errored = ERROR_MARKER in (review.get("summary") or "")
+    for url, commit_id in dismiss_urls:
+        if not errored or commit_id != head_sha:  # keep same-head decision on error, but always dismiss stale heads
             event.put(url, json={"message": "Superseded by new review"}, hard=True)
+    if not errored:  # keep prior inline comments if this run errored
         for url in stale_comments:  # 404: already deleted by a person or run
             event.delete(url, expected_status=[200, 204, 404], hard=True)
     print("PR review completed")
