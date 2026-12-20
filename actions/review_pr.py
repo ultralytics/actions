@@ -92,7 +92,7 @@ def _clip(text: str, limit: int | None) -> str:
 
 def _build_review_history(
     reviews: list[dict], comments: list[dict], bot_username: str | None, other_reviews: list[dict] | None = None
-) -> dict:
+) -> tuple[dict, set]:
     """Capture prior bot reviews and the responses to them; each review body carries its own findings log."""
     parents = {comment.get("id"): comment for comment in comments}
     owned_ids = {review.get("id") for review in reviews}
@@ -109,7 +109,7 @@ def _build_review_history(
             }
         )
 
-    replies, others = [], []
+    replies, others, replied_ids = [], [], set()
     for review in other_reviews or []:
         login = (review.get("user") or {}).get("login")
         body = (review.get("body") or "").strip()
@@ -130,11 +130,12 @@ def _build_review_history(
         entry = f"- {comment.get('path')}:{line} @{login or 'ghost'} ({comment.get('author_association') or 'NONE'})"
         body = (comment.get("body") or "").strip()
         if parent.get("pull_request_review_id") in owned_ids:  # a reply to one of our own findings
+            replied_ids.add(parent["id"])
             replies.append(f'{entry} on "{_clip((parent.get("body") or "").strip(), 120)}": {body}')
         else:
             others.append((comment.get("created_at") or "", f"{entry}: {body}"))
     ordered_others = [entry for _, entry in sorted(others, key=lambda item: item[0])]
-    return {"reviews": prior, "replies": replies, "others": ordered_others, "total_reviews": len(reviews)}
+    return {"reviews": prior, "replies": replies, "others": ordered_others, "total_reviews": len(reviews)}, replied_ids
 
 
 def _fit(entries: list[str], budget: int | None, separator: int = 1) -> tuple[list[str], int]:
@@ -183,7 +184,8 @@ def _format_review_history(
     sections = []
     for idx, (title, entries) in enumerate(active):
         share = max(0, sec_rem - 80) // (len(active) - idx) if sec_rem is not None else None
-        kept, dropped = _fit([_clip(e, share or clip) for e in entries], share)
+        item_clip = min(clip, share) if (clip and share) else (clip or share)
+        kept, dropped = _fit([_clip(e, item_clip) for e in entries], share)
         if kept:
             note = f" ({dropped} older comment(s) omitted for length)" if dropped else ""
             block = f"### {title}{note}\n" + "\n".join(kept)
@@ -874,18 +876,13 @@ def clear_previous_review(event: Action) -> tuple[dict, list[tuple[str, str | No
         and REVIEW_MARKER in (r.get("body") or "")
     ]
     comments = event.paginate(f"{GITHUB_API_URL}/repos/{event.repository}/pulls/{pr_number}/comments", hard=True)
-    history = _build_review_history(owned, comments, bot_username, reviews)
+    history, replied = _build_review_history(owned, comments, bot_username, reviews)
     owned_ids = {r["id"] for r in owned}
     dismiss_urls = [
         (f"{reviews_base}/{r['id']}/dismissals", r.get("commit_id"))
         for r in owned
         if r.get("state") in ("APPROVED", "CHANGES_REQUESTED")
     ]
-    replied = {
-        c["in_reply_to_id"]
-        for c in comments
-        if c.get("in_reply_to_id") and (c.get("user") or {}).get("login") != bot_username
-    }
     stale = [
         f"{GITHUB_API_URL}/repos/{event.repository}/pulls/comments/{c['id']}"
         for c in comments
