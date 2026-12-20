@@ -48,6 +48,8 @@ LIST_RX = re.compile(
 )
 TABLE_RX = re.compile(r"^\s*\|.*\|\s*$")
 TABLE_RULE_RX = re.compile(r"^\s*[:\-\|\s]{3,}$")
+RST_SIMPLE_TABLE_RX = re.compile(r"^\s*={2,}(?:[ \t]+={2,})+\s*$")
+RST_GRID_TABLE_RX = re.compile(r"^\s*\+(?:[-=]+\+)+\s*$")
 TREE_CHARS = ("└", "├", "│", "─")
 
 # Antipatterns for non-Google docstring styles
@@ -169,7 +171,26 @@ def _markdown_blocks(lines: list[str], indent: int = 0) -> tuple[set[int], set[i
     )
     pad = " " * base
     dedented = [s[base:] if base and s.startswith(pad) else s for s in lines]
-    return markdown_block_lines(dedented, max_indent=None)
+    fenced, tables, html = markdown_block_lines(dedented, max_indent=None)
+    rst_start: int | None = None
+    rst_borders = 0
+    for k, line in enumerate(dedented):
+        if k in fenced:
+            rst_start, rst_borders = None, 0
+            continue
+        if RST_SIMPLE_TABLE_RX.match(line):
+            if rst_start is None:
+                rst_start, rst_borders = k, 1
+            else:
+                tables.update(range(rst_start, k + 1))
+                rst_borders += 1
+                if rst_borders >= 3 or k + 1 >= len(dedented) or not dedented[k + 1].strip():
+                    rst_start, rst_borders = None, 0
+                else:
+                    rst_start = k
+        elif rst_start is not None and not line.strip():
+            rst_start, rst_borders = None, 0
+    return fenced, tables, html
 
 
 def _is_markdown_block(s: str) -> bool:
@@ -185,8 +206,10 @@ def _is_markdown_block(s: str) -> bool:
 
 
 def is_table_like(s: str) -> bool:
-    """Return True if s resembles a simple Markdown table or rule line."""
-    return bool(TABLE_RX.match(s)) or bool(TABLE_RULE_RX.match(s))
+    """Return True if s resembles a Markdown or reST table row or border line."""
+    return bool(
+        TABLE_RX.match(s) or TABLE_RULE_RX.match(s) or RST_GRID_TABLE_RX.match(s) or RST_SIMPLE_TABLE_RX.match(s)
+    )
 
 
 def is_tree_like(s: str) -> bool:
