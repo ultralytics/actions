@@ -209,7 +209,7 @@ def format_report(failures, org="ultralytics"):
     return "\n".join(lines) + "\n"
 
 
-def run():
+def run(visibility=None, repo_visibility=None):
     """Write failed Actions report to stdout and the GitHub step summary."""
     org = os.getenv("ORG", "ultralytics")
     max_run_pages = int(os.getenv("MAX_RUN_PAGES", "3"))
@@ -217,8 +217,8 @@ def run():
     report = format_report(
         collect_failed_actions(
             org,
-            visibility=os.getenv("VISIBILITY", "public"),
-            repo_visibility=os.getenv("REPO_VISIBILITY"),
+            visibility=os.getenv("VISIBILITY", "public") if visibility is None else visibility,
+            repo_visibility=os.getenv("REPO_VISIBILITY") if repo_visibility is None else repo_visibility,
             max_run_pages=max_run_pages,
             days=days,
         ),

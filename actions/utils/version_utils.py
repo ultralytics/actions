@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import ast
 import re
+import tokenize
 from pathlib import Path
 
 import requests
@@ -70,6 +72,47 @@ def _compare_registry_version(
     return local_version, remote_version, should_publish(local_version, remote_version, semver=semver)
 
 
+def _read_attr_literal(source_file: Path, attr_name: str) -> str:
+    """Read the last top-level string literal assignment to `attr_name` using Python's tokenizer."""
+    with source_file.open("rb") as f:
+        tokens = [t for t in tokenize.tokenize(f.readline) if t.type not in (tokenize.COMMENT, tokenize.ENCODING)]
+    ends = {tokenize.NEWLINE, tokenize.ENDMARKER, tokenize.SEMI}
+
+    def advance(idx: int, stop: set[int]) -> int:
+        d = 0
+        while idx < len(tokens) and not (d == 0 and tokens[idx].exact_type in stop):
+            if tokens[idx].type == tokenize.OP:
+                d += (tokens[idx].string in {"(", "[", "{"}) - (tokens[idx].string in {")", "]", "}"})
+            idx += 1
+        return idx
+
+    value, i, depth = None, 0, 0
+    while i < len(tokens):
+        t = tokens[i]
+        if depth == 0 and t.type == tokenize.NAME and t.string == attr_name and t.start[1] == 0:
+            j = (
+                advance(i + 2, ends | {tokenize.EQUAL})
+                if i + 1 < len(tokens) and tokens[i + 1].exact_type == tokenize.COLON
+                else i + 1
+            )
+            if j < len(tokens) and tokens[j].exact_type == tokenize.EQUAL:
+                k = advance(j + 1, ends)
+                try:
+                    val = ast.literal_eval(" ".join(tok.string for tok in tokens[j + 1 : k] if tok.type != tokenize.NL))
+                except (SyntaxError, ValueError) as e:
+                    raise ValueError(f"Dynamic version {attr_name!r} in {source_file} must be a string literal") from e
+                if not isinstance(val, str):
+                    raise ValueError(f"Dynamic version {attr_name!r} in {source_file} must be a string literal")
+                value, i = val, k
+                continue
+        if t.type == tokenize.OP:
+            depth += (t.string in {"(", "[", "{"}) - (t.string in {")", "]", "}"})
+        i += 1
+    if value is None:
+        raise ValueError(f"Could not find dynamic version {attr_name!r} in {source_file}")
+    return value
+
+
 def check_pypi_version(pyproject_toml="pyproject.toml"):
     """Compare local and PyPI package versions to determine if a new version should be published."""
     import tomllib  # scope for Python 3.11+
@@ -82,12 +125,7 @@ def check_pypi_version(pyproject_toml="pyproject.toml"):
         module_path, attr_name = pyproject["tool"]["setuptools"]["dynamic"]["version"]["attr"].rsplit(".", 1)
         rel = Path(pyproject_toml).parent / module_path.replace(".", "/")
         source_file = rel / "__init__.py" if (rel / "__init__.py").is_file() else rel.with_suffix(".py")
-        pattern = rf"^{re.escape(attr_name)}(?:\s*:[^=\r\n]+)?\s*=\s*(?:'([^'\r\n]*)'|\"([^\"\r\n]*)\")[ \t]*(?:#[^\r\n]*)?\r?$"
-        matches = list(re.finditer(pattern, source_file.read_text(encoding="utf-8"), re.MULTILINE))
-        if not matches:
-            raise ValueError(f"Could not find dynamic version {attr_name!r} in {source_file}")
-        m = matches[-1]
-        local_version = m.group(1) if m.group(1) is not None else m.group(2)
+        local_version = _read_attr_literal(source_file, attr_name)
     return _compare_registry_version(
         local_version, "PyPI", f"https://pypi.org/pypi/{package_name}/json", ("info", "version")
     )

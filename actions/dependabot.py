@@ -98,8 +98,8 @@ def compute_update(current_ref, comment, latest):
         if not latest_sha or current_ref == latest_sha:
             return None
         # Never downgrade a SHA pin when an older-major maintenance release becomes /releases/latest
-        current_tag = ref_version(current_ref, comment)
-        if parse_version(current_tag) and not is_newer_version(current_tag, latest_tag):
+        current_ver, latest_ver = parse_version(ref_version(current_ref, comment)), parse_version(latest_tag)
+        if current_ver and latest_ver and latest_ver < current_ver:
             return None
         return latest_sha, f" # {latest_tag}"
 
