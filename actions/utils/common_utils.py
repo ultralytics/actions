@@ -860,6 +860,7 @@ class _BlockState:
                 self.prev_table_cols = 0
                 return
             self._close_quote(k - 1)
+            self.can_indent = True
 
         if self.list_cols and lead < self.list_cols[-1]:
             rem_base = next((col for col in reversed(self.list_cols) if col <= lead), 0)
