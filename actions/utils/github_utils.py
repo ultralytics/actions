@@ -6,6 +6,7 @@ import http.cookiejar
 import json
 import os
 import re
+import threading
 import time
 from itertools import count
 from pathlib import Path
@@ -80,6 +81,7 @@ class Action:
         self._added_files = None
         self._diff_incomplete = False
         self._head_blobs_cache = {}
+        self._head_blobs_lock = threading.Lock()
         self._username_cache = None
         self._default_status = {
             "get": [200, 204],
@@ -271,12 +273,13 @@ class Action:
                         headers.append(f"# status: {status or 'unknown'} (mode/binary change; raw diff unavailable)")
                     chunks.append("\n".join(headers))
                 else:
-                    self._added_files = sorted(set(added_list))
-                    self._diff_incomplete = (
-                        True  # compare JSON omits file modes (symlinks/exec bits); block auto-approve
-                    )
-                    self._pr_diff_cache = ("\n".join(chunks), sorted(set(skipped)))
-                    return self._pr_diff_cache
+                    if chunks:
+                        self._added_files = sorted(set(added_list))
+                        self._diff_incomplete = (
+                            True  # compare JSON omits file modes (symlinks/exec bits); block auto-approve
+                        )
+                        self._pr_diff_cache = ("\n".join(chunks), sorted(set(skipped)))
+                        return self._pr_diff_cache
             diff = "ERROR: PR diff exceeds GitHub's 20,000 line limit, unable to retrieve diff."
         else:
             diff = "ERROR: UNABLE TO RETRIEVE DIFF."

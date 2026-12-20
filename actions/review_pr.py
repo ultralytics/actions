@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import threading
+from contextlib import nullcontext
 from fnmatch import translate as glob_to_regex
 from functools import lru_cache
 from pathlib import Path
@@ -64,14 +65,12 @@ def _match_glob(path: str, pattern: str | None) -> bool:
     return not pattern or bool(_compile_glob(pattern).fullmatch(path))
 
 
-_HEAD_BLOBS_LOCK = threading.Lock()
-
-
 def _head_blobs(event: Action | None, head_sha: str | None, local_checkout: bool) -> tuple[dict[str, int | None], bool]:
     """Return `({path: size}, truncated)` for every blob at `head_sha`, cached per `Action` event."""
     cache = getattr(event, "_head_blobs_cache", None)
+    lock = getattr(event, "_head_blobs_lock", None)
     key = (head_sha, local_checkout)
-    with _HEAD_BLOBS_LOCK:
+    with lock if hasattr(lock, "__enter__") else nullcontext():
         if isinstance(cache, dict) and key in cache:
             return cache[key]
         if local_checkout:
