@@ -274,7 +274,7 @@ def process_markdown_file(
                 temp_file_path = temp_dir / generate_temp_filename(file_path, i + offset, code_type)
                 with open(temp_file_path, "w", encoding="utf-8") as temp_file:
                     temp_file.write(f"{remove_indentation(code_block, num_spaces)}\n")
-                temp_files.append((num_spaces, code_block, temp_file_path, line_range))
+                temp_files.append((num_spaces, temp_file_path, line_range))
         return markdown_content, temp_files
     except Exception as e:
         print(f"Error processing file {file_path}: {e}")
@@ -284,8 +284,8 @@ def process_markdown_file(
 def update_markdown_file(file_path, markdown_content, temp_files):
     """Updates a Markdown file with formatted code blocks by replacing each scanned body range."""
     lines = markdown_content.split("\n")
-    for num_spaces, _, temp_file_path, (body_start, body_end) in sorted(
-        temp_files, key=lambda item: item[3][0], reverse=True
+    for num_spaces, temp_file_path, (body_start, body_end) in sorted(
+        temp_files, key=lambda item: item[2][0], reverse=True
     ):
         try:
             with open(temp_file_path, encoding="utf-8") as temp_file:

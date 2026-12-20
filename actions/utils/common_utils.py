@@ -224,7 +224,7 @@ HTML_MASKED_CLOSE = {
     for tag in ("pre", "code", "blockquote", "del", "script", "style", "textarea")
 }
 AUTOLINK = re.compile(r"<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>")
-GFM_AUTOLINK = re.compile(r"(?:https?://|www\.)[A-Za-z0-9-]+\.[A-Za-z0-9][^\s<]*", re.IGNORECASE)
+GFM_AUTOLINK_SCHEME = re.compile(r"(?:https?|ftp)://", re.IGNORECASE)
 ATX_HEADING = re.compile(r"^(?: {0,3}|[ ]*(?:[-*+]|\d{1,9}[.)]) {1,4})#{1,6}(?:[ \t]|$)")
 ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 URL_PATTERN = re.compile(
@@ -472,6 +472,54 @@ def _inline_link_dest_end(text: str, i: int, limit: int) -> int:
     while j < limit and text[j] in " \t\r\n":
         j += 1
     return j + 1 if j < limit and text[j] == ")" else 0
+
+
+def _gfm_autolink_end(text: str, i: int, limit: int, *, in_table: bool = False) -> int:
+    """Return exclusive end index of a GFM extended autolink (`http(s)://`, `ftp://`, `www.`) at `i`, else 0."""
+    if text.startswith("www.", i, limit):
+        if (
+            i > 0
+            and text[i - 1] not in " \t\r\n(*_~"
+            and not (in_table and text[i - 1] == "|" and (i < 2 or text[i - 2] != "\\"))
+        ):
+            return 0
+        dom_start = i
+    elif (m := GFM_AUTOLINK_SCHEME.match(text, i, limit)) and (
+        i == 0 or not (text[i - 1].isascii() and text[i - 1].isalpha())
+    ):
+        dom_start = m.end()
+        if dom_start >= limit or not text[dom_start].isalnum():
+            return 0
+    else:
+        return 0
+    p = dom_start
+    while p < limit and text[p].isascii() and (text[p].isalnum() or text[p] in "-_."):
+        p += 1
+    if any("_" in seg for seg in text[dom_start:p].split(".")[-2:]):
+        return 0
+    end = p
+    while end < limit and text[end] not in " \t\r\n<":
+        end += 1
+    opens = closes = -1
+    while end > i:
+        ch = text[end - 1]
+        if ch in "?!.,:*_~'\"":
+            end -= 1
+        elif ch == ")":
+            if opens == -1:
+                opens, closes = text.count("(", i, end), text.count(")", i, end)
+            if opens >= closes:
+                break
+            closes -= 1
+            end -= 1
+        elif ch == ";":
+            k = end - 2
+            while k >= i and text[k].isascii() and text[k].isalpha():
+                k -= 1
+            end = k if k >= i and k < end - 2 and text[k] == "&" else end - 1
+        else:
+            break
+    return end
 
 
 def _html_tag_end(text: str, i: int, limit: int) -> tuple[int, str]:
@@ -994,24 +1042,14 @@ def mask_markdown(text: str, *, inline_code: bool = True) -> str:
             i += 1
             continue
         if (
-            chars[i] in "hHwW"
-            and (i == 0 or chars[i - 1] in " \t\r\n(*_~")
+            chars[i] in "hHfFw"
             and not _in_raw_html(i)
             and open_counts.get("pre", 0) == 0
             and not (open_counts.get("code", 0) > 0 and i < code_suppress_until)
         ):
             limit = _ensure_block(i)
-            if bracket_depth == 0 and (m := GFM_AUTOLINK.match(joined, i, limit)):
-                end = m.end()
-                opens = closes = -1
-                while end > i and joined[end - 1] in "?!.,:*_~')":
-                    if joined[end - 1] == ")":
-                        if opens == -1:
-                            opens, closes = joined.count("(", i, end), joined.count(")", i, end)
-                        if opens >= closes:
-                            break
-                        closes -= 1
-                    end -= 1
+            in_table = bool(table_lines) and (bisect.bisect_right(line_starts, i) - 1) in table_lines
+            if bracket_depth == 0 and (end := _gfm_autolink_end(joined, i, limit, in_table=in_table)):
                 _blank(i, end)
                 i = end
                 continue
