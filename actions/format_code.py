@@ -35,8 +35,8 @@ ultralytics-actions-update-markdown-code-blocks || status=1
 extensions="css,less,scss,yml,yaml,html,vue,svelte"
 [ "${INPUTS_BIOME:-false}" = "true" ] && { [ -f "biome.json" ] || [ -f "biome.jsonc" ]; } || extensions="js,jsx,ts,tsx,json,$extensions"
 prettier --no-error-on-unmatched-pattern --write --list-different --print-width 120 "**/*.{$extensions}" '!**/*lock.{json,yaml,yml}' '!**/*.lock' '!**/model.json' '!**/*.min.js' '!**/*.min.css' || status=1
-# Handle Markdown separately (only top-level ./docs uses 4-space MkDocs tabs; keep nested docs formatted too)
-find . -name "*.md" -type f ! -path "./docs/*" ! -path "*/.git/*" ! -path "*/node_modules/*" ! -path "*/.venv/*" ! -path "*/venv/*" ! -path "*/build/*" ! -path "*/dist/*" -exec prettier --no-error-on-unmatched-pattern --write --list-different --print-width 120 {} + || status=1
+# Handle Markdown separately (keep */docs/* out of the 2-space pass so MkDocs 4-space indentation is preserved)
+find . -name "*.md" -type f ! -path "*/docs/*" ! -path "*/.git/*" ! -path "*/node_modules/*" ! -path "*/.venv/*" ! -path "*/venv/*" ! -path "*/build/*" ! -path "*/dist/*" -exec prettier --no-error-on-unmatched-pattern --write --list-different --print-width 120 {} + || status=1
 if [ -d "./docs" ]; then
     find ./docs -name "*.md" -type f ! -path "*/reference/*" -exec prettier --no-error-on-unmatched-pattern --tab-width 4 --print-width 120 --write --list-different {} + || status=1
 fi

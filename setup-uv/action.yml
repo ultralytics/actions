@@ -45,14 +45,13 @@ runs:
           done | sort -V | tail -1
         )
         if [ -n "$dir" ] && [ -d "$dir/bin" ]; then echo "$dir/bin" >> "$GITHUB_PATH"; elif [ -n "$dir" ] && [ -d "$dir" ]; then echo "$dir" >> "$GITHUB_PATH"; fi
+        # Prefer preinstalled Pythons over uv-managed ones left by earlier jobs on persistent runners, unless caller set it
+        [ -n "${UV_PYTHON_PREFERENCE:-}" ] || echo "UV_PYTHON_PREFERENCE=system" >> "$GITHUB_ENV"
 
     - name: Install latest uv
       id: latest
       continue-on-error: true
       uses: astral-sh/setup-uv@v10.4.2
-      env:
-        # Prefer preinstalled Pythons during setup without clobbering caller env for later steps
-        UV_PYTHON_PREFERENCE: ${{ env.UV_PYTHON_PREFERENCE || 'system' }}
       with:
         version: latest
         python-version: ${{ inputs.python-version }}
@@ -65,8 +64,6 @@ runs:
     - name: Install latest known uv
       if: steps.latest.outcome == 'failure'
       uses: astral-sh/setup-uv@v10.4.2
-      env:
-        UV_PYTHON_PREFERENCE: ${{ env.UV_PYTHON_PREFERENCE || 'system' }}
       with:
         version: latest-known
         python-version: ${{ inputs.python-version }}
