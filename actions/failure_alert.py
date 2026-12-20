@@ -121,20 +121,22 @@ def get_log_tail(event: Action, repo: str, job_id: int, chars: int) -> str:
     tail_text, substantive, generic, end_pos = (
         saved if saved is not None else ("".join(tail), substantive, generic, pos)
     )
-    cutoff = end_pos - chars // 2
-    early_sub = [(ep, ex) for es, ep, ex in substantive if es < cutoff]
-    early_gen = [(ep, ex) for es, ep, ex in generic if es < cutoff]
+    half = chars // 2
+    cutoff = end_pos - half
+    pre_tail = tail_text[-2 * half : -half]
+    early_sub = [(cutoff, pre_tail) if ep > cutoff else (ep, ex) for es, ep, ex in substantive if es < cutoff]
+    early_gen = [(cutoff, pre_tail) if ep > cutoff else (ep, ex) for es, ep, ex in generic if es < cutoff]
     chosen = early_sub[:max_errors]
     if early_gen and (len(chosen) < max_errors or early_gen[0][0] < chosen[0][0]):
         keep = max_errors - (len(chosen) == max_errors)
         chosen = sorted([*chosen[:keep], *early_gen[: max_errors - len(chosen[:keep])]], key=lambda item: item[0])
-    if end_pos > chars and chosen:  # a long log's tail misses failures annotated earlier, such as pytest's
-        room, prev_end, parts = chars // 2 // len(chosen), 0, []
+    if end_pos > chars and half and chosen:  # a long log's tail misses failures annotated earlier, such as pytest's
+        room, prev_end, parts = half // len(chosen), 0, []
         for ep, ex in chosen:
             if ep > prev_end:
                 parts.append(ex[-min(room, ep - prev_end) :])
             prev_end = ep
-        return "\n[...]\n".join([*parts, tail_text[-chars // 2 :]])
+        return "\n[...]\n".join([*parts, tail_text[-half:]])
     return tail_text[-chars:]
 
 

@@ -295,8 +295,8 @@ def test_collect_repos_filters_single_visibility(monkeypatch):
 def test_github_report_runs_enabled_sections(monkeypatch):
     """The shared report driver runs PR and failed Actions sections by default."""
     calls = []
-    monkeypatch.setattr(github_report, "run_pr_report", lambda: calls.append("prs"))
-    monkeypatch.setattr(github_report.failed_scheduled_actions, "run", lambda: calls.append("actions"))
+    monkeypatch.setattr(github_report, "run_pr_report", lambda *_: calls.append("prs"))
+    monkeypatch.setattr(github_report.failed_scheduled_actions, "run", lambda *_: calls.append("actions"))
 
     github_report.run()
 
@@ -308,8 +308,8 @@ def test_github_report_keeps_failed_scheduled_actions_alias(monkeypatch):
     calls = []
     monkeypatch.setenv("REPORT_PRS", "false")
     monkeypatch.setenv("REPORT_FAILED_SCHEDULED_ACTIONS", "false")
-    monkeypatch.setattr(github_report, "run_pr_report", lambda: calls.append("prs"))
-    monkeypatch.setattr(github_report.failed_scheduled_actions, "run", lambda: calls.append("actions"))
+    monkeypatch.setattr(github_report, "run_pr_report", lambda *_: calls.append("prs"))
+    monkeypatch.setattr(github_report.failed_scheduled_actions, "run", lambda *_: calls.append("actions"))
 
     github_report.run()
 

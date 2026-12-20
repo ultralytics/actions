@@ -334,13 +334,13 @@ def auto_merge_actions_prs(org, repos):
     return "\n".join(lines) + "\n"
 
 
-def run_pr_report(visibility=None):
+def run_pr_report(repo_visibility=None):
     """Write open PR and optional auto-merge reports to stdout and the GitHub step summary."""
     org = os.getenv("ORG", "ultralytics")
     repos, visibility = collect_repos(
         org,
-        os.getenv("VISIBILITY", "public") if visibility is None else visibility,
-        os.getenv("REPO_VISIBILITY"),
+        os.getenv("VISIBILITY", "public"),
+        os.getenv("REPO_VISIBILITY") if repo_visibility is None else repo_visibility,
     )
     print(f"🔍 Scanning {visibility} repositories in {org} organization...")
     report = format_pr_report(collect_open_prs(org, repos) if repos else [], repos, visibility, org)
@@ -360,15 +360,15 @@ def run():
     """Run enabled GitHub report sections."""
     report_prs = enabled(os.getenv("REPORT_PRS", "true"))
     report_failed = enabled_any(os.getenv("REPORT_FAILED_ACTIONS"), os.getenv("REPORT_FAILED_SCHEDULED_ACTIONS"))
-    vis = (
-        failed_scheduled_actions.parse_visibility(os.getenv("VISIBILITY", "public"), os.getenv("REPO_VISIBILITY"))
-        if report_prs and report_failed and os.getenv("VISIBILITY", "public").strip().lower() != "public"
-        else None
+    if not (report_prs or report_failed):
+        return
+    repo_visibility = failed_scheduled_actions.resolve_repo_visibility(
+        os.getenv("VISIBILITY", "public"), os.getenv("REPO_VISIBILITY")
     )
     if report_prs:
-        run_pr_report(vis) if vis else run_pr_report()
+        run_pr_report(repo_visibility)
     if report_failed:
-        failed_scheduled_actions.run(vis) if vis else failed_scheduled_actions.run()
+        failed_scheduled_actions.run(repo_visibility)
 
 
 if __name__ == "__main__":
