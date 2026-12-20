@@ -6,7 +6,6 @@ import http.cookiejar
 import json
 import os
 import re
-import threading
 import time
 from itertools import count
 from pathlib import Path
@@ -16,7 +15,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from actions import __version__
-from actions.utils.common_utils import filter_diff_text, should_skip_file, split_pr_summary
+from actions.utils.common_utils import filter_diff_text, parse_diff_path, should_skip_file, split_pr_summary
 
 GITHUB_API_URL = "https://api.github.com"
 GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
@@ -80,8 +79,6 @@ class Action:
         self._pr_diff_cache = None
         self._added_files = None
         self._diff_incomplete = False
-        self._head_blobs_cache = {}
-        self._head_blobs_lock = threading.Lock()
         self._username_cache = None
         self._default_status = {
             "get": [200, 204],
@@ -259,10 +256,11 @@ class Action:
                         if patch
                         else f.get("changes") == 0
                     )
-                    if not complete:  # omitted or truncated non-excluded patch: fail closed
-                        break
+                    header = f"diff --git a/{name} b/{name}"
+                    if not complete or "\n" in name or "\r" in name or parse_diff_path(header) != name:
+                        break  # omitted, truncated, or unrepresentable path: fail closed
                     prev = f.get("previous_filename") or name
-                    headers = [f"diff --git a/{name} b/{name}"]
+                    headers = [header]
                     if status in {"renamed", "copied"} and prev != name:
                         headers.append(f"# {status} from {prev}")
                     elif status and status != "modified":

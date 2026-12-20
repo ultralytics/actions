@@ -7,7 +7,6 @@ import os
 import re
 import subprocess
 import threading
-from contextlib import nullcontext
 from fnmatch import translate as glob_to_regex
 from functools import lru_cache
 from pathlib import Path
@@ -66,41 +65,40 @@ def _match_glob(path: str, pattern: str | None) -> bool:
     return not pattern or bool(_compile_glob(pattern).fullmatch(path))
 
 
-def _head_blobs(event: Action | None, head_sha: str | None, local_checkout: bool) -> tuple[dict[str, int | None], bool]:
-    """Return `({path: size}, truncated)` for every blob at `head_sha`, cached per `Action` event."""
-    cache = getattr(event, "_head_blobs_cache", None)
-    lock = getattr(event, "_head_blobs_lock", None)
+def _head_blobs(
+    event: Action | None, head_sha: str | None, local_checkout: bool, cache: dict | None = None
+) -> tuple[dict[str, int | None], bool]:
+    """Return `({path: size}, truncated)` for every blob at `head_sha`, optionally cached in `cache`."""
     key = (head_sha, local_checkout)
-    with lock if hasattr(lock, "__enter__") else nullcontext():
-        if isinstance(cache, dict) and key in cache:
-            return cache[key]
-        if local_checkout:
-            result = subprocess.run(["git", "ls-tree", "-rlz", head_sha], capture_output=True, check=True)
-            value = (
-                {
-                    path.decode("utf-8", errors="replace"): int(meta.split()[-1])
-                    for entry in result.stdout.split(b"\0")
-                    for meta, _, path in (entry.partition(b"\t"),)
-                    if path and meta.split()[1] == b"blob"
-                },
-                False,
-            )
-        else:
-            response = event.get(f"{GITHUB_API_URL}/repos/{event.repository}/git/trees/{head_sha}?recursive=1")
-            if response.status_code != 200:
-                raise RuntimeError(f"list_files failed: HTTP {response.status_code}")
-            payload = response.json()
-            value = (
-                {
-                    t["path"]: t["size"] if isinstance(t.get("size"), int) else None
-                    for t in payload.get("tree", [])
-                    if t.get("type") == "blob"
-                },
-                bool(payload.get("truncated")),
-            )
-        if isinstance(cache, dict):
-            cache[key] = value
-        return value
+    if cache is not None and key in cache:
+        return cache[key]
+    if local_checkout:
+        result = subprocess.run(["git", "ls-tree", "-rlz", head_sha], capture_output=True, check=True)
+        value = (
+            {
+                path.decode("utf-8", errors="replace"): int(meta.split()[-1])
+                for entry in result.stdout.split(b"\0")
+                for meta, _, path in (entry.partition(b"\t"),)
+                if path and meta.split()[1] == b"blob"
+            },
+            False,
+        )
+    else:
+        response = event.get(f"{GITHUB_API_URL}/repos/{event.repository}/git/trees/{head_sha}?recursive=1")
+        if response.status_code != 200:
+            raise RuntimeError(f"list_files failed: HTTP {response.status_code}")
+        payload = response.json()
+        value = (
+            {
+                t["path"]: t["size"] if isinstance(t.get("size"), int) else None
+                for t in payload.get("tree", [])
+                if t.get("type") == "blob"
+            },
+            bool(payload.get("truncated")),
+        )
+    if cache is not None:
+        cache[key] = value
+    return value
 
 
 def _clip(text: str, limit: int | None) -> str:
@@ -273,6 +271,7 @@ def _find_oversized_added_files(
     head_sha: str | None,
     local_checkout: bool,
     limit: int = 1_000_000,
+    tree_cache: dict | None = None,
 ) -> list[tuple[str, int]] | None:
     """Return newly added files larger than `limit` bytes, or None when candidate sizes could not be verified."""
     candidates = getattr(event, "_added_files", None)
@@ -281,7 +280,7 @@ def _find_oversized_added_files(
     if not head_sha or (not local_checkout and not event):
         return None
     try:
-        blobs, _ = _head_blobs(event, head_sha, local_checkout)
+        blobs, _ = _head_blobs(event, head_sha, local_checkout, tree_cache)
         oversized = []
         for p in candidates:
             if (sz := blobs.get(p)) is None:
@@ -301,17 +300,20 @@ def build_review_agent_tools(
     local_checkout: bool = False,
     review_history: dict | None = None,
     skipped_files: list[str] | None = None,
+    tree_cache: dict | None = None,
 ) -> tuple[list[dict], dict]:
     """Build read-only tools for the review commit, using local Git objects when available."""
     diff_files = diff_files or {}
     review_history = review_history or {}
     diff_chunks = _split_augmented_diff_by_file(augmented_diff)
     lock = threading.Lock()
+    tree_cache = {} if tree_cache is None else tree_cache
     discussion = []  # cached PR discussion comments
 
     def _reviewable_blobs(path_glob=None) -> tuple[list[tuple[str, int]], bool]:
         """Return cached reviewable `(path, size)` entries and API truncation flag for `head_sha`."""
-        blobs, truncated = _head_blobs(event, head_sha, local_checkout)
+        with lock:
+            blobs, truncated = _head_blobs(event, head_sha, local_checkout, tree_cache)
         return [
             (p, sz)
             for p, sz in blobs.items()
@@ -604,8 +606,9 @@ def generate_pr_review(
     local_checkout = _verified_local_checkout(head_sha)
     if head_sha:
         print(f"Reviewing PR head {head_sha[:7]} ({'local checkout' if local_checkout else 'via GitHub API'})")
+    tree_cache = {}
     guidelines_section = get_repo_guidelines(review_model, event, head_sha, local_checkout)
-    oversized_added_files = _find_oversized_added_files(event, head_sha, local_checkout)
+    oversized_added_files = _find_oversized_added_files(event, head_sha, local_checkout, tree_cache=tree_cache)
 
     # Carry prior reviews and human comments forward so findings are not repeated, contradicted, or silently reversed
     history_section = ""
@@ -765,6 +768,7 @@ def generate_pr_review(
             local_checkout,
             review_history,
             skipped_files,
+            tree_cache=tree_cache,
         )
         response = get_agent_response(
             messages,
