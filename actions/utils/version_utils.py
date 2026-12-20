@@ -98,7 +98,7 @@ def check_pypi_version(pyproject_toml="pyproject.toml"):
 
 def _pubspec_field(content: str, key: str) -> str:
     """Return a complete top-level YAML scalar field from pubspec.yaml."""
-    pattern = rf"^{key}:[ \t]+(?:'([^'\r\n]*)'|\"([^\"\r\n]*)\"|([^\s#'\"][^\r\n]*?))[ \t]*(?:[ \t]+#[^\r\n]*)?\r?$"
+    pattern = rf"^{key}:(?:[ \t]+|[ \t]*\r?\n[ \t]+)(?:'([^'\r\n]*)'|\"([^\"\r\n]*)\"|([^\s#'\"][^\r\n]*?))[ \t]*(?:[ \t]+#[^\r\n]*)?\r?$"
     if not (m := re.search(pattern, content, re.MULTILINE)):
         raise ValueError(f"Could not parse {key!r} from pubspec.yaml")
     return next(g for g in m.groups() if g is not None)

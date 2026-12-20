@@ -9,7 +9,7 @@ from actions.utils import ACTIONS_CREDIT, GITHUB_API_URL, Action
 
 # Matches: `uses: owner/repo@ref` or `uses: owner/repo/path@ref` with optional `# comment` (handles LF and CRLF)
 USES_PATTERN = re.compile(
-    r"^(?P<indent>[ \t]*-?[ \t]*uses:[ \t]*)(?P<action>[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._/-]*)?)@(?P<ref>[^\s#]+?)(?P<comment>[ \t]+#[^\r\n]*)?[ \t]*(?=\r?$)",
+    r"^(?P<indent>[ \t]*-?[ \t]*uses:(?:[ \t]+|[ \t]*\r?\n[ \t]+))(?P<action>[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._/-]*)?)@(?P<ref>[^\s#]+?)(?P<comment>[ \t]+#[^\r\n]*)?[ \t]*(?=\r?$)",
     re.MULTILINE,
 )
 
