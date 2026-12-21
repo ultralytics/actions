@@ -44,7 +44,7 @@ def test_run_groups_action_updates_into_one_pr_per_repo(github_api, monkeypatch,
             ("get", f"{repo}/git/commits/base"): (200, {"tree": {"sha": "tree"}}),
             ("post", f"{repo}/git/blobs"): (201, {"sha": "blob"}),
             ("post", f"{repo}/git/trees"): (201, {"sha": "tree2"}),
-            ("post", f"{repo}/git/commits"): (201, {"sha": "commit"}),
+            ("post", f"{repo}/git/commits"): (201, {"sha": "1234567890abcdef"}),
             ("post", f"{repo}/git/refs"): (201, {}),
             ("post", f"{repo}/pulls"): (201, {"html_url": "https://github.com/ultralytics/alpha/pull/1"}),
             # Annotated release tag with a matching major tag
@@ -70,6 +70,7 @@ def test_run_groups_action_updates_into_one_pr_per_repo(github_api, monkeypatch,
 
     pulls = [body for method, path, body in calls if path == f"{repo}/pulls" and method == "post"]
     assert [p["title"] for p in pulls] == ["Bump GitHub Actions in /.github/workflows"]
+    assert pulls[0]["head"] == "dependabot/github_actions/bump-github-actions-in-github-workflows-12345678"
     assert all(
         line in pulls[0]["body"]
         for line in (
@@ -118,7 +119,7 @@ def test_run_single_action_and_open_pr_skips(github_api, monkeypatch):
                 ("get", f"{r}/git/commits/base"): (200, {"tree": {"sha": "tree"}}),
                 ("post", f"{r}/git/blobs"): (201, {"sha": "blob"}),
                 ("post", f"{r}/git/trees"): (201, {"sha": "tree2"}),
-                ("post", f"{r}/git/commits"): (201, {"sha": "commit"}),
+                ("post", f"{r}/git/commits"): (201, {"sha": "abcdef1234567890"}),
                 ("post", f"{r}/git/refs"): (201, {}),
                 ("post", f"{r}/pulls"): (201, {"html_url": f"https://github.com/ultralytics/{name}/pull/1"}),
             }
@@ -139,7 +140,10 @@ def test_run_single_action_and_open_pr_skips(github_api, monkeypatch):
 
     single_pulls = [b for m, p, b in calls if p == "repos/ultralytics/single/pulls" and m == "post"]
     assert [p["title"] for p in single_pulls] == ["Bump actions/checkout from v4 to v5 in /.github/workflows"]
-    assert single_pulls[0]["head"].startswith("dependabot/github_actions/bump-actions-checkout-from-v4-to-v5-")
+    assert (
+        single_pulls[0]["head"]
+        == "dependabot/github_actions/bump-actions-checkout-from-v4-to-v5-in-github-workf-abcdef12"
+    )
     assert not any(
         p in {"repos/ultralytics/already-grouped/pulls", "repos/ultralytics/all-open/pulls"} and m == "post"
         for m, p, _ in calls
