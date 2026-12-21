@@ -209,9 +209,7 @@ def create_pr(org, repo, title, file_updates, client, changes=None):
     ):
         return None
 
-    suffix = hashlib.sha256((f"{title}\n{tree['sha']}" if title == GROUPED_PR_TITLE else title).encode()).hexdigest()[
-        :8
-    ]
+    suffix = commit["sha"][:8] if title == GROUPED_PR_TITLE else hashlib.sha256(title.encode()).hexdigest()[:8]
     prefix = re.sub(r"[^a-zA-Z0-9]+", "-", title).strip("-").lower()[:51].strip("-")
     branch = f"dependabot/github_actions/{f'{prefix}-{suffix}' if prefix else suffix}"
     if _call("post", "/git/refs", "create branch", json={"ref": f"refs/heads/{branch}", "sha": commit["sha"]}) is None:
