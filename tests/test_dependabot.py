@@ -16,8 +16,8 @@ WORKFLOW = f"""jobs:
 ACTION = "runs:\n  steps:\n    - uses: actions/checkout@v3\n"
 
 
-def test_run_opens_one_pr_per_action_update(github_api, monkeypatch, tmp_path):
-    """Test an org scan updates major, patch, and SHA pins in one PR per action, skipping branches and open PRs."""
+def test_run_groups_action_updates_into_one_pr_per_repo(github_api, monkeypatch, tmp_path):
+    """Test an org scan groups major, patch, and SHA pin updates into one PR per repo, skipping branches and open PRs."""
     routes, calls = github_api
     repo = "repos/ultralytics/alpha"
     repos = [
@@ -66,14 +66,22 @@ def test_run_opens_one_pr_per_action_update(github_api, monkeypatch, tmp_path):
 
     dependabot.run()
 
-    assert [body["title"] for method, path, body in calls if path == f"{repo}/pulls" and method == "post"] == [
-        "Bump actions/checkout from various versions to v5 in /.github/workflows",
-        "Bump astral-sh/setup-uv from v0.5.0 to v0.9.4 in /.github/workflows",
-        "Bump actions/cache from v3.0.0 to v4.2.0 in /.github/workflows",
-    ]
-    blobs = [body["content"] for _, path, body in calls if path.endswith("/git/blobs")]
-    assert set(blobs[:2]) == {ACTION.replace("@v3", "@v5"), WORKFLOW.replace("checkout@v4", "checkout@v5")}
-    assert blobs[2] == WORKFLOW.replace("setup-uv@v0.5.0", "setup-uv@v0.9.4")
-    assert blobs[3] == WORKFLOW.replace(f"{OLD_SHA} # v3.0.0", f"{NEW_SHA} # v4.2.0")
+    pulls = [body for method, path, body in calls if path == f"{repo}/pulls" and method == "post"]
+    assert [p["title"] for p in pulls] == ["Bump GitHub Actions in /.github/workflows"]
+    assert all(
+        line in pulls[0]["body"]
+        for line in (
+            "- `actions/cache`: v3.0.0 -> v4.2.0",
+            "- `actions/checkout`: various versions -> v5",
+            "- `astral-sh/setup-uv`: v0.5.0 -> v0.9.4",
+        )
+    )
+    blobs = {body["content"] for _, path, body in calls if path.endswith("/git/blobs")}
+    assert blobs == {
+        ACTION.replace("@v3", "@v5"),
+        WORKFLOW.replace("checkout@v4", "checkout@v5")
+        .replace("setup-uv@v0.5.0", "setup-uv@v0.9.4")
+        .replace(f"{OLD_SHA} # v3.0.0", f"{NEW_SHA} # v4.2.0"),
+    }
     assert not any("/old/" in path or "/secret/" in path for _, path, _ in calls)
-    assert "**Repos scanned:** 2 | **PRs created:** 3 | **Skipped:** 1" in summary.read_text()
+    assert "**Repos scanned:** 2 | **PRs created:** 1 | **Skipped:** 1" in summary.read_text()
