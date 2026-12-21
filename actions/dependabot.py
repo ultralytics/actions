@@ -351,7 +351,7 @@ def run():
             f.write("\n".join(lines))
 
     if failed_repos:
-        raise RuntimeError(f"Failed to scan {len(failed_repos)} repo(s): " + "; ".join(failed_repos))
+        raise RuntimeError(f"{len(failed_repos)} repo failure(s): " + "; ".join(failed_repos))
 
 
 if __name__ == "__main__":
