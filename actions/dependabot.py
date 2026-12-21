@@ -328,7 +328,8 @@ def run():
                     open_titles.add(title)
                     total_prs_created += 1
                 else:
-                    print("    ❌ Failed to create PR")
+                    summary.append(f"- ❌ {org}/{repo_name}: failed to create PR: {title}")
+                    failed_repos.append(f"{org}/{repo_name}: failed to create PR: {title}")
         except Exception as e:
             print(f"  ⚠️  Skipping {org}/{repo_name} ({e})")
             summary.append(f"- ❌ {org}/{repo_name}: {e}")
