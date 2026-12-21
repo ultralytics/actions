@@ -1,7 +1,6 @@
 # Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 """Update GitHub Actions versions across organization repositories with cached version resolution."""
 
-import hashlib
 import os
 import re
 
@@ -116,16 +115,21 @@ def compute_update(current_ref, comment, latest):
     return None
 
 
+ACTION_FILE_PATTERN = re.compile(
+    r"^(?:\.github/workflows/[^/]+\.ya?ml|(?:\.github/actions/[^/]+/|[^/]+/)?action\.ya?ml)$"
+)
+
+
 def get_workflow_files(org, repo, client):
-    """Fetch workflow file paths and action.yml from a repo using the GitHub API."""
-    api = f"{GITHUB_API_URL}/repos/{org}/{repo}/contents"
-    r = client.get(f"{api}/.github/workflows")
-    files = (
-        [f["path"] for f in r.json() if isinstance(f, dict) and f.get("name", "").endswith((".yml", ".yaml"))]
-        if r.status_code == 200
-        else []
-    )
-    return files + [n for n in ("action.yml", "action.yaml") if client.get(f"{api}/{n}").status_code == 200]
+    """Fetch workflow and composite action file paths from a repo using the Git Trees API."""
+    r = client.get(f"{GITHUB_API_URL}/repos/{org}/{repo}/git/trees/HEAD", params={"recursive": "1"})
+    if r.status_code != 200:
+        return []
+    return [
+        t["path"]
+        for t in r.json().get("tree", [])
+        if t.get("type") == "blob" and ACTION_FILE_PATTERN.match(t.get("path", ""))
+    ]
 
 
 def get_file_content(org, repo, path, client):
@@ -158,7 +162,10 @@ def get_open_pr_titles(org, repo, client):
     return {pr["title"] for pr in prs}
 
 
-def create_pr(org, repo, title, file_updates, client):
+GROUPED_PR_TITLE = "Bump GitHub Actions in /.github/workflows"
+
+
+def create_pr(org, repo, title, file_updates, client, changes=None):
     """Create a PR with a single commit updating one or more files using the Git Data API."""
     api = f"{GITHUB_API_URL}/repos/{org}/{repo}"
 
@@ -206,14 +213,15 @@ def create_pr(org, repo, title, file_updates, client):
     ):
         return None
 
-    suffix = hashlib.sha256(title.encode()).hexdigest()[:8]
+    suffix = commit["sha"][:8]
     prefix = re.sub(r"[^a-zA-Z0-9]+", "-", title).strip("-").lower()[:51].strip("-")
     branch = f"dependabot/github_actions/{f'{prefix}-{suffix}' if prefix else suffix}"
     if _call("post", "/git/refs", "create branch", json={"ref": f"refs/heads/{branch}", "sha": commit["sha"]}) is None:
         return None
 
+    summary_block = ("\n\nUpdates:\n" + "\n".join(changes)) if changes else ""
     body = (
-        f"{title}\n\nThis PR updates GitHub Actions references in this repository.\n\nExamples:\n"
+        f"{title}\n\nThis PR updates GitHub Actions references in this repository.{summary_block}\n\nExamples:\n"
         "- Branch: `actions/checkout@main` stays on `@main`\n"
         "- Major tag: `actions/checkout@v4` updates to `@v5`\n"
         "- Specific tag: `astral-sh/setup-uv@v0.5.0` updates to `@v0.9.4`\n"
@@ -300,36 +308,57 @@ def run():
             if not updates:
                 continue
 
-            # Phase 2: create one PR per action update
+            # Phase 2: create a single PR per repository covering all pending action updates
             open_titles = get_open_pr_titles(org, repo_name, client)
+            if GROUPED_PR_TITLE in open_titles:
+                print(f"  ⏭️  {GROUPED_PR_TITLE} (PR already exists)")
+                total_prs_skipped += 1
+                continue
 
-            for (action_repo, new_ref), info in updates.items():
-                title = make_pr_title(action_repo, new_ref, info["new_comment"], info["old_versions"])
-
+            pending = {}
+            for key, info in updates.items():
+                action_repo, new_ref = key
+                single_title = make_pr_title(action_repo, new_ref, info["new_comment"], info["old_versions"])
                 if title_exists(open_titles, action_repo, new_ref, info["new_comment"], info["old_versions"]):
-                    print(f"  ⏭️  {title} (PR already exists)")
+                    print(f"  ⏭️  {single_title} (PR already exists)")
                     total_prs_skipped += 1
                     continue
+                pending[key] = info
 
-                # Apply replacements per file in reverse position order to preserve offsets
-                file_updates = {}
-                for path, start, end, indent, action, nref, ncomment in sorted(
-                    info["replacements"], key=lambda x: x[1], reverse=True
-                ):
-                    content = file_updates.get(path, file_cache[path])
-                    new_line = f"{indent}{action}@{nref}{ncomment}"
-                    file_updates[path] = content[:start] + new_line + content[end:]
-                    print(f"  {path}: {action} -> {nref}{ncomment}")
+            if not pending:
+                continue
 
-                pr_url = create_pr(org, repo_name, title, list(file_updates.items()), client)
-                if pr_url:
-                    print(f"    ✅ Created PR: {pr_url}")
-                    summary.append(f"- ✅ [{org}/{repo_name}]({pr_url}): {title}")
-                    open_titles.add(title)
-                    total_prs_created += 1
-                else:
-                    summary.append(f"- ❌ {org}/{repo_name}: failed to create PR: {title}")
-                    failed_repos.append(f"{org}/{repo_name}: failed to create PR: {title}")
+            if len(pending) == 1:
+                (action_repo, new_ref), info = next(iter(pending.items()))
+                title = make_pr_title(action_repo, new_ref, info["new_comment"], info["old_versions"])
+            else:
+                title = GROUPED_PR_TITLE
+
+            changes = [
+                f"- `{a}`: {next(iter(info['old_versions'])) if len(info['old_versions']) == 1 else 'various versions'} -> {ref_version(r, info['new_comment'])}"
+                for (a, r), info in sorted(pending.items())
+            ]
+
+            # Apply all replacements per file in reverse position order to preserve offsets
+            file_updates = {}
+            for path, start, end, indent, action, nref, ncomment in sorted(
+                (rep for info in pending.values() for rep in info["replacements"]),
+                key=lambda x: (x[0], x[1]),
+                reverse=True,
+            ):
+                content = file_updates.get(path, file_cache[path])
+                new_line = f"{indent}{action}@{nref}{ncomment}"
+                file_updates[path] = content[:start] + new_line + content[end:]
+                print(f"  {path}: {action} -> {nref}{ncomment}")
+
+            pr_url = create_pr(org, repo_name, title, list(file_updates.items()), client, changes=changes)
+            if pr_url:
+                print(f"    ✅ Created PR: {pr_url}")
+                summary.append(f"- ✅ [{org}/{repo_name}]({pr_url}): {title}")
+                total_prs_created += 1
+            else:
+                summary.append(f"- ❌ {org}/{repo_name}: failed to create PR: {title}")
+                failed_repos.append(f"{org}/{repo_name}: failed to create PR: {title}")
         except Exception as e:
             print(f"  ⚠️  Skipping {org}/{repo_name} ({e})")
             summary.append(f"- ❌ {org}/{repo_name}: {e}")
