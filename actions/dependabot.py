@@ -252,89 +252,88 @@ def run():
 
     for repo_name in repos:
         print(f"📦 {org}/{repo_name}")
-
-        workflow_files = get_workflow_files(org, repo_name, client)
-        if not workflow_files:
-            print("  No workflow files found")
-            continue
-
-        # Phase 1: collect all updates grouped by (action, new_ref) across all files
-        # Key: (action_base_repo, new_ref) -> {title, file_contents: {path: content}}
-        updates = {}
-        file_cache = {}  # path -> original content
-
-        for path in workflow_files:
-            content = get_file_content(org, repo_name, path, client)
-            if not content:
-                continue
-            file_cache[path] = content
-
-            for m in USES_PATTERN.finditer(content):
-                action = m.group("action")
-                ref = m.group("ref")
-                comment = m.group("comment") or ""
-
-                if is_branch(ref):
-                    continue
-
-                latest = get_latest_release(action, client, cache)
-                update = compute_update(ref, comment, latest)
-                if update is None:
-                    continue
-
-                new_ref, new_comment = update
-                key = ("/".join(action.split("/")[:2]), new_ref)
-
-                if key not in updates:
-                    updates[key] = {
-                        "new_ref": new_ref,
-                        "new_comment": new_comment,
-                        "old_versions": set(),
-                        "replacements": [],
-                    }
-                updates[key]["old_versions"].add(ref_version(ref, comment))
-                updates[key]["replacements"].append(
-                    (path, m.start(), m.end(), m.group("indent"), action, new_ref, new_comment)
-                )
-
-        if not updates:
-            continue
-
-        # Phase 2: create one PR per action update
         try:
-            open_titles = get_open_pr_titles(org, repo_name, client)
-        except Exception as e:
-            print(f"  ⚠️  Skipping {org}/{repo_name} (failed to list open PRs: {e})")
-            summary.append(f"- ❌ {org}/{repo_name}: failed to list open PRs ({e})")
-            failed_repos.append(f"{org}/{repo_name}: {e}")
-            continue
-
-        for (action_repo, new_ref), info in updates.items():
-            title = make_pr_title(action_repo, new_ref, info["new_comment"], info["old_versions"])
-
-            if title_exists(open_titles, action_repo, new_ref, info["new_comment"], info["old_versions"]):
-                print(f"  ⏭️  {title} (PR already exists)")
-                total_prs_skipped += 1
+            workflow_files = get_workflow_files(org, repo_name, client)
+            if not workflow_files:
+                print("  No workflow files found")
                 continue
 
-            # Apply replacements per file in reverse position order to preserve offsets
-            file_updates = {}
-            for path, start, end, indent, action, nref, ncomment in sorted(
-                info["replacements"], key=lambda x: x[1], reverse=True
-            ):
-                content = file_updates.get(path, file_cache[path])
-                new_line = f"{indent}{action}@{nref}{ncomment}"
-                file_updates[path] = content[:start] + new_line + content[end:]
-                print(f"  {path}: {action} -> {nref}{ncomment}")
+            # Phase 1: collect all updates grouped by (action, new_ref) across all files
+            # Key: (action_base_repo, new_ref) -> {title, file_contents: {path: content}}
+            updates = {}
+            file_cache = {}  # path -> original content
 
-            pr_url = create_pr(org, repo_name, title, list(file_updates.items()), client)
-            if pr_url:
-                print(f"    ✅ Created PR: {pr_url}")
-                summary.append(f"- ✅ [{org}/{repo_name}]({pr_url}): {title}")
-                open_titles.add(title)
-                total_prs_created += 1
-            else:
-                print("    ❌ Failed to create PR")
+            for path in workflow_files:
+                content = get_file_content(org, repo_name, path, client)
+                if not content:
+                    continue
+                file_cache[path] = content
+
+                for m in USES_PATTERN.finditer(content):
+                    action = m.group("action")
+                    ref = m.group("ref")
+                    comment = m.group("comment") or ""
+
+                    if is_branch(ref):
+                        continue
+
+                    latest = get_latest_release(action, client, cache)
+                    update = compute_update(ref, comment, latest)
+                    if update is None:
+                        continue
+
+                    new_ref, new_comment = update
+                    key = ("/".join(action.split("/")[:2]), new_ref)
+
+                    if key not in updates:
+                        updates[key] = {
+                            "new_ref": new_ref,
+                            "new_comment": new_comment,
+                            "old_versions": set(),
+                            "replacements": [],
+                        }
+                    updates[key]["old_versions"].add(ref_version(ref, comment))
+                    updates[key]["replacements"].append(
+                        (path, m.start(), m.end(), m.group("indent"), action, new_ref, new_comment)
+                    )
+
+            if not updates:
+                continue
+
+            # Phase 2: create one PR per action update
+            open_titles = get_open_pr_titles(org, repo_name, client)
+
+            for (action_repo, new_ref), info in updates.items():
+                title = make_pr_title(action_repo, new_ref, info["new_comment"], info["old_versions"])
+
+                if title_exists(open_titles, action_repo, new_ref, info["new_comment"], info["old_versions"]):
+                    print(f"  ⏭️  {title} (PR already exists)")
+                    total_prs_skipped += 1
+                    continue
+
+                # Apply replacements per file in reverse position order to preserve offsets
+                file_updates = {}
+                for path, start, end, indent, action, nref, ncomment in sorted(
+                    info["replacements"], key=lambda x: x[1], reverse=True
+                ):
+                    content = file_updates.get(path, file_cache[path])
+                    new_line = f"{indent}{action}@{nref}{ncomment}"
+                    file_updates[path] = content[:start] + new_line + content[end:]
+                    print(f"  {path}: {action} -> {nref}{ncomment}")
+
+                pr_url = create_pr(org, repo_name, title, list(file_updates.items()), client)
+                if pr_url:
+                    print(f"    ✅ Created PR: {pr_url}")
+                    summary.append(f"- ✅ [{org}/{repo_name}]({pr_url}): {title}")
+                    open_titles.add(title)
+                    total_prs_created += 1
+                else:
+                    summary.append(f"- ❌ {org}/{repo_name}: failed to create PR: {title}")
+                    failed_repos.append(f"{org}/{repo_name}: failed to create PR: {title}")
+        except Exception as e:
+            print(f"  ⚠️  Skipping {org}/{repo_name} ({e})")
+            summary.append(f"- ❌ {org}/{repo_name}: {e}")
+            failed_repos.append(f"{org}/{repo_name}: {e}")
 
     cached_count = sum(v is not None for v in cache.values())
     print(f"\n📊 Done! Created {total_prs_created} PRs | Skipped {total_prs_skipped} (already open)")
@@ -352,7 +351,7 @@ def run():
             f.write("\n".join(lines))
 
     if failed_repos:
-        raise RuntimeError(f"Failed to scan {len(failed_repos)} repo(s): " + "; ".join(failed_repos))
+        raise RuntimeError(f"{len(failed_repos)} repo failure(s): " + "; ".join(failed_repos))
 
 
 if __name__ == "__main__":
