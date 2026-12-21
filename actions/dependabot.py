@@ -115,16 +115,21 @@ def compute_update(current_ref, comment, latest):
     return None
 
 
+ACTION_FILE_PATTERN = re.compile(
+    r"^(?:\.github/workflows/[^/]+\.ya?ml|(?:\.github/actions/[^/]+/|[^/]+/)?action\.ya?ml)$"
+)
+
+
 def get_workflow_files(org, repo, client):
-    """Fetch workflow file paths and action.yml from a repo using the GitHub API."""
-    api = f"{GITHUB_API_URL}/repos/{org}/{repo}/contents"
-    r = client.get(f"{api}/.github/workflows")
-    files = (
-        [f["path"] for f in r.json() if isinstance(f, dict) and f.get("name", "").endswith((".yml", ".yaml"))]
-        if r.status_code == 200
-        else []
-    )
-    return files + [n for n in ("action.yml", "action.yaml") if client.get(f"{api}/{n}").status_code == 200]
+    """Fetch workflow and composite action file paths from a repo using the Git Trees API."""
+    r = client.get(f"{GITHUB_API_URL}/repos/{org}/{repo}/git/trees/HEAD", params={"recursive": "1"})
+    if r.status_code != 200:
+        return []
+    return [
+        t["path"]
+        for t in r.json().get("tree", [])
+        if t.get("type") == "blob" and ACTION_FILE_PATTERN.match(t.get("path", ""))
+    ]
 
 
 def get_file_content(org, repo, path, client):

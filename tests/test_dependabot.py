@@ -28,12 +28,20 @@ def test_run_groups_action_updates_into_one_pr_per_repo(github_api, monkeypatch,
         {"name": "old", "archived": True, "visibility": "public"},
         {"name": "secret", "archived": False, "visibility": "private"},  # PRIVATE=false
     ]
-    workflows = [{"name": "ci.yml", "path": ".github/workflows/ci.yml"}, {"name": "README.md", "path": "README.md"}]
+    tree = {
+        "tree": [
+            {"type": "blob", "path": ".github/workflows/ci.yml"},
+            {"type": "blob", "path": ".github/workflows/README.md"},
+            {"type": "blob", "path": ".github/actions/runtime/action.yml"},
+            {"type": "tree", "path": ".github/workflows"},
+            {"type": "blob", "path": "nested/deep/action.yml"},
+        ]
+    }
     routes.update(
         {
             ("get", "orgs/ultralytics/repos"): (200, repos),
-            ("get", f"{repo}/contents/.github/workflows"): (200, workflows),
-            ("get", f"{repo}/contents/action.yml"): (200, ACTION),
+            ("get", f"{repo}/git/trees/HEAD"): (200, tree),
+            ("get", f"{repo}/contents/.github/actions/runtime/action.yml"): (200, ACTION),
             ("get", f"{repo}/contents/.github/workflows/ci.yml"): (200, WORKFLOW),
             ("get", f"{repo}/pulls"): (
                 200,
@@ -99,7 +107,7 @@ def test_run_single_action_and_open_pr_skips(github_api, monkeypatch):
         {"name": "all-open", "archived": False, "visibility": "public"},
         {"name": "failing", "archived": False, "visibility": "public"},
     ]
-    wf = [{"name": "ci.yml", "path": ".github/workflows/ci.yml"}]
+    tree = {"tree": [{"type": "blob", "path": ".github/workflows/ci.yml"}]}
     routes.update(
         {
             ("get", "orgs/ultralytics/repos"): (200, repos),
@@ -112,7 +120,7 @@ def test_run_single_action_and_open_pr_skips(github_api, monkeypatch):
         r = f"repos/ultralytics/{name}"
         routes.update(
             {
-                ("get", f"{r}/contents/.github/workflows"): (200, wf),
+                ("get", f"{r}/git/trees/HEAD"): (200, tree),
                 ("get", f"{r}/contents/.github/workflows/ci.yml"): (200, "steps:\n  - uses: actions/checkout@v4\n"),
                 ("get", r): (200, {"default_branch": "main"}),
                 ("get", f"{r}/git/ref/heads/main"): (200, {"object": {"sha": "base"}}),
