@@ -1,5 +1,7 @@
 # Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 
+import pytest
+
 from actions import dependabot
 
 OLD_SHA, NEW_SHA = "a" * 40, "b" * 40
@@ -130,8 +132,7 @@ def test_run_single_action_and_open_pr_skips(github_api, monkeypatch):
     routes[("get", "repos/ultralytics/failing/pulls")] = (200, [])
     routes[("post", "repos/ultralytics/failing/pulls")] = (422, {"message": "Validation Failed"})
     monkeypatch.setenv("GITHUB_TOKEN", "token")
-
-    import pytest
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
 
     with pytest.raises(RuntimeError, match="ultralytics/failing: failed to create PR"):
         dependabot.run()
