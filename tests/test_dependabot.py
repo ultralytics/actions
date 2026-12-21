@@ -85,3 +85,61 @@ def test_run_groups_action_updates_into_one_pr_per_repo(github_api, monkeypatch,
     }
     assert not any("/old/" in path or "/secret/" in path for _, path, _ in calls)
     assert "**Repos scanned:** 2 | **PRs created:** 1 | **Skipped:** 1" in summary.read_text()
+
+
+def test_run_single_action_and_open_pr_skips(github_api, monkeypatch):
+    """Test single-action PR title/branch compatibility, open grouped/individual skips, and PR creation failure."""
+    routes, calls = github_api
+    repos = [
+        {"name": "single", "archived": False, "visibility": "public"},
+        {"name": "already-grouped", "archived": False, "visibility": "public"},
+        {"name": "all-open", "archived": False, "visibility": "public"},
+        {"name": "failing", "archived": False, "visibility": "public"},
+    ]
+    wf = [{"name": "ci.yml", "path": ".github/workflows/ci.yml"}]
+    routes.update(
+        {
+            ("get", "orgs/ultralytics/repos"): (200, repos),
+            ("get", "repos/actions/checkout/releases/latest"): (200, {"tag_name": "v5.0.0"}),
+            ("get", "repos/actions/checkout/git/ref/tags/v5.0.0"): (200, {"object": {"sha": "c" * 40}}),
+            ("get", "repos/actions/checkout/git/ref/tags/v5"): (200, {}),
+        }
+    )
+    for name in ("single", "already-grouped", "all-open", "failing"):
+        r = f"repos/ultralytics/{name}"
+        routes.update(
+            {
+                ("get", f"{r}/contents/.github/workflows"): (200, wf),
+                ("get", f"{r}/contents/.github/workflows/ci.yml"): (200, "steps:\n  - uses: actions/checkout@v4\n"),
+                ("get", r): (200, {"default_branch": "main"}),
+                ("get", f"{r}/git/ref/heads/main"): (200, {"object": {"sha": "base"}}),
+                ("get", f"{r}/git/commits/base"): (200, {"tree": {"sha": "tree"}}),
+                ("post", f"{r}/git/blobs"): (201, {"sha": "blob"}),
+                ("post", f"{r}/git/trees"): (201, {"sha": "tree2"}),
+                ("post", f"{r}/git/commits"): (201, {"sha": "commit"}),
+                ("post", f"{r}/git/refs"): (201, {}),
+                ("post", f"{r}/pulls"): (201, {"html_url": f"https://github.com/ultralytics/{name}/pull/1"}),
+            }
+        )
+    routes[("get", "repos/ultralytics/single/pulls")] = (200, [])
+    routes[("get", "repos/ultralytics/already-grouped/pulls")] = (200, [{"title": dependabot.GROUPED_PR_TITLE}])
+    routes[("get", "repos/ultralytics/all-open/pulls")] = (
+        200,
+        [{"title": "Bump actions/checkout from v4 to v5 in /.github/workflows"}],
+    )
+    routes[("get", "repos/ultralytics/failing/pulls")] = (200, [])
+    routes[("post", "repos/ultralytics/failing/pulls")] = (422, {"message": "Validation Failed"})
+    monkeypatch.setenv("GITHUB_TOKEN", "token")
+
+    import pytest
+
+    with pytest.raises(RuntimeError, match="ultralytics/failing: failed to create PR"):
+        dependabot.run()
+
+    single_pulls = [b for m, p, b in calls if p == "repos/ultralytics/single/pulls" and m == "post"]
+    assert [p["title"] for p in single_pulls] == ["Bump actions/checkout from v4 to v5 in /.github/workflows"]
+    assert single_pulls[0]["head"].startswith("dependabot/github_actions/bump-actions-checkout-from-v4-to-v5-")
+    assert not any(
+        p in {"repos/ultralytics/already-grouped/pulls", "repos/ultralytics/all-open/pulls"} and m == "post"
+        for m, p, _ in calls
+    )

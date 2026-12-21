@@ -161,7 +161,7 @@ def get_open_pr_titles(org, repo, client):
 GROUPED_PR_TITLE = "Bump GitHub Actions in /.github/workflows"
 
 
-def create_pr(org, repo, title, file_updates, client, changes=None, branch_key=""):
+def create_pr(org, repo, title, file_updates, client, changes=None):
     """Create a PR with a single commit updating one or more files using the Git Data API."""
     api = f"{GITHUB_API_URL}/repos/{org}/{repo}"
 
@@ -209,7 +209,9 @@ def create_pr(org, repo, title, file_updates, client, changes=None, branch_key="
     ):
         return None
 
-    suffix = hashlib.sha256((branch_key or title).encode()).hexdigest()[:8]
+    suffix = hashlib.sha256((f"{title}\n{tree['sha']}" if title == GROUPED_PR_TITLE else title).encode()).hexdigest()[
+        :8
+    ]
     prefix = re.sub(r"[^a-zA-Z0-9]+", "-", title).strip("-").lower()[:51].strip("-")
     branch = f"dependabot/github_actions/{f'{prefix}-{suffix}' if prefix else suffix}"
     if _call("post", "/git/refs", "create branch", json={"ref": f"refs/heads/{branch}", "sha": commit["sha"]}) is None:
@@ -327,10 +329,8 @@ def run():
             if len(pending) == 1:
                 (action_repo, new_ref), info = next(iter(pending.items()))
                 title = make_pr_title(action_repo, new_ref, info["new_comment"], info["old_versions"])
-                branch_key = ""
             else:
                 title = GROUPED_PR_TITLE
-                branch_key = "\n".join(f"{a}@{r}" for a, r in sorted(pending))
 
             changes = [
                 f"- `{a}`: {next(iter(info['old_versions'])) if len(info['old_versions']) == 1 else 'various versions'} -> {ref_version(r, info['new_comment'])}"
@@ -349,9 +349,7 @@ def run():
                 file_updates[path] = content[:start] + new_line + content[end:]
                 print(f"  {path}: {action} -> {nref}{ncomment}")
 
-            pr_url = create_pr(
-                org, repo_name, title, list(file_updates.items()), client, changes=changes, branch_key=branch_key
-            )
+            pr_url = create_pr(org, repo_name, title, list(file_updates.items()), client, changes=changes)
             if pr_url:
                 print(f"    ✅ Created PR: {pr_url}")
                 summary.append(f"- ✅ [{org}/{repo_name}]({pr_url}): {title}")
