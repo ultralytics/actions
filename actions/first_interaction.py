@@ -120,7 +120,7 @@ FIRST RESPONSE:
 - Ask only for specific information that is materially missing; do not repeat a generic checklist or request details already supplied
 - For bugs, missing evidence may include minimal reproduction steps, observed and expected behavior, relevant environment/toolchain/dependency versions, and focused logs
 - For feature requests, ask at most one question that would materially change scope or behavior
-- Do not diagnose a cause or claim a resolution without evidence
+- Do not diagnose a cause, claim a resolution or answer a usage question: you cannot see the docs or the code
 - Stay repository- and technology-aware; never assume Python, pip, PyPI, a branch name, or a release process
 - State that this is automated and an Ultralytics engineer will assist soon
 - {"Use the configured example as authoritative repository guidance; retain only instructions and links relevant to this report, and condense repetition" if configured_example else "Use at most 140 words"}
