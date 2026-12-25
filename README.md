@@ -111,7 +111,7 @@ jobs:
           openai_api_key: ${{ secrets.OPENAI_API_KEY }}
           # anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           # model: gpt-6-luna  # Optional: set model explicitly
-          # review_model: claude-opus-5-5  # Optional: override PR review model
+          # review_model: claude-opus-5-6  # Optional: override PR review model
           brave_api_key: ${{ secrets.BRAVE_API_KEY }} # Used for broken link resolution
 ```
 

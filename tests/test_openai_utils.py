@@ -62,6 +62,10 @@ def test_gpt_6_cost_includes_cache_write_and_long_context_rates():
     assert _openai_usage_cost({"input_tokens": 300000, "output_tokens": 0}, "gpt-5.6-luna") == 0.12
     old_model_expected = ((1000 - 200 * 0.9) * 5.00 + 100 * 30.00) / 1e6
     assert _openai_usage_cost({**usage, "input_tokens": 1000}, "gpt-5.5") == old_model_expected
+    # GPT-6.1/6.2 read their cache at 5% of input
+    expected = ((272001 - 200 * 0.95 + 300 * 0.25) * 1.00 * 2 + 100 * 5.00 * 1.5) / 1e6
+    assert _openai_usage_cost(usage, "gpt-6.1-terra") == pytest.approx(expected)
+    assert _openai_usage_cost(usage, "gpt-6.2-sol") == pytest.approx(expected * 2)
 
 
 def test_claude_cost_matches_published_rate_card():
@@ -78,7 +82,15 @@ def test_claude_cost_matches_published_rate_card():
         expected = (uncached * card[0] + 20000 * card[1] + 60000 * card[2] + 1000 * card[3]) / 1e6
         assert _openai_usage_cost(usage, "claude-haiku-5-5") == pytest.approx(expected)
     reads = {"input_tokens": 0, "cache_read_input_tokens": 1_000_000, "output_tokens": 0}
-    for model, rate in (("claude-fable-5-1", 0.25), ("claude-opus-5-5", 0.20), ("claude-sonnet-5-5", 0.10)):
+    for model, rate in (
+        ("claude-fable-5-1", 0.25),
+        ("claude-fable-5-2", 0.20),
+        ("claude-opus-5", 0.50),
+        ("claude-opus-5-5", 0.20),
+        ("claude-opus-5-6", 0.20),
+        ("claude-sonnet-5-5", 0.10),
+        ("claude-sonnet-5-6", 0.10),
+    ):
         assert _openai_usage_cost(reads, model) == pytest.approx(rate)
 
 
@@ -573,6 +585,7 @@ def test_get_agent_response_anthropic_tool_loop(mock_post, deferred_search):
     payloads = [c.kwargs["json"] for c in mock_post.call_args_list]
     assert payloads[0]["tools"] == [
         {"type": "web_search_20250305", "name": "web_search"},
+        {"type": "web_fetch_20250910", "name": "web_fetch", "max_content_tokens": 20000},
         {
             "name": "lookup_value",
             "description": "Lookup a value.",

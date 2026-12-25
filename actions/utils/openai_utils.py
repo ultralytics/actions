@@ -42,6 +42,8 @@ MODEL_COSTS = {  # (input, output) per 1M tokens
     "gpt-5.6-luna": (0.20, 1.20),
     "gpt-6-sol": (2.00, 10.00),
     "gpt-6-luna": (0.10, 0.50),
+    "gpt-6.1-terra": (1.00, 5.00),
+    "gpt-6.2-sol": (2.00, 10.00),
     "gpt-5-nano-2025-08-07": (0.05, 0.40),
     "gpt-5-mini-2025-08-07": (0.25, 2.00),
     # Anthropic Claude models
@@ -56,10 +58,13 @@ MODEL_COSTS = {  # (input, output) per 1M tokens
     "claude-opus-4-8": (5.00, 25.00),
     "claude-opus-5": (5.00, 25.00),
     "claude-opus-5-5": (4.00, 20.00),
+    "claude-opus-5-6": (4.00, 20.00),
     "claude-sonnet-5": (2.00, 10.00),
     "claude-sonnet-5-5": (2.00, 10.00),
+    "claude-sonnet-5-6": (2.00, 10.00),
     "claude-fable-5": (10.00, 50.00),
     "claude-fable-5-1": (10.00, 50.00),
+    "claude-fable-5-2": (8.00, 40.00),
 }
 SYSTEM_PROMPT_ADDITION = """Guidance:
   - Ultralytics Branding: Use YOLO11, YOLO26, etc., not YOLOv11, YOLOv26 (only older versions like YOLOv10 have a v).
@@ -300,10 +305,14 @@ def _openai_usage_cost(usage: dict, model: str) -> float:
     """Compute billed USD cost including cache reads/writes and GPT-5.6/GPT-6/Haiku 5.5 long-prompt rates."""
     costs = MODEL_COSTS.get(model, (0.0, 0.0))
     input_tokens, cached_tokens, cache_write_tokens = _normalize_usage_tokens(usage)
-    cache_read_rate = {"claude-fable-5-1": 0.025, "claude-opus-5-5": 0.05, "claude-sonnet-5-5": 0.05}.get(model, 0.1)
-    cache_write_premium = cache_write_tokens * 0.25 if model.startswith(("gpt-5.6-", "gpt-6-", "claude")) else 0
+    cache_read_rate = 0.1
+    if model.startswith("claude-fable-5-"):
+        cache_read_rate = 0.025
+    elif model.startswith(("claude-opus-5-", "claude-sonnet-5-", "gpt-6.")):
+        cache_read_rate = 0.05
+    cache_write_premium = cache_write_tokens * 0.25 if model.startswith(("gpt-5.6-", "gpt-6", "claude")) else 0
     billed_input = input_tokens - cached_tokens * (1 - cache_read_rate) + cache_write_premium
-    if model.startswith(("gpt-5.6-", "gpt-6-")) and input_tokens > 272000:
+    if model.startswith(("gpt-5.6-", "gpt-6")) and input_tokens > 272000:
         input_rate, output_rate = 2, 1.5
     # $0.50/$2.50 above 100K prompt tokens; usage sums every server-side web search pass, so this never under-tiers
     elif model == "claude-haiku-5-5" and input_tokens > 100000:
@@ -472,7 +481,7 @@ def get_agent_response(
     """Run an iterative OpenAI Responses or Anthropic Messages API agent with application-managed function tools.
 
     Tools are Responses API definitions; Claude models receive the Messages API equivalents, with hosted web_search
-    mapped to Anthropic's server-side web search. max_cost is a USD ceiling across all turns (0 disables); a tool
+    mapped to Anthropic's web search and web fetch. max_cost is a USD ceiling across all turns (0 disables); a tool
     request after reaching it aborts the incomplete agent run. Models missing from MODEL_COSTS disable max_cost loudly;
     max_turns still bounds. parallel_tools runs a turn's batched tool calls concurrently: opt in ONLY when every handler
     is thread-safe.
@@ -485,16 +494,19 @@ def get_agent_response(
     is_anthropic, url, headers, base_data = _build_request(conversation, model, reasoning_effort, text_format)
     if is_anthropic:
         history, next_input = [], base_data.pop("messages")  # stateless API: every turn resends the full history
-        base_data["tools"] = [
-            {"type": "web_search_20250305", "name": "web_search"}
-            if t["type"] == "web_search"
-            else {
+        web = [  # OpenAI's web search also opens pages, which Claude's leaves to web fetch
+            {"type": "web_search_20250305", "name": "web_search"},
+            {"type": "web_fetch_20250910", "name": "web_fetch", "max_content_tokens": 20000},
+        ]
+        base_data["tools"] = web * any(t["type"] == "web_search" for t in tools) + [
+            {
                 "name": t["name"],
                 "description": t["description"],
                 "input_schema": t["parameters"],
                 "strict": t.get("strict", False),
             }
             for t in tools
+            if t["type"] != "web_search"
         ]
         base_data["cache_control"] = {"type": "ephemeral"}  # automatic caching re-reads the history each turn
     else:
