@@ -19,7 +19,7 @@
 # For comprehensive documentation and usage instructions, visit: https://github.com/ultralytics/actions
 
 [build-system]
-requires = ["setuptools>=70.0.0", "wheel"]
+requires = ["setuptools>=70.1.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
