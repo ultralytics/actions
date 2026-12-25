@@ -585,7 +585,12 @@ def test_get_agent_response_anthropic_tool_loop(mock_post, deferred_search):
     payloads = [c.kwargs["json"] for c in mock_post.call_args_list]
     assert payloads[0]["tools"] == [
         {"type": "web_search_20250305", "name": "web_search"},
-        {"type": "web_fetch_20250910", "name": "web_fetch", "max_content_tokens": 20000},
+        {
+            "type": "web_fetch_20250910",
+            "name": "web_fetch",
+            "max_content_tokens": 20000,
+            "url_sources": {"client_tool_results": {"type": "none"}},
+        },
         {
             "name": "lookup_value",
             "description": "Lookup a value.",

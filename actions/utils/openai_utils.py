@@ -496,7 +496,13 @@ def get_agent_response(
         history, next_input = [], base_data.pop("messages")  # stateless API: every turn resends the full history
         web = [  # OpenAI's web search also opens pages, which Claude's leaves to web fetch
             {"type": "web_search_20250305", "name": "web_search"},
-            {"type": "web_fetch_20250910", "name": "web_fetch", "max_content_tokens": 20000},
+            {
+                "type": "web_fetch_20250910",
+                "name": "web_fetch",
+                "max_content_tokens": 20000,
+                # a tool's error can echo a URL the model wrote, which could carry private code out
+                "url_sources": {"client_tool_results": {"type": "none"}},
+            },
         ]
         base_data["tools"] = web * any(t["type"] == "web_search" for t in tools) + [
             {
