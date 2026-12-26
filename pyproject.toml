@@ -12,7 +12,7 @@
 
 # Installation:
 # The Ultralytics Actions package is primarily used as a GitHub Actions workflow.
-# For development purposes, you can install the package in editable mode with: 'pip install -e .'
+# For development purposes, you can install the package in editable mode with: 'uv pip install -e .'
 # This approach allows for real-time code modifications without the need for re-installation.
 
 # Documentation:

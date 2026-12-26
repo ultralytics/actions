@@ -74,7 +74,6 @@ jobs:
             [ -n "$PREVIOUS_TAG" ] || git fetch --unshallow --tags # summarize resolves the previous tag from git history
             ultralytics-actions-summarize-release
           fi
-          uv cache prune --ci
 
   build:
     needs: check
@@ -85,12 +84,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ultralytics/actions/setup-uv@main
+        with:
+          activate-environment: false
       - run: uv build
       - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/
-      - run: uv cache prune --ci
 
   publish:
     needs: [check, build]
