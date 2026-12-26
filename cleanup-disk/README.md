@@ -37,9 +37,11 @@ jobs:
 
       - uses: ultralytics/actions/cleanup-disk@main
 
+      - uses: ultralytics/actions/setup-uv@main
+
       - name: Build and test
         run: |
-          pip install -e .
+          uv pip install -e .
           pytest
 ```
 

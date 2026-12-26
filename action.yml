@@ -104,7 +104,7 @@ runs:
     - uses: ultralytics/actions/setup-uv@main
       with:
         python-version: ${{ inputs.python == 'true' && inputs.python-version || '' }}
-        activate-environment: false
+        venv-path: ${{ runner.temp }}/ultralytics-actions-venv
         ignore-empty-workdir: true
     - name: Install Dependencies
       # Note tomli required for codespell with pyproject.toml
@@ -114,18 +114,11 @@ runs:
       run: |
         echo "::group::Install Dependencies"
         trap 'echo "::endgroup::"' EXIT
-        package_dir=$(mktemp -d "$RUNNER_TEMP/ultralytics-actions.XXXXXX")
-        uv build --wheel "$ACTION_PATH" --out-dir "$package_dir"
-        packages=("$package_dir"/*.whl)
+        packages=("$ACTION_PATH")
         if [ "$INPUTS_SPELLING" = "true" ]; then
           packages+=(codespell tomli)
         fi
-        # On macOS, don't use sudo as it can cause environment issues
-        if [ "$(uname)" = "Darwin" ]; then
-          uv pip install --system --break-system-packages "${packages[@]}"
-        else
-          sudo env "PATH=$PATH" ${UV_LINK_MODE:+"UV_LINK_MODE=$UV_LINK_MODE"} uv pip install --system --break-system-packages "${packages[@]}"
-        fi
+        uv pip install "${packages[@]}"
         ultralytics-actions-info
       shell: bash
 
