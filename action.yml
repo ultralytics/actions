@@ -412,8 +412,7 @@ runs:
       #   - 401(generic, "unauthorized")
       #   - 403(OpenVINO, "forbidden")
       #   - 429(Instagram, "too many requests")
-      #   - 500(Zenodo, "cached")
-      #   - 502(Zenodo, "bad gateway")
+      #   - 5xx(any site, "temporary server error")
       #   - 999(LinkedIn, "unknown status code")
       run: |
         echo "::group::Broken Link Checker"
@@ -440,7 +439,7 @@ runs:
         --scheme https \
         --timeout 60 \
         --insecure \
-        --accept 100..=103,200..=299,401,403,429,500,502,999 \
+        --accept 100..=103,200..=299,401,403,429,500..=599,999 \
         --exclude-all-private \
         --exclude "https?://(www\.)?(github\.com|linkedin\.com|twitter\.com|instagram\.com|kaggle\.com|fonts\.gstatic\.com|url\.com|youtube\.com/(@[^/?#]*|[Uu]ltralytics))" \
         "./**/*.md" \
