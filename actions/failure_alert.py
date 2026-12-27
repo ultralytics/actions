@@ -23,7 +23,6 @@ GENERIC_ERRORS = (  # annotations that name no cause: GitHub's for every failed 
 )
 MAX_LOG_JOBS = 10  # jobs whose logs are read; every failed job is still listed with its URL
 LOG_CHARS = 60000  # log tail budget shared by the jobs read, so a single failure gets a deeper tail
-MAX_JOB_LOG_CHARS = 20000
 LOG_NOISE = re.compile(
     r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)[\d.]*Z |\x1b\[[0-9;]*[A-Za-z]", re.MULTILINE
 )  # timestamps, colors
@@ -166,7 +165,7 @@ def analyze_run(event: Action, run: dict, load_failed, rerun: bool | str = False
         step = next(iter(_failed_steps(job)), None)
         details.append(f"- {job['name']} ({job['conclusion']}{f', step: {step}' if step else ''}): {job['html_url']}")
     read = failed[:MAX_LOG_JOBS]
-    chars = min(MAX_JOB_LOG_CHARS, LOG_CHARS // len(read))
+    chars = LOG_CHARS // len(read)
     logs = [f"### Log tail: {job['name']}\n{get_log_tail(event, repo, job['id'], chars)}" for job in read]
 
     rules = PROMPT.format(repo_url=repo_url, sha=sha) + ("" if rerun else f"\n{NO_RERUN}")  # no rerun opt-in
