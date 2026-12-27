@@ -66,7 +66,7 @@ In Slack, Run, the job names and the source files are links. The triage is also 
 ## How It Works
 
 1. Lists the run's failed jobs (`failure` or `timed_out`) with their failed step.
-2. Reads the end of each failed job's log up to post-job cleanup, where the error usually is, for up to 10 jobs. The jobs share a 60,000-character budget, at most 20,000 each, with timestamps and color codes removed.
+2. Reads the end of each failed job's log up to post-job cleanup, where the error usually is, for up to 10 jobs. The jobs share a 60,000-character budget, with timestamps and color codes removed.
 3. Sends the run details (workflow, event, branch, commit and job links) and the log tails to the model with a triage prompt that is independent of language and tooling.
 4. Posts the alert line and the triage, converted to Slack mrkdwn.
 
