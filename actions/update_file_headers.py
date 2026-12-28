@@ -17,7 +17,7 @@ YEAR_RANGE = re.compile(r"(\d{4}[–-])\d{4}")
 COMMENT_MAP = {
     **dict.fromkeys((".py", ".yml", ".yaml", ".toml", ".sh", ".bash"), ("# ", None, None)),
     **dict.fromkeys(
-        (".c", ".cpp", ".h", ".hpp", ".swift", ".js", ".ts", ".dart", ".rs", ".java", ".kt", ".jsx", ".tsx"),
+        (".c", ".cpp", ".cu", ".h", ".hpp", ".swift", ".js", ".ts", ".dart", ".rs", ".java", ".kt", ".jsx", ".tsx"),
         ("// ", "/* ", " */"),
     ),
     ".css": (None, "/* ", " */"),
