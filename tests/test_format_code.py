@@ -8,17 +8,6 @@ from actions import format_code
 ACTION_YML = Path(__file__).parents[1] / "action.yml"
 
 
-def test_format_commands_match_action_yml():
-    """Test packaged formatter commands stay aligned with the composite action steps."""
-    text = ACTION_YML.read_text(encoding="utf-8")
-    assert "--target-version" not in text
-    for arg in [*format_code.RUFF_CHECK[1:], *format_code.RUFF_FORMAT[1:], format_code.DOCSTRINGS[0]]:
-        assert arg == "." or arg.replace("=", " ") in text, f"ruff arg not in action.yml: {arg}"
-    assert "ultralytics-actions-prettier --all" in text
-    for arg in format_code.CODESPELL[1:]:
-        assert arg == "*" or arg in text, f"codespell arg not in action.yml: {arg}"
-
-
 def test_action_yml_groups_close_on_exit():
     """Test every run step opens a log group that closes even when a command fails."""
     lines = ACTION_YML.read_text(encoding="utf-8").splitlines()
@@ -26,6 +15,8 @@ def test_action_yml_groups_close_on_exit():
 
     assert run_lines
     for i in run_lines:
+        if lines[i].strip().startswith("run: ultralytics-actions-format "):  # opens one group per tool itself
+            continue
         assert lines[i].strip() == "run: |", f"line {i + 1}: run step must be a block opening a log group"
         assert lines[i + 1].strip().startswith('echo "::group::'), f"line {i + 2}: run step must open a log group"
         assert lines[i + 2].strip() == "trap 'echo \"::endgroup::\"' EXIT", f"line {i + 3}: missing EXIT trap"
@@ -38,27 +29,37 @@ def test_markdown_prettier_skips_symlinks():
     assert 'find ./docs -name "*.md" -type f' in format_code.PRETTIER
 
 
-@patch("actions.format_code.subprocess.run")
-def test_format_main_runs_all_formatters(mock_run, monkeypatch, capsys):
+@patch("actions.format_code.subprocess.call", return_value=0)
+def test_format_main_runs_all_formatters(mock_call, monkeypatch, capsys, tmp_path):
     """Test format CLI runs every formatter by default, respects INPUTS_* opt-outs, and continues on failure."""
+    monkeypatch.chdir(tmp_path)
+    prettier = call(["bash", "-e", "-c", format_code.PRETTIER], shell=False)
     format_code.main()
-    assert mock_run.call_args_list == [
-        call(format_code.RUFF_CHECK, shell=False, check=True),
-        call(format_code.RUFF_FORMAT, shell=False, check=True),
-        call(format_code.DOCSTRINGS, shell=False, check=True),
-        call(format_code.PRETTIER, shell=True, check=True),
-        call(format_code.CODESPELL, shell=False, check=True),
+    assert mock_call.call_args_list == [
+        call(format_code.RUFF_CHECK, shell=False),
+        call(format_code.RUFF_FORMAT, shell=False),
+        call(format_code.DOCSTRINGS, shell=False),
+        prettier,
+        call(format_code.CODESPELL, shell=False),
     ]
 
-    mock_run.reset_mock()
+    mock_call.reset_mock()
     monkeypatch.setenv("INPUTS_PYTHON", "false")
     monkeypatch.setenv("INPUTS_SPELLING", "false")
+    monkeypatch.setenv("INPUTS_BIOME", "true")
+    monkeypatch.setenv("INPUTS_DART", "true")
     format_code.main()
-    assert mock_run.call_args_list == [call(format_code.PRETTIER, shell=True, check=True)]
+    assert mock_call.call_args_list == [call(["dart", "format", "."], shell=False), prettier]
+    assert "No biome.json found" in capsys.readouterr().out
 
-    mock_run.reset_mock()
-    mock_run.side_effect = RuntimeError("boom")
-    monkeypatch.setenv("INPUTS_SPELLING", "true")
+    mock_call.reset_mock()
+    mock_call.side_effect = [1, OSError("boom")]
+    monkeypatch.setenv("INPUTS_DART", "false")
+    monkeypatch.setattr(format_code.shutil, "which", lambda _: None)
+    (tmp_path / "biome.json").touch()
     format_code.main()
-    assert mock_run.call_count == 2
-    assert "Formatter script failed but continuing: boom" in capsys.readouterr().out
+    biome = f"npm install -g @biomejs/biome@latest && npx biome {format_code.BIOME_CHECK}"
+    assert mock_call.call_args_list == [call(biome, shell=True), prettier]
+    out = capsys.readouterr().out
+    assert "::error::Biome failed but continuing: 1\n::endgroup::\n::group::Run Prettier" in out
+    assert "::error::Prettier failed but continuing: boom" in out

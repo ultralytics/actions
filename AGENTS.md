@@ -39,7 +39,7 @@ Keep Python 3.8 compatibility; `.github/workflows/ci.yml` tests Python 3.8 and 3
 
 ## Where to look
 
-- Formatting → `action.yml`, `actions/format_code.py` (Ruff/codespell flags kept equal to `action.yml`'s, checked by `tests/test_format_code.py`; Prettier and shfmt pins); headers and Markdown → `actions/update_file_headers.py`, `actions/update_markdown_code_blocks.py`.
+- Formatting → `actions/format_code.py` (for both `action.yml` and the GitHub App, except that `action.yml` has its own Dart step, which resolves packages first); headers and Markdown → `actions/update_file_headers.py`, `actions/update_markdown_code_blocks.py`.
 - PR open (labels, summary, first review) → `actions/first_interaction.py`; requested reviews → `actions/review_pr.py`; merge summaries → `actions/summarize_pr.py`.
 - Models and prompts → `actions/utils/openai_utils.py`.
 - GitHub requests → `actions/utils/github_utils.py`.
@@ -48,7 +48,7 @@ Keep Python 3.8 compatibility; `.github/workflows/ci.yml` tests Python 3.8 and 3
 
 ## Conventions
 
-- Every merge to `main` goes live at once for all consumers (`ultralytics/actions@main`, built from the action checkout) and the fork PR webhook; this repo's `format.yml` also runs `@main`, so a PR's own `action.yml` edits run only after merge. Bump `__version__` in `actions/__init__.py` (`MAJOR.MINOR.PATCH`, no suffixes) when package behavior changes; it gates only PyPI publishing (`publish.yml`).
+- Every merge to `main` goes live at once for all consumers (`ultralytics/actions@main`, built from the action checkout) and the GitHub App; this repo's `format.yml` also runs `@main`, so a PR's own `action.yml` edits run only after merge. Bump `__version__` in `actions/__init__.py` (`MAJOR.MINOR.PATCH`, no suffixes) when package behavior changes; it gates only PyPI publishing (`publish.yml`).
 - License headers are added automatically by `ultralytics-actions-headers` (extensions in `COMMENT_MAP`) — don't add or revert them manually.
 - Google-style docstrings, single-line summaries where possible.
 - Tests use `unittest.mock`/`monkeypatch` to patch env vars and network calls; no test reaches the network.
@@ -56,7 +56,7 @@ Keep Python 3.8 compatibility; `.github/workflows/ci.yml` tests Python 3.8 and 3
 
 ## Pitfalls
 
-- Fork PRs get no commit from `action.yml` (its push step requires a same-repo head) and, under `pull_request`, no secrets; a separate GitHub App webhook service, redeployed by `publish.yml`'s `deploy-actions` job, handles them. It runs `ultralytics-actions-headers` and `ultralytics-actions-format` in its own clone with the repo workflow's `with:` inputs as `INPUTS_<NAME>` env (plus `HEADER`), first-interaction on open and the PR summary on close (gated with `action.yml`'s input defaults), review-pr on review requests, and `dispatch_actions` for all PR comments. `action.yml` `if:` gates never apply there: keep input semantics in the CLIs and their names and env contract stable.
+- Fork PRs get no commit from `action.yml` (its push step requires a same-repo head) and, under `pull_request`, no secrets; the Ultralytics GitHub App (`ultralytics/automations`, redeployed by `publish.yml`'s `deploy-actions` job) handles them here, plus every PR, new issue and new discussion in every other `ultralytics` repository. In its own clone it runs `ultralytics-actions-headers` and `ultralytics-actions-format`, then first-interaction on open, review-pr on review requests and the PR summary on close, all with the package defaults plus Swift and Dart, except the `INPUTS_*` and `HEADER` env in its `FORMAT_EXCEPTIONS`, and `dispatch_actions` for all PR comments. `action.yml` `if:` gates never apply there: keep input semantics in the CLIs and their names and env contract stable.
 - Env is read at import time into module constants: `OPENAI_API_KEY`/`ANTHROPIC_API_KEY`/`MODEL`/`REVIEW_MODEL` (`openai_utils.py`), `LABELS`→`AUTO_LABELS`, `SUMMARY`→`AUTO_PR_SUMMARY`, `REVIEW`→`AUTO_PR_REVIEW`, `BLOCK_USER` (`first_interaction.py`), `CURRENT_TAG`/`PREVIOUS_TAG` (`summarize_release.py`), `HEADER` (`update_file_headers.py`). Setting `os.environ` after import has no effect — patch the module attribute (e.g. `patch("actions.first_interaction.AUTO_PR_REVIEW", False)`).
 - Reviews keep the `search_repo` tool only when the PR head commit exists locally (`_verified_local_checkout`). `action.yml` checks out the head only for `pull_request` events, so `pull_request_target` reviews read files through the GitHub API unless the consumer workflow checked out that head itself.
 - `Action`'s session retries connection failures on every method but 5xx responses only on `GET`/`PUT`/`DELETE`, so a `POST`/`PATCH` 5xx reaches the caller unretried.

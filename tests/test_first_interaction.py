@@ -108,6 +108,19 @@ def test_open_pr_review_description(mock_action, mock_content, mock_response, mo
     mock_review.assert_called_once_with(event, "Test PR", expected)
 
     mock_review.reset_mock()
+    mock_response.side_effect = RuntimeError("summary failed")
+    with pytest.raises(RuntimeError, match="summary failed"):
+        first_interaction.main()
+    assert mock_review.called == (body == expected)  # only a review that needs no summary runs without one
+
+    mock_response.side_effect = None
+    mock_response.return_value["labels"] = ["Alert"]
+    event.is_org_member.return_value = False
+    mock_review.reset_mock()
+    first_interaction.main()
+    mock_review.assert_not_called()  # an outside PR waits for its labels, and a flagged one gets no review
+
+    mock_review.reset_mock()
     event.pr["state"] = "closed"  # closed by its author before the task ran: no summary, labels, greeting or review
     first_interaction.main()
     mock_review.assert_not_called()
