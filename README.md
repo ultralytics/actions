@@ -49,9 +49,9 @@ Choose between [OpenAI](https://developers.openai.com/) or [Anthropic](https://w
 | Provider  | Default Model      | Default PR Review Model | API Key             |
 | --------- | ------------------ | ----------------------- | ------------------- |
 | OpenAI    | `gpt-6-luna`       | `gpt-6-luna`            | `openai_api_key`    |
-| Anthropic | `claude-haiku-5-5` | `claude-haiku-5-5`      | `anthropic_api_key` |
+| Anthropic | `claude-haiku-5-5` | `claude-sonnet-5-6`     | `anthropic_api_key` |
 
-The provider is auto-detected based on which API key you provide. Override with the `model` input, or use `review_model` to override PR review only.
+The provider is auto-detected based on which API key you provide. With both keys, Anthropic reviews PRs and OpenAI does everything else. Override with the `model` input, or use `review_model` to override PR review only.
 
 ### 🛠️ How It Works
 

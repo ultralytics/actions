@@ -49,9 +49,9 @@
 | 提供商    | 默认模型           | 默认 PR Review 模型 | API Key             |
 | --------- | ------------------ | ------------------- | ------------------- |
 | OpenAI    | `gpt-6-luna`       | `gpt-6-luna`        | `openai_api_key`    |
-| Anthropic | `claude-haiku-5-5` | `claude-haiku-5-5`  | `anthropic_api_key` |
+| Anthropic | `claude-haiku-5-5` | `claude-sonnet-5-6` | `anthropic_api_key` |
 
-提供商会根据提供的 API key 自动检测。可通过 `model` 输入覆盖默认模型，也可使用 `review_model` 仅覆盖 PR review 模型。
+提供商会根据提供的 API key 自动检测。同时提供两个 key 时，由 Anthropic 执行 PR review，其余任务使用 OpenAI。可通过 `model` 输入覆盖默认模型，也可使用 `review_model` 仅覆盖 PR review 模型。
 
 ### 🛠️ 工作方式
 

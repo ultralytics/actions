@@ -61,8 +61,8 @@ def _compile_glob(pattern: str) -> re.Pattern:
 
 
 def _match_glob(path: str, pattern: str | None) -> bool:
-    """Match a repo-relative path against a glob pattern."""
-    return not pattern or bool(_compile_glob(pattern).fullmatch(path))
+    """Match a repo-relative path against a glob pattern or a folder."""
+    return not pattern or path.startswith(f"{pattern.rstrip('/')}/") or bool(_compile_glob(pattern).fullmatch(path))
 
 
 def _head_blobs(
@@ -773,7 +773,7 @@ def generate_pr_review(
             messages,
             text_format=text_format,
             model=review_model,
-            reasoning_effort="high",
+            reasoning_effort="medium" if review_model.startswith("claude") else "high",
             tools=tools,
             tool_handlers=tool_handlers,
             max_turns=MAX_AGENT_TURNS,
