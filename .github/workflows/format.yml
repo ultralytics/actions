@@ -34,5 +34,6 @@ jobs:
           summary: true # Generate AI-powered PR summaries
           review: true # PR reviews
           openai_api_key: ${{ secrets.OPENAI_API_KEY }}
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           # anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           brave_api_key: ${{ secrets.BRAVE_API_KEY }} # Used for broken link resolution
