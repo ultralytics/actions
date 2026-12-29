@@ -775,7 +775,7 @@ def generate_pr_review(
             messages,
             text_format=text_format,
             model=review_model,
-            reasoning_effort="medium" if review_model.startswith("claude") else "high",
+            reasoning_effort="medium" if review_model.startswith("claude-sonnet") else "high",
             tools=tools,
             tool_handlers=tool_handlers,
             max_turns=MAX_AGENT_TURNS,

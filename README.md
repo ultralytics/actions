@@ -49,9 +49,9 @@ Choose between [OpenAI](https://developers.openai.com/) or [Anthropic](https://w
 | Provider  | Default Model      | Default PR Review Model | API Key             |
 | --------- | ------------------ | ----------------------- | ------------------- |
 | OpenAI    | `gpt-6-luna`       | `gpt-6-luna`            | `openai_api_key`    |
-| Anthropic | `claude-haiku-5-5` | `claude-sonnet-5-6`     | `anthropic_api_key` |
+| Anthropic | `claude-haiku-5-5` | `claude-haiku-5-5`      | `anthropic_api_key` |
 
-The provider is auto-detected based on which API key you provide. With both keys, Anthropic reviews PRs and OpenAI does everything else. Override with the `model` input, or use `review_model` to override PR review only.
+The provider is auto-detected based on which API key you provide. Override with the `model` input, or use `review_model` to override PR review only.
 
 ### 🛠️ How It Works
 
@@ -107,7 +107,7 @@ jobs:
           spelling: true # Check spelling with codespell
           links: true # Check broken links with Lychee
           summary: true # Generate AI-powered PR summaries
-          # AI API keys - provide OpenAI, Anthropic or both (model auto-detected from key)
+          # AI API keys - provide OpenAI OR Anthropic (model auto-detected from key)
           openai_api_key: ${{ secrets.OPENAI_API_KEY }}
           # anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           # model: gpt-6-luna  # Optional: set model explicitly

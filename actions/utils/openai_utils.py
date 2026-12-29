@@ -25,7 +25,7 @@ WEB_SEARCH_CALL_COST = 0.01  # $10 per 1K calls
 OPENAI_MODEL_DEFAULT = "gpt-6-luna"
 ANTHROPIC_MODEL_DEFAULT = "claude-haiku-5-5"
 OPENAI_REVIEW_MODEL_DEFAULT = "gpt-6-luna"
-ANTHROPIC_REVIEW_MODEL_DEFAULT = "claude-sonnet-5-6"
+ANTHROPIC_REVIEW_MODEL_DEFAULT = "claude-haiku-5-5"
 
 MODEL_COSTS = {  # (input, output) per 1M tokens
     # OpenAI models
@@ -171,15 +171,16 @@ def _get_default_model() -> str:
     """Get default model based on available API keys."""
     if MODEL:
         return MODEL
-    return ANTHROPIC_MODEL_DEFAULT if ANTHROPIC_API_KEY and not OPENAI_API_KEY else OPENAI_MODEL_DEFAULT
+    if ANTHROPIC_API_KEY:
+        return ANTHROPIC_MODEL_DEFAULT
+    return OPENAI_MODEL_DEFAULT
 
 
 def get_review_model() -> str:
-    """Get model for PR reviews: REVIEW_MODEL if set, else MODEL's provider, else Claude when its API key is set."""
+    """Get model for PR reviews: REVIEW_MODEL if set, else the review default of the auto-detected provider."""
     if REVIEW_MODEL:
         return REVIEW_MODEL
-    use_claude = _is_anthropic_model(MODEL) if MODEL else ANTHROPIC_API_KEY
-    return ANTHROPIC_REVIEW_MODEL_DEFAULT if use_claude else OPENAI_REVIEW_MODEL_DEFAULT
+    return ANTHROPIC_REVIEW_MODEL_DEFAULT if _is_anthropic_model(_get_default_model()) else OPENAI_REVIEW_MODEL_DEFAULT
 
 
 def _build_request(

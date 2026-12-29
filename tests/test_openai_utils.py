@@ -30,7 +30,7 @@ def test_default_models():
     assert OPENAI_MODEL_DEFAULT == "gpt-6-luna"
     assert OPENAI_REVIEW_MODEL_DEFAULT == "gpt-6-luna"
     assert ANTHROPIC_MODEL_DEFAULT == "claude-haiku-5-5"
-    assert ANTHROPIC_REVIEW_MODEL_DEFAULT == "claude-sonnet-5-6"
+    assert ANTHROPIC_REVIEW_MODEL_DEFAULT == "claude-haiku-5-5"
     for model in (
         OPENAI_MODEL_DEFAULT,
         OPENAI_REVIEW_MODEL_DEFAULT,
@@ -140,7 +140,7 @@ def test_get_review_model_override():
 
 
 def test_get_review_model_fallback():
-    """Test PR reviews use Claude whenever its API key is available."""
+    """Test review model falls back to the review default of the auto-detected provider."""
     with patch("actions.utils.openai_utils.REVIEW_MODEL", None), patch("actions.utils.openai_utils.MODEL", None):
         with patch("actions.utils.openai_utils.ANTHROPIC_API_KEY", None):
             assert get_review_model() == OPENAI_REVIEW_MODEL_DEFAULT
@@ -148,9 +148,9 @@ def test_get_review_model_fallback():
             assert get_review_model() == ANTHROPIC_REVIEW_MODEL_DEFAULT  # fall back to a model needing an OpenAI key
 
     with patch("actions.utils.openai_utils.REVIEW_MODEL", None), patch(
-        "actions.utils.openai_utils.MODEL", "gpt-6-luna"
-    ), patch("actions.utils.openai_utils.ANTHROPIC_API_KEY", "test-key"):
-        assert get_review_model() == OPENAI_REVIEW_MODEL_DEFAULT  # an explicit model keeps its provider
+        "actions.utils.openai_utils.MODEL", "claude-sonnet-5"
+    ):
+        assert get_review_model() == ANTHROPIC_REVIEW_MODEL_DEFAULT
 
 
 @patch("requests.post")
