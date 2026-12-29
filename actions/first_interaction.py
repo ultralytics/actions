@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 from . import review_pr
 from .utils import (
@@ -197,44 +198,53 @@ def main(*args, **kwargs):
             print(f"Skipping: PR state is {event.pr.get('state')}")
             return
         summarize = AUTO_PR_SUMMARY and not diff[0].startswith("ERROR:")
-        if summarize or AUTO_LABELS:
-            print(f"Processing PR open by @{username} with unified API call...")
-            response = get_pr_open_response(
-                event.repository,
-                diff,
-                title,
-                username,
-                label_descriptions,
-                body,
-                repository_context,
-                summarize=summarize,
-                current_labels=[label["name"] for label in event.pr.get("labels", [])],
-            )
-
-            if summarize and (summary := response.get("summary")):
-                print("Updating PR description with summary...")
-                skipped_dropdown = format_skipped_files_dropdown(response.get("skipped_files", []))
-                event.update_pr_description(
-                    number,
-                    f"{SUMMARY_MARKER}\n\n{ACTIONS_CREDIT}\n\n{summary}{skipped_dropdown}",
-                    fallback_description=event.pr.get("body") or "",
+        member = event.is_org_member(username)
+        described = sum(not char.isspace() for char in body) >= 30
+        review = None
+        # Only a PR without a description waits for its summary, and an outside one for the label that flags its content
+        if AUTO_PR_REVIEW and member and described:
+            review = ThreadPoolExecutor(1).submit(review_pr.run_review, event, title, body)
+        try:
+            if summarize or AUTO_LABELS:
+                print(f"Processing PR open by @{username} with unified API call...")
+                response = get_pr_open_response(
+                    event.repository,
+                    diff,
+                    title,
+                    username,
+                    label_descriptions,
+                    body,
+                    repository_context,
+                    summarize=summarize,
+                    current_labels=[label["name"] for label in event.pr.get("labels", [])],
                 )
-                if sum(not char.isspace() for char in body) < 30:
-                    body = f"{body.rstrip()}\n\n{summary}".lstrip()
 
-            if AUTO_LABELS:
-                if apply_and_check_labels(
-                    event, number, node_id, issue_type, username, response.get("labels", []), available_labels
-                ):
-                    return  # flagged: no greeting or review on hidden content
-                if not event.is_org_member(username):  # team members need no contributor checklist
-                    print("Adding first interaction comment...")
-                    event.add_comment(
-                        number, node_id, get_pr_first_comment_template(event.repository, username), issue_type
+                if summarize and (summary := response.get("summary")):
+                    print("Updating PR description with summary...")
+                    skipped_dropdown = format_skipped_files_dropdown(response.get("skipped_files", []))
+                    event.update_pr_description(
+                        number,
+                        f"{SUMMARY_MARKER}\n\n{ACTIONS_CREDIT}\n\n{summary}{skipped_dropdown}",
+                        fallback_description=event.pr.get("body") or "",
                     )
+                    if not described:
+                        body = f"{body.rstrip()}\n\n{summary}".lstrip()
 
-        # Automatic PR review after first interaction
-        if AUTO_PR_REVIEW:
+                if AUTO_LABELS:
+                    if apply_and_check_labels(
+                        event, number, node_id, issue_type, username, response.get("labels", []), available_labels
+                    ):
+                        return  # flagged: no greeting or review on hidden content
+                    if not member:  # team members need no contributor checklist
+                        print("Adding first interaction comment...")
+                        event.add_comment(
+                            number, node_id, get_pr_first_comment_template(event.repository, username), issue_type
+                        )
+        finally:
+            if review:
+                review.result()  # raises what the review raised, chained to a failure above
+
+        if AUTO_PR_REVIEW and not review:
             print("Starting automatic PR review...")
             review_pr.run_review(event, title, body)
         return

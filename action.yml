@@ -164,20 +164,9 @@ runs:
       shell: bash
       continue-on-error: false
 
-    # Swift formatting -------------------------------------------------------------------------------------------------
-    - name: Run Swift Formatter
-      if: steps.format.outputs.run == 'true' && inputs.swift == 'true'
-      run: |
-        echo "::group::Run Swift Formatter"
-        trap 'echo "::endgroup::"' EXIT
-        brew install swift-format
-        swift-format --in-place --recursive .
-      shell: bash
-      continue-on-error: true
-
     # Dart formatting --------------------------------------------------------------------------------------------------
     # Flutter bundles Dart and resolves Flutter packages; without `pub get`, `dart format` cannot read the package
-    # language version and silently falls back to the pre-3.7 short style.
+    # language version and silently uses the newest style.
     - name: Setup Flutter SDK
       id: flutter
       if: steps.format.outputs.run == 'true' && inputs.dart == 'true'
@@ -209,13 +198,14 @@ runs:
       shell: bash
       continue-on-error: true # Important so that commit step can pick up changes
 
-    # Python, Biome, Prettier and Spelling -----------------------------------------------------------------------------
+    # Python, Biome, Swift, Prettier and Spelling ----------------------------------------------------------------------
     - name: Run Formatters
       if: steps.format.outputs.run == 'true'
       env:
         INPUTS_PYTHON: ${{ inputs.python }}
         INPUTS_PYTHON_DOCSTRINGS: ${{ inputs.python_docstrings }}
         INPUTS_BIOME: ${{ inputs.biome }}
+        INPUTS_SWIFT: ${{ inputs.swift }}
         INPUTS_PRETTIER: ${{ inputs.prettier }}
         INPUTS_MARKDOWN: ${{ inputs.markdown }}
         INPUTS_SPELLING: ${{ inputs.spelling }}

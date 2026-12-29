@@ -92,7 +92,7 @@ def prettier() -> int:
 
 
 def main():
-    """Format the current directory with the Ultralytics Actions formatters (Python, Biome, Prettier, Codespell)."""
+    """Format the current directory with the Ultralytics Actions formatters that INPUTS_* selects."""
     if _enabled("INPUTS_PYTHON"):
         _run("Python", RUFF_CHECK, RUFF_FORMAT, *([DOCSTRINGS] if _enabled("INPUTS_PYTHON_DOCSTRINGS") else []))
     if _enabled("INPUTS_BIOME", "false"):
@@ -103,6 +103,10 @@ def main():
             if shutil.which("biome") and os.getenv("GITHUB_ACTIONS") != "true":  # the GitHub App formats offline
                 biome = "biome"
             _run("Biome", f"{biome} {BIOME_CHECK}")  # a shell string, so Windows finds npm.cmd
+    if _enabled("INPUTS_SWIFT", "false"):
+        _run("Swift", "command -v swift-format || brew install swift-format && swift-format --in-place --recursive .")
+    if _enabled("INPUTS_DART", "false"):  # in the newest style; action.yml resolves each package's own style itself
+        _run("Dart", ["dart", "format", "."])
     if _enabled("INPUTS_PRETTIER") or _enabled("INPUTS_MARKDOWN", "false"):
         _run("Prettier", ["bash", "-e", "-c", PRETTIER])
     if _enabled("INPUTS_SPELLING"):

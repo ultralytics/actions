@@ -47,12 +47,14 @@ def test_format_main_runs_all_formatters(mock_call, monkeypatch, capsys, tmp_pat
     monkeypatch.setenv("INPUTS_PYTHON", "false")
     monkeypatch.setenv("INPUTS_SPELLING", "false")
     monkeypatch.setenv("INPUTS_BIOME", "true")
+    monkeypatch.setenv("INPUTS_DART", "true")
     format_code.main()
-    assert mock_call.call_args_list == [prettier]
+    assert mock_call.call_args_list == [call(["dart", "format", "."], shell=False), prettier]
     assert "No biome.json found" in capsys.readouterr().out
 
     mock_call.reset_mock()
     mock_call.side_effect = [1, OSError("boom")]
+    monkeypatch.setenv("INPUTS_DART", "false")
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     (tmp_path / "biome.json").touch()
     format_code.main()
