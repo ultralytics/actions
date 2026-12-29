@@ -15,6 +15,7 @@ RUFF_CHECK = [
     "check",
     "--fix",
     "--unsafe-fixes",
+    "--exit-zero",  # findings it cannot fix are not a failure
     "--extend-select=F,I,D,UP,RUF,FA",
     "--ignore=BLE001,D100,D104,D203,D205,D212,D213,D401,D406,D407,D413,RUF001,RUF002,RUF012,S110",
     ".",
@@ -25,7 +26,7 @@ PRETTIER_VERSION = "3.10.2"
 _FIND_EXCLUDES = " ".join(f'! -path "*/{d}/*"' for d in sorted(COMMON_EXCLUDED_DIRS))
 PRETTIER = (
     f"""
-# Preinstalled pinned tools (the fork PR webhook image) are reused; its unprivileged formatter cannot install
+# Preinstalled pinned tools (the GitHub App image) are reused; its unprivileged formatter cannot install
 [ "$(prettier --version 2>/dev/null)" = "{PRETTIER_VERSION}" ] || npm install -g prettier@{PRETTIER_VERSION}
 """
     + """
@@ -80,7 +81,7 @@ def _run(name: str, *commands) -> None:
             error = subprocess.call(cmd, shell=isinstance(cmd, str))
         except OSError as e:  # not installed
             error = e
-        if error:  # no annotation for Python, where Ruff exits 1 on any finding it cannot fix
+        if error:  # no annotation for Python, where Ruff fails on any file it cannot parse
             print(f"{'' if name == 'Python' else '::error::'}{name} failed but continuing: {error}", flush=True)
     print("::endgroup::", flush=True)
 
@@ -99,7 +100,7 @@ def main():
             print("No biome.json found - skipping Biome formatting. Add biome.json to enable.", flush=True)
         else:
             biome = "npm install -g @biomejs/biome@latest && npx biome --version && npx biome"
-            if shutil.which("biome") and os.getenv("GITHUB_ACTIONS") != "true":  # the webhook image has no network
+            if shutil.which("biome") and os.getenv("GITHUB_ACTIONS") != "true":  # the GitHub App formats offline
                 biome = "biome"
             _run("Biome", f"{biome} {BIOME_CHECK}")  # a shell string, so Windows finds npm.cmd
     if _enabled("INPUTS_PRETTIER") or _enabled("INPUTS_MARKDOWN", "false"):
