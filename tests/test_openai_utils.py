@@ -150,7 +150,7 @@ def test_get_review_model_fallback():
     with patch("actions.utils.openai_utils.REVIEW_MODEL", None), patch(
         "actions.utils.openai_utils.MODEL", "gpt-6-luna"
     ), patch("actions.utils.openai_utils.ANTHROPIC_API_KEY", "test-key"):
-        assert get_review_model() == ANTHROPIC_REVIEW_MODEL_DEFAULT
+        assert get_review_model() == OPENAI_REVIEW_MODEL_DEFAULT  # an explicit model keeps its provider
 
 
 @patch("requests.post")

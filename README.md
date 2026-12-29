@@ -107,7 +107,7 @@ jobs:
           spelling: true # Check spelling with codespell
           links: true # Check broken links with Lychee
           summary: true # Generate AI-powered PR summaries
-          # AI API keys - provide OpenAI OR Anthropic (model auto-detected from key)
+          # AI API keys - provide OpenAI, Anthropic or both (model auto-detected from key)
           openai_api_key: ${{ secrets.OPENAI_API_KEY }}
           # anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           # model: gpt-6-luna  # Optional: set model explicitly
