@@ -403,7 +403,7 @@ runs:
       continue-on-error: true
 
     # Broken links -----------------------------------------------------------------------------------------------------
-    # lychee-action only ships Linux binaries, so install lychee directly to support macOS runners (Swift repos) too.
+    # lychee-action only ships Linux binaries, so install lychee directly to support macOS and Windows runners too.
     - name: Broken Link Checker
       if: inputs.links == 'true' && github.event_name == 'pull_request' && github.event.action != 'closed'
       env:
@@ -417,25 +417,24 @@ runs:
       run: |
         echo "::group::Broken Link Checker"
         trap 'echo "::endgroup::"' EXIT
-        case "$(uname -s)-$(uname -m)" in
-          Linux-x86_64) target=x86_64-unknown-linux-gnu ;;
-          Linux-aarch64) target=aarch64-unknown-linux-gnu ;;
-          Darwin-arm64) target=aarch64-apple-darwin ;;
-          Darwin-x86_64) target=x86_64-apple-darwin ;;
-          *) echo "::error::Unsupported runner platform: $(uname -s)-$(uname -m)"; exit 1 ;;
+        case "$RUNNER_OS" in
+          Linux) target=unknown-linux-gnu.tar.gz ;;
+          macOS) target=apple-darwin.tar.gz ;;
+          Windows) target=pc-windows-msvc.zip ;;
         esac
+        [ "$RUNNER_ARCH" = "ARM64" ] && target="aarch64-$target" || target="x86_64-$target"
+        fetch() { curl --retry 3 --retry-all-errors --retry-max-time 180 --connect-timeout 10 --max-time 60 -fsSL "$@"; }
+        # Use the newest release that has a build for this platform, as a release can be published without one.
+        url=$(fetch -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/repos/lycheeverse/lychee/releases |
+          jq -r "first(.[] | select(.prerelease | not).assets[] | select(.name == \"lychee-$target\").browser_download_url)")
         mkdir -p "$RUNNER_TEMP/lychee"
-        archive="lychee-${target}.tar.gz"
-        url="https://github.com/lycheeverse/lychee/releases/latest/download/$archive"
-        curl --retry 3 --retry-all-errors --retry-max-time 180 --connect-timeout 10 --max-time 60 -fsSL "$url" -o "$RUNNER_TEMP/lychee/$archive"
-        curl --retry 3 --retry-all-errors --retry-max-time 180 --connect-timeout 10 --max-time 60 -fsSL "$url.sha256" -o "$RUNNER_TEMP/lychee/$archive.sha256"
-        if command -v sha256sum >/dev/null; then
-          (cd "$RUNNER_TEMP/lychee" && sha256sum -c "$archive.sha256")
-        else
-          (cd "$RUNNER_TEMP/lychee" && shasum -a 256 -c "$archive.sha256")
-        fi
-        tar -xzf "$RUNNER_TEMP/lychee/$archive" -C "$RUNNER_TEMP/lychee"
-        "$(find "$RUNNER_TEMP/lychee" -type f -name lychee)" \
+        (
+          cd "$RUNNER_TEMP/lychee"
+          fetch --remote-name-all "$url" "$url.sha256"
+          sha256sum -c "lychee-$target.sha256"
+          python -c "import shutil; shutil.unpack_archive('lychee-$target')"
+        )
+        "$(find "$RUNNER_TEMP/lychee" -type f \( -name lychee -o -name lychee.exe \))" \
         --scheme https \
         --timeout 60 \
         --insecure \
