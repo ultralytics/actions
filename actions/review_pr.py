@@ -893,11 +893,22 @@ def clear_previous_review(event: Action) -> tuple[dict, list[str]]:
     return history, stale
 
 
+def _head_moved(event: Action, commit_sha: str) -> bool:
+    """Return whether the PR head left the reviewed commit, not counting the auto-format commit CI adds on top of it."""
+    head = event.get_pr_head_sha()
+    if head == commit_sha:
+        return False
+    commit = event.get(f"{GITHUB_API_URL}/repos/{event.repository}/commits/{head}").json()
+    message = (commit.get("commit") or {}).get("message")
+    parents = [p["sha"] for p in commit.get("parents") or []]
+    return message != "Auto-format by https://ultralytics.com/actions" or parents != [commit_sha]
+
+
 def post_review_summary(event: Action, review_data: dict, review_number: int = 1) -> None:
     """Post overall review summary and inline comments as a single PR review."""
     pr_number = event.pr["number"]
     commit_sha = review_data["head_sha"]
-    if head_moved := event.get_pr_head_sha() != commit_sha:
+    if head_moved := _head_moved(event, commit_sha):
         print(f"PR head moved during review; anchoring findings to reviewed commit {commit_sha[:7]}")
 
     comments = review_data.get("comments", [])

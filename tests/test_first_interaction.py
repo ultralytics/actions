@@ -419,6 +419,18 @@ def test_incomplete_review_evidence_cannot_approve():
     assert event.post.call_args.kwargs["json"]["event"] == "COMMENT"
     assert event.post.call_args.kwargs["json"]["commit_id"] == "abc"
 
+    # CI's own auto-format commit on top of the reviewed one keeps the approval; the same message on other work does not
+    event.pr = {"number": 7, "head": {"repo": {"full_name": "org/repo"}}}
+    for parent, expected in (("abc", "APPROVE"), ("other", "COMMENT")):
+        event.get.return_value.json.return_value = {
+            "commit": {"message": "Auto-format by https://ultralytics.com/actions"},
+            "parents": [{"sha": parent}],
+        }
+        review_pr.post_review_summary(
+            event, {"head_sha": "abc", "summary": "LGTM", "comments": [], "diff_files": {"a": {}}}
+        )
+        assert event.post.call_args.kwargs["json"]["event"] == expected
+
     # A clean review approves a same-repository PR but only comments on a fork PR, whose premise a maintainer judges
     event.get_pr_head_sha.return_value = "abc"
     clean = {"head_sha": "abc", "summary": "LGTM", "comments": [], "diff_files": {"a": {}}}
