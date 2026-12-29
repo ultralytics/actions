@@ -99,9 +99,7 @@ def main():
         if not (os.path.isfile("biome.json") or os.path.isfile("biome.jsonc")):
             print("No biome.json found - skipping Biome formatting. Add biome.json to enable.", flush=True)
         else:
-            biome = "npm install -g @biomejs/biome@latest && npx biome --version && npx biome"
-            if shutil.which("biome") and os.getenv("GITHUB_ACTIONS") != "true":  # the GitHub App formats offline
-                biome = "biome"
+            biome = "biome" if shutil.which("biome") else "npm install -g @biomejs/biome@latest && npx biome"
             _run("Biome", f"{biome} {BIOME_CHECK}")  # a shell string, so Windows finds npm.cmd
     if _enabled("INPUTS_SWIFT", "false"):
         _run("Swift", "command -v swift-format || brew install swift-format && swift-format --in-place --recursive .")

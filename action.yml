@@ -132,7 +132,7 @@ runs:
         ref: ${{ github.event.pull_request.head.sha }}
         fetch-depth: 2
 
-    # Formatting runs only when Commit and Push can commit its result: a same-repo PR head (the fork PR webhook formats
+    # Formatting runs only when Commit and Push can commit its result: a same-repo PR head (the GitHub App formats
     # forks) on opened or synchronize. Generated PRs may be opened by github_username (for example analytics data
     # updates) and still need one auto-format commit on the opened event. A synchronize pushed by github_username is
     # skipped only when its head is a workflow auto-commit ("... by https://ultralytics.com/actions": this action's

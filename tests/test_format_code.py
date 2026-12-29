@@ -55,11 +55,11 @@ def test_format_main_runs_all_formatters(mock_call, monkeypatch, capsys, tmp_pat
     mock_call.reset_mock()
     mock_call.side_effect = [1, OSError("boom")]
     monkeypatch.setenv("INPUTS_DART", "false")
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(format_code.shutil, "which", lambda _: None)
     (tmp_path / "biome.json").touch()
     format_code.main()
-    biome = "npm install -g @biomejs/biome@latest && npx biome --version && npx biome"
-    assert mock_call.call_args_list == [call(f"{biome} {format_code.BIOME_CHECK}", shell=True), prettier]
+    biome = f"npm install -g @biomejs/biome@latest && npx biome {format_code.BIOME_CHECK}"
+    assert mock_call.call_args_list == [call(biome, shell=True), prettier]
     out = capsys.readouterr().out
     assert "::error::Biome failed but continuing: 1\n::endgroup::\n::group::Run Prettier" in out
     assert "::error::Prettier failed but continuing: boom" in out
