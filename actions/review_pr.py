@@ -61,8 +61,10 @@ def _compile_glob(pattern: str) -> re.Pattern:
 
 
 def _match_glob(path: str, pattern: str | None) -> bool:
-    """Match a repo-relative path against a glob pattern."""
-    return not pattern or bool(_compile_glob(pattern).fullmatch(path))
+    """Match a repo-relative path against a glob pattern or a folder."""
+    if not pattern or any(p.startswith(f"{pattern.rstrip('/')}/") for p in (path, f"./{path}")):
+        return True
+    return bool(_compile_glob(pattern).fullmatch(path))
 
 
 def _head_blobs(
@@ -457,7 +459,7 @@ def build_review_agent_tools(
         (
             list_changed_files,
             "List changed paths, including files with omitted diffs. Use this when the PR has many files or the initial diff is truncated so every changed file can be considered.",
-            {"path_glob": _p(["string", "null"], "Optional changed-file glob, or null.")},
+            {"path_glob": _p(["string", "null"], "Optional changed-file glob or folder (no {a,b} braces), or null.")},
         ),
         (
             read_diff,
@@ -487,13 +489,13 @@ def build_review_agent_tools(
             "Search the checked-out repository. Use focused literal strings to find related definitions, dependencies, tests, config, or prior patterns before deciding whether a diff hunk is wrong.",
             {
                 "query": _p("string", "Literal string to search for."),
-                "path_glob": _p(["string", "null"], "Optional glob, or null."),
+                "path_glob": _p(["string", "null"], "Optional glob or folder (no {a,b} braces), or null."),
             },
         ),
         (
             list_files,
             "List repository files matching an optional glob when you need to locate related files.",
-            {"path_glob": _p(["string", "null"], "Optional glob, or null.")},
+            {"path_glob": _p(["string", "null"], "Optional glob or folder (no {a,b} braces), or null.")},
         ),
     ]
     active = [(fn, desc, props) for fn, desc, props in specs if local_checkout or fn is not search_repo]
@@ -773,7 +775,7 @@ def generate_pr_review(
             messages,
             text_format=text_format,
             model=review_model,
-            reasoning_effort="high",
+            reasoning_effort="medium" if review_model.startswith("claude-sonnet") else "high",
             tools=tools,
             tool_handlers=tool_handlers,
             max_turns=MAX_AGENT_TURNS,

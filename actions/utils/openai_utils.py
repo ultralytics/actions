@@ -380,6 +380,8 @@ def _post_response(
 
             r.raise_for_status()
             response_json = r.json()
+            if attempt < retries and response_json.get("stop_reason") == "schema_enforcement_failed":
+                continue  # Claude's reply broke the schema: discard it and send the request again
             if response_json.get("status"):  # only OpenAI Responses carry a status
                 response_json = _poll_openai_response(response_json, headers)
                 elapsed = time.time() - started
@@ -419,7 +421,11 @@ def _check_structured_stop(response_json: dict, model: str, text_format: dict | 
         if item.get("type") == "message"
         for c in item.get("content", [])
     )
-    if refused or stop_reason == "refusal" or (stop_reason == "max_tokens" and not allow_max_tokens):
+    if (
+        refused
+        or stop_reason in {"refusal", "schema_enforcement_failed"}
+        or (stop_reason == "max_tokens" and not allow_max_tokens)
+    ):
         raise RuntimeError(f"{model} stopped with {stop_reason or 'refusal'}; structured output is incomplete")
 
 
@@ -575,6 +581,7 @@ def get_agent_response(
         )
         function_calls = [item for item in output_items if item.get("type") in {"function_call", "tool_use"}]
         paused = response_json.get("stop_reason") == "pause_turn"  # Claude paused a long server-side web search
+        _check_structured_stop(response_json, model, text_format, allow_max_tokens=not repaired)
 
         if function_calls or paused:
             if not is_anthropic and not previous_response_id:
@@ -610,7 +617,6 @@ def get_agent_response(
                 tool_choice = "none"
             continue
 
-        _check_structured_stop(response_json, model, text_format, allow_max_tokens=not repaired)
         try:
             content = _finalize_response_content(response_json, text_format)
         except json.JSONDecodeError as e:
