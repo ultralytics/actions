@@ -9,7 +9,7 @@ import sys
 
 from actions.utils import COMMON_EXCLUDED_DIRS
 
-# Ruff and codespell mirror action.yml. tests/test_format_code.py checks both.
+# The ignored D rules are the ones Google-style docstrings break, such as D100 and D104 for missing module docstrings
 RUFF_CHECK = [
     "ruff",
     "check",
@@ -49,6 +49,8 @@ find . -name "*.sh" -type f {_FIND_EXCLUDES} -exec shfmt -i 2 -sr -bn -ci -l -w 
 exit "$status"
 """
 )
+BIOME_CHECK = "check --write --line-width=120 --max-diagnostics=1000 --diagnostic-level=error --unsafe ."
+# --ignore-regex skips false positives: camelCase words (e.g. repoRes, dateA) and acronym possessives (e.g. GET's)
 CODESPELL = [
     "codespell",
     "--builtin",
@@ -65,37 +67,45 @@ CODESPELL = [
 ]
 
 
-def _enabled(name: str) -> bool:
-    """Check an INPUTS_* env flag, defaulting to enabled."""
-    return os.getenv(name, "true").lower() == "true"
+def _enabled(name: str, default: str = "true") -> bool:
+    """Check an INPUTS_* env flag."""
+    return os.getenv(name, default).lower() == "true"
 
 
-def _run(cmd, shell: bool = False) -> None:
-    """Run one formatter, continuing on failure like the composite action steps."""
-    try:
-        subprocess.run(cmd, shell=shell, check=True)
-    except Exception as e:
-        print(f"Formatter {'script' if shell else cmd[0]} failed but continuing: {e}")
+def _run(name: str, *commands) -> None:
+    """Run one tool's commands in a log group, continuing on failure."""
+    print(f"::group::Run {name}", flush=True)
+    for cmd in commands:
+        try:
+            error = subprocess.call(cmd, shell=isinstance(cmd, str))
+        except OSError as e:  # not installed
+            error = e
+        if error:  # no annotation for Python, where Ruff exits 1 on any finding it cannot fix
+            print(f"{'' if name == 'Python' else '::error::'}{name} failed but continuing: {error}", flush=True)
+    print("::endgroup::", flush=True)
 
 
 def prettier() -> int:
-    """Run the full Prettier step in CI, or forward explicit CLI arguments without installing globally."""
-    if sys.argv[1:] == ["--all"]:
-        return subprocess.call(["bash", "-e", "-c", PRETTIER])
+    """Forward the CLI arguments to the pinned Prettier without installing it globally."""
     return subprocess.call([shutil.which("npx") or "npx", "--yes", f"prettier@{PRETTIER_VERSION}", *sys.argv[1:]])
 
 
 def main():
-    """Format the current directory with the Ultralytics Actions formatters (Python, Prettier, Codespell)."""
+    """Format the current directory with the Ultralytics Actions formatters (Python, Biome, Prettier, Codespell)."""
     if _enabled("INPUTS_PYTHON"):
-        _run(RUFF_CHECK)
-        _run(RUFF_FORMAT)
-        if _enabled("INPUTS_PYTHON_DOCSTRINGS"):
-            _run(DOCSTRINGS)
-    if _enabled("INPUTS_PRETTIER") or os.getenv("INPUTS_MARKDOWN", "false").lower() == "true":
-        _run(PRETTIER, shell=True)
+        _run("Python", RUFF_CHECK, RUFF_FORMAT, *([DOCSTRINGS] if _enabled("INPUTS_PYTHON_DOCSTRINGS") else []))
+    if _enabled("INPUTS_BIOME", "false"):
+        if not (os.path.isfile("biome.json") or os.path.isfile("biome.jsonc")):
+            print("No biome.json found - skipping Biome formatting. Add biome.json to enable.", flush=True)
+        else:
+            biome = "npm install -g @biomejs/biome@latest && npx biome --version && npx biome"
+            if shutil.which("biome") and os.getenv("GITHUB_ACTIONS") != "true":  # the webhook image has no network
+                biome = "biome"
+            _run("Biome", f"{biome} {BIOME_CHECK}")  # a shell string, so Windows finds npm.cmd
+    if _enabled("INPUTS_PRETTIER") or _enabled("INPUTS_MARKDOWN", "false"):
+        _run("Prettier", ["bash", "-e", "-c", PRETTIER])
     if _enabled("INPUTS_SPELLING"):
-        _run(CODESPELL)
+        _run("Codespell", CODESPELL)
 
 
 if __name__ == "__main__":

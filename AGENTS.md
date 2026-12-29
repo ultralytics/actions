@@ -39,7 +39,7 @@ Keep Python 3.8 compatibility; `.github/workflows/ci.yml` tests Python 3.8 and 3
 
 ## Where to look
 
-- Formatting → `action.yml`, `actions/format_code.py` (Ruff/codespell flags kept equal to `action.yml`'s, checked by `tests/test_format_code.py`; Prettier and shfmt pins); headers and Markdown → `actions/update_file_headers.py`, `actions/update_markdown_code_blocks.py`.
+- Formatting → `actions/format_code.py` (Python, Biome, Prettier, shfmt and codespell, for both `action.yml` and the webhook service; Swift and Dart are steps in `action.yml`); headers and Markdown → `actions/update_file_headers.py`, `actions/update_markdown_code_blocks.py`.
 - PR open (labels, summary, first review) → `actions/first_interaction.py`; requested reviews → `actions/review_pr.py`; merge summaries → `actions/summarize_pr.py`.
 - Models and prompts → `actions/utils/openai_utils.py`.
 - GitHub requests → `actions/utils/github_utils.py`.
