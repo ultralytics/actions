@@ -898,7 +898,8 @@ def _head_moved(event: Action, commit_sha: str) -> bool:
     head = event.get_pr_head_sha()
     if head == commit_sha:
         return False
-    commit = event.get(f"{GITHUB_API_URL}/repos/{event.repository}/commits/{head}").json()
+    response = event.get(f"{GITHUB_API_URL}/repos/{event.repository}/commits/{head}")
+    commit = response.json() if response.status_code == 200 else {}
     message = (commit.get("commit") or {}).get("message")
     parents = [p["sha"] for p in commit.get("parents") or []]
     return message != "Auto-format by https://ultralytics.com/actions" or parents != [commit_sha]

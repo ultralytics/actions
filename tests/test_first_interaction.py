@@ -421,6 +421,7 @@ def test_incomplete_review_evidence_cannot_approve():
 
     # CI's own auto-format commit on top of the reviewed one keeps the approval; the same message on other work does not
     event.pr = {"number": 7, "head": {"repo": {"full_name": "org/repo"}}}
+    event.get.return_value.status_code = 200
     for parent, expected in (("abc", "APPROVE"), ("other", "COMMENT")):
         event.get.return_value.json.return_value = {
             "commit": {"message": "Auto-format by https://ultralytics.com/actions"},
