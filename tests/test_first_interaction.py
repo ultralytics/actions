@@ -277,7 +277,7 @@ def test_pr_diff_is_filtered_at_retrieval():
     )
     event.get.return_value = MagicMock(
         status_code=200,
-        text="diff --git a/code.py b/code.py\n+kept\ndiff --git a/generated/client.py b/generated/client.py\n+omitted",
+        text="diff --git a/code.py b/code.py\n+kept\ndiff --git a/dist/client.js b/dist/client.js\n+omitted",
     )
 
     event.get.return_value.json.return_value = {"number": 1, "base": {"sha": "base"}, "head": {"sha": "formatted"}}
@@ -289,8 +289,8 @@ def test_pr_diff_is_filtered_at_retrieval():
     ]
 
     assert "+kept" in diff
-    assert "generated/client.py" not in diff
-    assert skipped_files == ["generated/client.py"]
+    assert "dist/client.js" not in diff
+    assert skipped_files == ["dist/client.js"]
 
 
 def test_post_review_summary_numbers_reviews_and_logs_findings():
@@ -465,7 +465,7 @@ def test_review_agent_tools_read_pr_head_via_api(tmp_path, monkeypatch):
 
     _, handlers = review_pr.build_review_agent_tools({}, "", event, "a" * 40, local_checkout=False)
 
-    excerpt = handlers["read_file"](path="tests/test_python.py", start_line=1, end_line=1)
+    excerpt = handlers["read_file"](path="package-lock.json", start_line=1, end_line=1)
     assert "1: import torch" in excerpt
     assert handlers["read_file"](path="missing.py", start_line=None, end_line=None).endswith(
         "does not exist at the PR head."

@@ -46,7 +46,6 @@ IGNORE_PATHS = {
     ".min.js",
     ".min.css",
     # Auto-generated files
-    "/generated/",
     "/auto_gen/",
     "/next-env.d.ts",
     "/Package.swift",

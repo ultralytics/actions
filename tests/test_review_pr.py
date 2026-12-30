@@ -63,6 +63,7 @@ def _review_routes(routes, reviews):
             ),
             ("get", "repos/org/repo/issues/7/comments"): (200, [{"user": {"login": "contrib"}, "body": "Ready"}]),
             ("get", f"repos/org/repo/contents/app.py?ref={HEAD}"): (200, "x = 1\ny = 3\nz = 4\n"),
+            ("get", f"repos/org/repo/contents/module.wasm?ref={HEAD}"): (200, "\x00asm\x01\x00\x00\x00"),
             ("get", f"repos/org/repo/git/trees/{HEAD}?recursive=1"): (
                 200,
                 {"tree": [{"path": "app.py", "type": "blob"}, {"path": "docs/index.md", "type": "blob"}]},
@@ -125,7 +126,7 @@ def test_main_review_request_runs_agent_tools_and_posts_body_when_anchors_reject
                 _function_call("c1", "read_pr_conversation"),
                 _function_call("c2", "read_file", path="app.py", start_line=2, end_line=None),
                 _function_call("c3", "read_file", path="app.py", start_line=9, end_line=1),
-                _function_call("c4", "read_file", path="package-lock.json", start_line=None, end_line=None),
+                _function_call("c4", "read_file", path="module.wasm", start_line=None, end_line=None),
                 _function_call("c5", "read_diff", path="app.py", start_line=40, end_line=None),
                 _function_call("c6", "read_diff", path="missing.py", start_line=None, end_line=None),
                 _function_call("c7", "list_files", path_glob="docs/*"),
@@ -165,7 +166,7 @@ def test_main_review_request_runs_agent_tools_and_posts_body_when_anchors_reject
     assert "@maintainer" in outputs["c1"] and "### PR discussion comments\n@contrib: Ready" in outputs["c1"]
     assert outputs["c2"] == "app.py:2-3\n    2: y = 3\n    3: z = 4"
     assert outputs["c3"] == "app.py has no lines in requested range 9-1."
-    assert "is skipped because it is generated" in outputs["c4"]
+    assert "is skipped because it is binary or too large." in outputs["c4"]
     assert outputs["c5"].startswith("app.py has no diff lines in requested range 40-")
     assert outputs["c6"] == "missing.py is not in the changed-file diff."
     assert outputs["c7"] == "docs/index.md"
