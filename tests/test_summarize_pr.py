@@ -186,6 +186,7 @@ def test_main_skips_opened_prs_and_runs_without_llm_keys(github_api, monkeypatch
     main(**dict(event, event_data=dict(event["event_data"], action="opened")))
     monkeypatch.setattr("actions.utils.openai_utils.OPENAI_API_KEY", None)
     monkeypatch.setattr("actions.utils.openai_utils.ANTHROPIC_API_KEY", None)
+    monkeypatch.setattr("actions.utils.openai_utils.GEMINI_API_KEY", None)
     main(**event)
 
     assert calls == []

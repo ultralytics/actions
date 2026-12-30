@@ -16,6 +16,14 @@
 [![Ultralytics Forums](https://img.shields.io/discourse/users?server=https%3A%2F%2Fcommunity.ultralytics.com&logo=discourse&label=Forums&color=blue)](https://community.ultralytics.com)
 [![Ultralytics Reddit](https://img.shields.io/reddit/subreddit-subscribers/ultralytics?style=flat&logo=reddit&logoColor=white&label=Reddit&color=blue)](https://reddit.com/r/ultralytics)
 
+<div align="center">
+  <br>
+  <a href="https://www.ultralytics.com/actions">
+    <img src="https://cdn.ul.run/i/aea09c03d3c78839ecd9c0d7d9006842.avif" width="100%" alt="Ultralytics Actions">
+  </a>
+  <br>
+</div>
+
 ## 📦 仓库内容
 
 本仓库提供三个主要组成部分：
@@ -44,14 +52,40 @@
 
 ### 🤖 支持的 AI 提供商
 
-可选择 [OpenAI](https://developers.openai.com/) 或 [Anthropic](https://www.anthropic.com/) 启用 AI 功能：
+可选择 [OpenAI](https://developers.openai.com/)、[Anthropic](https://www.anthropic.com/)、[Google Gemini](https://ai.google.dev/gemini-api/docs/models) 或任意 OpenAI 兼容提供商启用 AI 功能：
 
 | 提供商    | 默认模型           | 默认 PR Review 模型 | API Key             |
 | --------- | ------------------ | ------------------- | ------------------- |
 | OpenAI    | `gpt-6-luna`       | `gpt-6-luna`        | `openai_api_key`    |
 | Anthropic | `claude-haiku-5-5` | `claude-haiku-5-5`  | `anthropic_api_key` |
+| Gemini    | `gemini-helium`    | `gemini-helium`     | `gemini_api_key`    |
 
-提供商会根据提供的 API key 自动检测。可通过 `model` 输入覆盖默认模型，也可使用 `review_model` 仅覆盖 PR review 模型。
+提供商会根据提供的 API key 自动检测。可通过 `model` 输入覆盖默认模型，也可使用 `review_model` 仅覆盖 PR review 模型（例如 `claude-opus-5-6` 或 `gemini-4-neon`）。
+
+#### OpenAI 兼容接口
+
+将 `openai_base_url` 指向任意 OpenAI 兼容的 Chat Completions 接口，并配合 `openai_api_key`、`model`（以及可选的 `review_model`）使用：
+
+| 提供商                                                           | `openai_base_url`                                        | 示例 `model`        | 示例 `review_model`         |
+| ---------------------------------------------------------------- | -------------------------------------------------------- | ------------------- | --------------------------- |
+| [DeepSeek](https://api-docs.deepseek.com/)                       | `https://api.deepseek.com/v1`                            | `deepseek-flash`    | `deepseek-v4-pro`           |
+| [Kimi](https://platform.kimi.ai/docs/overview)                   | `https://api.moonshot.ai/v1`                             | `kimi-k3.2-flash`   | `kimi-k3.1-pro`             |
+| [Z.ai](https://docs.z.ai/guides/overview/pricing)                | `https://api.z.ai/api/paas/v4`                           | `glm-5.3-flash`     | `glm-5.4`                   |
+| [Qwen](https://www.alibabacloud.com/help/en/model-studio/models) | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | `qwen4-35b-a3b`     | `qwen4-max`                 |
+| [Xiaomi](https://mimo.mi.com/docs/pricing)                       | `https://api.xiaomimimo.com/v1`                          | `mimo-v2.6-flash`   | `mimo-v2.6-pro`             |
+| [OpenRouter](https://openrouter.ai/)                             | `https://openrouter.ai/api/v1`                           | `openai/gpt-6-luna` | `anthropic/claude-opus-5-6` |
+
+```yaml
+- uses: ultralytics/actions@main
+  with:
+    token: ${{ secrets.GITHUB_TOKEN }}
+    summary: true
+    labels: true
+    openai_api_key: ${{ secrets.DEEPSEEK_API_KEY }}
+    openai_base_url: https://api.deepseek.com/v1
+    model: deepseek-flash
+    review_model: deepseek-v4-pro
+```
 
 ### 🛠️ 工作方式
 
@@ -107,11 +141,13 @@ jobs:
           spelling: true # Check spelling with codespell
           links: true # Check broken links with Lychee
           summary: true # Generate AI-powered PR summaries
-          # AI API keys - provide OpenAI OR Anthropic (model auto-detected from key)
+          # AI API keys - provide OpenAI, Anthropic, OR Google Gemini (model auto-detected from key)
           openai_api_key: ${{ secrets.OPENAI_API_KEY }}
           # anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          # openai_base_url: https://api.deepseek.com/v1  # Optional: OpenAI-compatible endpoint
           # model: gpt-6-luna  # Optional: set model explicitly
-          # review_model: claude-opus-5-6  # Optional: override PR review model
+          # review_model: gemini-4-neon  # Optional: override PR review model
           brave_api_key: ${{ secrets.BRAVE_API_KEY }} # Used for broken link resolution
 ```
 

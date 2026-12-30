@@ -70,16 +70,22 @@ inputs:
     description: "Brave API Key"
     required: false
   openai_api_key:
-    description: "OpenAI API Key"
+    description: "OpenAI API Key (or API key for a custom openai_base_url endpoint)"
+    required: false
+  openai_base_url:
+    description: "Custom OpenAI-compatible Chat Completions API base URL (e.g. DeepSeek, Kimi, Z.ai, Qwen, Xiaomi MiMo, OpenRouter)"
     required: false
   anthropic_api_key:
     description: "Anthropic API Key"
     required: false
+  gemini_api_key:
+    description: "Google Gemini API Key"
+    required: false
   model:
-    description: "AI Model - defaults to gpt-6-luna or claude-haiku-5-5 based on API key"
+    description: "AI Model - defaults to gpt-6-luna, claude-haiku-5-5, or gemini-helium based on API key"
     required: false
   review_model:
-    description: "AI Model for PR reviews (optional, defaults to gpt-6-luna or claude-haiku-5-5 based on API key)"
+    description: "AI Model for PR reviews (optional, defaults to gpt-6-luna, claude-haiku-5-5, or gemini-helium based on API key)"
     required: false
   first_issue_response:
     description: "Example response to a new issue"
@@ -220,7 +226,9 @@ runs:
         GITHUB_TOKEN: ${{ inputs.token }}
         BRAVE_API_KEY: ${{ inputs.brave_api_key }}
         OPENAI_API_KEY: ${{ inputs.openai_api_key }}
+        OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic_api_key }}
+        GEMINI_API_KEY: ${{ inputs.gemini_api_key }}
         MODEL: ${{ inputs.model }}
         PYTHONUNBUFFERED: "1" # stream LLM progress live instead of in one burst at exit
       run: |
@@ -291,7 +299,9 @@ runs:
         FIRST_ISSUE_RESPONSE: ${{ inputs.first_issue_response }}
         BRAVE_API_KEY: ${{ inputs.brave_api_key }}
         OPENAI_API_KEY: ${{ inputs.openai_api_key }}
+        OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic_api_key }}
+        GEMINI_API_KEY: ${{ inputs.gemini_api_key }}
         MODEL: ${{ inputs.model }}
         REVIEW_MODEL: ${{ inputs.review_model }}
         LABELS: ${{ inputs.labels }}
@@ -316,7 +326,9 @@ runs:
         GITHUB_TOKEN: ${{ inputs.token }}
         GITHUB_USERNAME: ${{ inputs.github_username }}
         OPENAI_API_KEY: ${{ inputs.openai_api_key }}
+        OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic_api_key }}
+        GEMINI_API_KEY: ${{ inputs.gemini_api_key }}
         MODEL: ${{ inputs.model }}
         REVIEW_MODEL: ${{ inputs.review_model }}
         PYTHONUNBUFFERED: "1" # stream LLM progress live instead of in one burst at exit

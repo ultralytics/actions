@@ -15,10 +15,16 @@ inputs:
     required: false
     default: ""
   openai_api_key:
-    description: "OpenAI API key for the failure analysis"
+    description: "OpenAI API key (or API key for a custom openai_base_url endpoint)"
+    required: false
+  openai_base_url:
+    description: "Custom OpenAI-compatible Chat Completions API base URL (e.g. DeepSeek, Kimi, Z.ai, Qwen, Xiaomi MiMo, OpenRouter)"
     required: false
   anthropic_api_key:
     description: "Anthropic API key for the failure analysis"
+    required: false
+  gemini_api_key:
+    description: "Google Gemini API key for the failure analysis"
     required: false
   model:
     description: "Model for the failure analysis (default: auto-detected from the API keys)"
@@ -45,7 +51,9 @@ runs:
         SLACK_WEBHOOK: ${{ inputs.slack_webhook }}
         GITHUB_TOKEN: ${{ inputs.token }}
         OPENAI_API_KEY: ${{ inputs.openai_api_key }}
+        OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic_api_key }}
+        GEMINI_API_KEY: ${{ inputs.gemini_api_key }}
         MODEL: ${{ inputs.model }}
       run: |
         echo "::group::Failure Alert"
