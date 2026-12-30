@@ -991,9 +991,12 @@ def test_get_agent_response_gemini_tool_loop(mock_post):
 
     assert result == {"summary": "done"}
     payloads = [c.kwargs["json"] for c in mock_post.call_args_list]
-    assert "responseMimeType" not in payloads[0]["generationConfig"]
-    assert "responseJsonSchema" not in payloads[0]["generationConfig"]
-    assert "JSON schema" in payloads[0]["systemInstruction"]["parts"][0]["text"]
+    assert payloads[0]["generationConfig"]["responseMimeType"] == "application/json"
+    assert payloads[0]["generationConfig"]["responseJsonSchema"] == schema
+    assert (
+        "Unavailable in this run, so never call them: web_search."
+        in (payloads[0]["systemInstruction"]["parts"][0]["text"])
+    )
     assert payloads[0]["tools"] == [
         {
             "functionDeclarations": [
@@ -1012,6 +1015,26 @@ def test_get_agent_response_gemini_tool_loop(mock_post):
     assert fn_resp["id"] == "fc_1" and fn_resp["name"] == "lookup_value"
     assert fn_resp["response"]["output"] == '{"found": "abc"}'
     assert "used all available tool-calling steps" in fn_resp["response"]["note"]
+
+    # Legacy Gemini 2 models fall back to schema prompt instructions when combined with function declarations
+    mock_post.reset_mock(side_effect=True)
+    mock_post.return_value = responses[1]
+    with patch("actions.utils.openai_utils.GEMINI_API_KEY", "gem-key"), patch(
+        "actions.utils.openai_utils.OPENAI_BASE_URL", None
+    ):
+        assert get_agent_response(
+            [{"role": "user", "content": "review"}],
+            tools=[function_tool],
+            tool_handlers={"lookup_value": lambda value: value},
+            text_format={"format": {"type": "json_schema", "name": "review", "strict": True, "schema": schema}},
+            model="gemini-2.5-flash",
+            max_turns=1,
+            retries=0,
+        ) == {"summary": "done"}
+    legacy_payload = mock_post.call_args.kwargs["json"]
+    assert "responseMimeType" not in legacy_payload["generationConfig"]
+    assert "responseJsonSchema" not in legacy_payload["generationConfig"]
+    assert "JSON schema" in legacy_payload["systemInstruction"]["parts"][0]["text"]
 
 
 @patch("requests.post")
@@ -1071,6 +1094,7 @@ def test_openai_compatible_chat_completions_and_tool_loop(mock_post):
     payloads = [c.kwargs["json"] for c in mock_post.call_args_list]
     assert payloads[0]["response_format"] == {"type": "json_object"}
     assert "JSON schema" in payloads[0]["messages"][0]["content"]
+    assert "Unavailable in this run, so never call them: web_search." in payloads[0]["messages"][0]["content"]
     assert payloads[0]["tools"] == [
         {
             "type": "function",

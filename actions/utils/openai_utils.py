@@ -249,6 +249,24 @@ def _json_schema_note(text_format: dict | None) -> str:
     return ""
 
 
+def _append_system_text(provider: str, data: dict, note: str) -> None:
+    """Append an instruction note to the provider payload's system prompt, creating one if absent."""
+    if not note:
+        return
+    if provider == "gemini":
+        parts = data.setdefault("systemInstruction", {"parts": []})["parts"]
+        if parts:
+            parts[0]["text"] += "\n\n" + note
+        else:
+            parts.append({"text": note})
+    else:
+        messages = data["messages"]
+        if messages and messages[0].get("role") == "system":
+            messages[0]["content"] += "\n\n" + note
+        else:
+            messages.insert(0, {"role": "system", "content": note})
+
+
 def _build_request(
     messages: list[dict], model: str, reasoning_effort: str | None = None, text_format: dict | None = None
 ) -> tuple[str, str, dict, dict]:
@@ -317,10 +335,7 @@ def _build_request(
         if schema_note := _json_schema_note(text_format):
             data["response_format"] = {"type": "json_object"}
             # DeepSeek/Qwen require the word "JSON" in messages, and json_object endpoints need explicit field names
-            if chat_messages and chat_messages[0].get("role") == "system":
-                chat_messages[0]["content"] += "\n\n" + schema_note
-            else:
-                chat_messages.insert(0, {"role": "system", "content": schema_note})
+            _append_system_text(provider, data, schema_note)
         return provider, url, headers, data
 
     data = {"model": model}
@@ -709,16 +724,16 @@ def get_agent_response(
         ]
         if declarations:
             base_data["tools"] = [{"functionDeclarations": declarations}]
-            # Gemini rejects combining functionDeclarations with responseMimeType: application/json
-            base_data["generationConfig"].pop("responseMimeType", None)
-            base_data["generationConfig"].pop("responseJsonSchema", None)
-            if schema_note := _json_schema_note(text_format):
-                parts = base_data.setdefault("systemInstruction", {"parts": []})["parts"]
-                if parts:
-                    parts[0]["text"] += "\n\n" + schema_note
-                else:
-                    parts.append({"text": schema_note})
+            # Gemini 3/4 combine structured outputs with function calling; legacy Gemini 2 rejects the pair
+            if model.startswith("gemini-2"):
+                base_data["generationConfig"].pop("responseMimeType", None)
+                base_data["generationConfig"].pop("responseJsonSchema", None)
+                _append_system_text(provider, base_data, _json_schema_note(text_format))
+        if any(t["type"] == "web_search" for t in tools):  # Google Search grounding ToS bars unattributed PR replies
+            _append_system_text(provider, base_data, "Unavailable in this run, so never call them: web_search.")
     elif provider == "openai_chat":
+        if any(t["type"] == "web_search" for t in tools):
+            _append_system_text(provider, base_data, "Unavailable in this run, so never call them: web_search.")
         history, next_input = [], base_data.pop("messages")
         chat_tools = [
             {
