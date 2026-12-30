@@ -326,18 +326,16 @@ def build_review_agent_tools(
 
     def read_file(path: str, start_line=None, end_line=None) -> str:
         """Read a bounded line range from a file at the PR head."""
-        if should_skip_file(path):
-            return f"{path} is skipped because it is generated, vendored, or too large."
         try:
             text = _read_head_file(event, head_sha, local_checkout, path)
         except OverflowError:
-            return f"{path} is skipped because it is generated, vendored, or too large."
+            return f"{path} is skipped because it is binary or too large."
         except ValueError:
             return f"{path} is not a readable file at the PR head."
         if text is None:
             return f"{path} does not exist at the PR head."
-        if len(text) > 500_000:
-            return f"{path} is skipped because it is generated, vendored, or too large."
+        if len(text) > 500_000 or "\0" in text:
+            return f"{path} is skipped because it is binary or too large."
         lines = text.replace("\r\n", "\n").split("\n")
         if lines and lines[-1] == "":
             lines.pop()
