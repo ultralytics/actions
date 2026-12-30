@@ -588,7 +588,7 @@ def generate_pr_review(
         if skipped_files:
             return {
                 "comments": [],
-                "summary": f"All {len(skipped_files)} changed files are generated/vendored (skipped review)",
+                "summary": f"All {len(skipped_files)} changed files match skip patterns (skipped review)",
                 "skipped_files": skipped_files,
                 "head_sha": head_sha,
             }

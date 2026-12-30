@@ -465,7 +465,7 @@ def test_review_agent_tools_read_pr_head_via_api(tmp_path, monkeypatch):
 
     _, handlers = review_pr.build_review_agent_tools({}, "", event, "a" * 40, local_checkout=False)
 
-    excerpt = handlers["read_file"](path="tests/test_python.py", start_line=1, end_line=1)
+    excerpt = handlers["read_file"](path="package-lock.json", start_line=1, end_line=1)
     assert "1: import torch" in excerpt
     assert handlers["read_file"](path="missing.py", start_line=None, end_line=None).endswith(
         "does not exist at the PR head."

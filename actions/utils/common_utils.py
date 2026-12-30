@@ -282,7 +282,7 @@ def format_skipped_files_note(skipped_files: list[str], max_files: int = 10) -> 
     """Format skipped files as a brief inline note for AI prompts."""
     if not skipped_files:
         return ""
-    note = "\n\nNote: Diffs omitted for paths matching lock, build, vendored, or binary patterns: "
+    note = "\n\nNote: These files were also modified, but their diffs are omitted by path pattern: "
     note += ", ".join(f"`{_escape_md_path(f)}`" for f in skipped_files[:max_files])
     if len(skipped_files) > max_files:
         note += f" and {len(skipped_files) - max_files} more"
