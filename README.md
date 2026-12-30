@@ -46,11 +46,11 @@ AI-powered formatting, labeling, and PR summaries for Python, JavaScript/TypeScr
 
 Choose between [OpenAI](https://developers.openai.com/), [Anthropic](https://www.anthropic.com/), [Google Gemini](https://ai.google.dev/gemini-api/docs/models), or any OpenAI-compatible provider for AI-powered features:
 
-| Provider      | Default Model      | Default PR Review Model | API Key             |
-| ------------- | ------------------ | ----------------------- | ------------------- |
-| OpenAI        | `gpt-6-luna`       | `gpt-6-luna`            | `openai_api_key`    |
-| Anthropic     | `claude-haiku-5-5` | `claude-haiku-5-5`      | `anthropic_api_key` |
-| Google Gemini | `gemini-helium`    | `gemini-helium`         | `gemini_api_key`    |
+| Provider  | Default Model      | Default PR Review Model | API Key             |
+| --------- | ------------------ | ----------------------- | ------------------- |
+| OpenAI    | `gpt-6-luna`       | `gpt-6-luna`            | `openai_api_key`    |
+| Anthropic | `claude-haiku-5-5` | `claude-haiku-5-5`      | `anthropic_api_key` |
+| Gemini    | `gemini-helium`    | `gemini-helium`         | `gemini_api_key`    |
 
 The provider is auto-detected based on which API key you provide. Override with the `model` input, or use `review_model` to override PR review only (for example `claude-opus-5-6` or `gemini-4-neon`).
 
@@ -58,14 +58,14 @@ The provider is auto-detected based on which API key you provide. Override with 
 
 Point `openai_base_url` at any OpenAI-compatible Chat Completions endpoint alongside `openai_api_key` and `model` (and optional `review_model`):
 
-| Provider                                                                                | `openai_base_url`                                        | Example `model`     | Example `review_model`      |
-| --------------------------------------------------------------------------------------- | -------------------------------------------------------- | ------------------- | --------------------------- |
-| [DeepSeek](https://api-docs.deepseek.com/)                                              | `https://api.deepseek.com/v1`                            | `deepseek-flash`    | `deepseek-v4-pro`           |
-| [Kimi (Moonshot AI)](https://platform.kimi.ai/docs/overview)                            | `https://api.moonshot.ai/v1`                             | `kimi-k3.2-flash`   | `kimi-k3.1-pro`             |
-| [Z.ai (Zhipu GLM)](https://docs.z.ai/guides/overview/pricing)                           | `https://api.z.ai/api/paas/v4`                           | `glm-5.3-flash`     | `glm-5.4`                   |
-| [Qwen (Alibaba Model Studio)](https://www.alibabacloud.com/help/en/model-studio/models) | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | `qwen4-35b-a3b`     | `qwen4-max`                 |
-| [Xiaomi MiMo](https://mimo.mi.com/docs/pricing)                                         | `https://api.xiaomimimo.com/v1`                          | `mimo-v2.6-flash`   | `mimo-v2.6-pro`             |
-| [OpenRouter](https://openrouter.ai/)                                                    | `https://openrouter.ai/api/v1`                           | `openai/gpt-6-luna` | `anthropic/claude-opus-5-6` |
+| Provider                                                         | `openai_base_url`                                        | Example `model`     | Example `review_model`      |
+| ---------------------------------------------------------------- | -------------------------------------------------------- | ------------------- | --------------------------- |
+| [DeepSeek](https://api-docs.deepseek.com/)                       | `https://api.deepseek.com/v1`                            | `deepseek-flash`    | `deepseek-v4-pro`           |
+| [Kimi](https://platform.kimi.ai/docs/overview)                   | `https://api.moonshot.ai/v1`                             | `kimi-k3.2-flash`   | `kimi-k3.1-pro`             |
+| [Z.ai](https://docs.z.ai/guides/overview/pricing)                | `https://api.z.ai/api/paas/v4`                           | `glm-5.3-flash`     | `glm-5.4`                   |
+| [Qwen](https://www.alibabacloud.com/help/en/model-studio/models) | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | `qwen4-35b-a3b`     | `qwen4-max`                 |
+| [MiMo](https://mimo.mi.com/docs/pricing)                         | `https://api.xiaomimimo.com/v1`                          | `mimo-v2.6-flash`   | `mimo-v2.6-pro`             |
+| [OpenRouter](https://openrouter.ai/)                             | `https://openrouter.ai/api/v1`                           | `openai/gpt-6-luna` | `anthropic/claude-opus-5-6` |
 
 ```yaml
 - uses: ultralytics/actions@main

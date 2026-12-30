@@ -46,11 +46,11 @@
 
 可选择 [OpenAI](https://developers.openai.com/)、[Anthropic](https://www.anthropic.com/)、[Google Gemini](https://ai.google.dev/gemini-api/docs/models) 或任意 OpenAI 兼容提供商启用 AI 功能：
 
-| 提供商        | 默认模型           | 默认 PR Review 模型 | API Key             |
-| ------------- | ------------------ | ------------------- | ------------------- |
-| OpenAI        | `gpt-6-luna`       | `gpt-6-luna`        | `openai_api_key`    |
-| Anthropic     | `claude-haiku-5-5` | `claude-haiku-5-5`  | `anthropic_api_key` |
-| Google Gemini | `gemini-helium`    | `gemini-helium`     | `gemini_api_key`    |
+| 提供商    | 默认模型           | 默认 PR Review 模型 | API Key             |
+| --------- | ------------------ | ------------------- | ------------------- |
+| OpenAI    | `gpt-6-luna`       | `gpt-6-luna`        | `openai_api_key`    |
+| Anthropic | `claude-haiku-5-5` | `claude-haiku-5-5`  | `anthropic_api_key` |
+| Gemini    | `gemini-helium`    | `gemini-helium`     | `gemini_api_key`    |
 
 提供商会根据提供的 API key 自动检测。可通过 `model` 输入覆盖默认模型，也可使用 `review_model` 仅覆盖 PR review 模型（例如 `claude-opus-5-6` 或 `gemini-4-neon`）。
 
@@ -58,14 +58,14 @@
 
 将 `openai_base_url` 指向任意 OpenAI 兼容的 Chat Completions 接口，并配合 `openai_api_key`、`model`（以及可选的 `review_model`）使用：
 
-| 提供商                                                                        | `openai_base_url`                                        | 示例 `model`        | 示例 `review_model`         |
-| ----------------------------------------------------------------------------- | -------------------------------------------------------- | ------------------- | --------------------------- |
-| [DeepSeek](https://api-docs.deepseek.com/)                                    | `https://api.deepseek.com/v1`                            | `deepseek-flash`    | `deepseek-v4-pro`           |
-| [Kimi (Moonshot AI)](https://platform.kimi.ai/docs/overview)                  | `https://api.moonshot.ai/v1`                             | `kimi-k3.2-flash`   | `kimi-k3.1-pro`             |
-| [Z.ai (智谱 GLM)](https://docs.z.ai/guides/overview/pricing)                  | `https://api.z.ai/api/paas/v4`                           | `glm-5.3-flash`     | `glm-5.4`                   |
-| [Qwen (阿里云百炼)](https://www.alibabacloud.com/help/en/model-studio/models) | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | `qwen4-35b-a3b`     | `qwen4-max`                 |
-| [Xiaomi MiMo](https://mimo.mi.com/docs/pricing)                               | `https://api.xiaomimimo.com/v1`                          | `mimo-v2.6-flash`   | `mimo-v2.6-pro`             |
-| [OpenRouter](https://openrouter.ai/)                                          | `https://openrouter.ai/api/v1`                           | `openai/gpt-6-luna` | `anthropic/claude-opus-5-6` |
+| 提供商                                                           | `openai_base_url`                                        | 示例 `model`        | 示例 `review_model`         |
+| ---------------------------------------------------------------- | -------------------------------------------------------- | ------------------- | --------------------------- |
+| [DeepSeek](https://api-docs.deepseek.com/)                       | `https://api.deepseek.com/v1`                            | `deepseek-flash`    | `deepseek-v4-pro`           |
+| [Kimi](https://platform.kimi.ai/docs/overview)                   | `https://api.moonshot.ai/v1`                             | `kimi-k3.2-flash`   | `kimi-k3.1-pro`             |
+| [Z.ai](https://docs.z.ai/guides/overview/pricing)                | `https://api.z.ai/api/paas/v4`                           | `glm-5.3-flash`     | `glm-5.4`                   |
+| [Qwen](https://www.alibabacloud.com/help/en/model-studio/models) | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | `qwen4-35b-a3b`     | `qwen4-max`                 |
+| [MiMo](https://mimo.mi.com/docs/pricing)                         | `https://api.xiaomimimo.com/v1`                          | `mimo-v2.6-flash`   | `mimo-v2.6-pro`             |
+| [OpenRouter](https://openrouter.ai/)                             | `https://openrouter.ai/api/v1`                           | `openai/gpt-6-luna` | `anthropic/claude-opus-5-6` |
 
 ```yaml
 - uses: ultralytics/actions@main
