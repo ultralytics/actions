@@ -15,7 +15,9 @@ import requests
 from actions.utils.common_utils import check_links_in_string, format_skipped_files_note
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL")  # Optional OpenAI-compatible Chat Completions endpoint
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 MODEL = os.getenv("MODEL")  # Auto-detected from API keys if not set
 REVIEW_MODEL = os.getenv("REVIEW_MODEL")  # Optional override for PR reviews
 MAX_PROMPT_CHARS = round(128000 * 3.3 * 0.5)  # deliberate COST ceiling, not a context limit; agent tools read the rest
@@ -24,8 +26,14 @@ WEB_SEARCH_CALL_COST = 0.01  # $10 per 1K calls
 # Default models (single source of truth)
 OPENAI_MODEL_DEFAULT = "gpt-6-luna"
 ANTHROPIC_MODEL_DEFAULT = "claude-haiku-5-5"
+GEMINI_MODEL_DEFAULT = "gemini-helium"
 OPENAI_REVIEW_MODEL_DEFAULT = "gpt-6-luna"
 ANTHROPIC_REVIEW_MODEL_DEFAULT = "claude-haiku-5-5"
+GEMINI_REVIEW_MODEL_DEFAULT = "gemini-helium"
+GEMINI_SAFETY_SETTINGS = [
+    {"category": f"HARM_CATEGORY_{c}", "threshold": "BLOCK_NONE"}
+    for c in ("HARASSMENT", "HATE_SPEECH", "SEXUALLY_EXPLICIT", "DANGEROUS_CONTENT")
+]
 
 MODEL_COSTS = {  # (input, output) per 1M tokens
     # OpenAI models
@@ -65,6 +73,29 @@ MODEL_COSTS = {  # (input, output) per 1M tokens
     "claude-fable-5": (10.00, 50.00),
     "claude-fable-5-1": (10.00, 50.00),
     "claude-fable-5-2": (8.00, 40.00),
+    # Google Gemini models
+    "gemini-helium": (1.50, 7.50),
+    "gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-4-neon": (3.00, 15.00),
+    "gemini-4-carbon": (4.00, 20.00),
+    "gemini-4-argon": (4.00, 20.00),
+    "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    # OpenAI-compatible provider models (used with OPENAI_BASE_URL)
+    "deepseek-flash": (0.30, 1.20),
+    "deepseek-v4-pro": (1.32, 3.96),
+    "kimi-k3.2-flash": (0.30, 1.20),
+    "kimi-k3.1-pro": (2.00, 10.00),
+    "kimi-k3": (3.00, 15.00),
+    "glm-5.3-flash": (0.15, 0.50),
+    "glm-5.3": (1.40, 4.40),
+    "glm-5.4": (1.40, 4.40),
+    "qwen4-35b-a3b": (0.06, 0.36),
+    "qwen4-max": (1.50, 4.50),
+    "qwen3.7-flash": (0.03, 0.13),
+    "qwen3.7-plus": (0.40, 1.60),
+    "mimo-v2.6-flash": (0.14, 0.28),
+    "mimo-v2.6-pro": (0.435, 0.87),
 }
 SYSTEM_PROMPT_ADDITION = """Guidance:
   - Ultralytics Branding: Use YOLO11, YOLO26, etc., not YOLOv11, YOLOv26 (only older versions like YOLOv10 have a v).
@@ -167,12 +198,29 @@ def _is_anthropic_model(model: str) -> bool:
     return model.startswith("claude")
 
 
+def _is_gemini_model(model: str) -> bool:
+    """Check if the model is a Google Gemini model."""
+    return model.startswith("gemini")
+
+
+def _get_provider(model: str) -> str:
+    """Return wire protocol: 'anthropic', 'gemini', 'openai_chat' (custom OPENAI_BASE_URL), or 'openai'."""
+    custom_base = bool(OPENAI_BASE_URL and OPENAI_BASE_URL.strip())
+    if _is_anthropic_model(model) and (not custom_base or ANTHROPIC_API_KEY):
+        return "anthropic"
+    if _is_gemini_model(model) and (not custom_base or GEMINI_API_KEY):
+        return "gemini"
+    return "openai_chat" if custom_base else "openai"
+
+
 def _get_default_model() -> str:
     """Get default model based on available API keys."""
     if MODEL:
         return MODEL
     if ANTHROPIC_API_KEY:
         return ANTHROPIC_MODEL_DEFAULT
+    if GEMINI_API_KEY:
+        return GEMINI_MODEL_DEFAULT
     return OPENAI_MODEL_DEFAULT
 
 
@@ -180,14 +228,33 @@ def get_review_model() -> str:
     """Get model for PR reviews: REVIEW_MODEL if set, else the review default of the auto-detected provider."""
     if REVIEW_MODEL:
         return REVIEW_MODEL
-    return ANTHROPIC_REVIEW_MODEL_DEFAULT if _is_anthropic_model(_get_default_model()) else OPENAI_REVIEW_MODEL_DEFAULT
+    default = _get_default_model()
+    provider = _get_provider(default)
+    if provider == "anthropic":
+        return ANTHROPIC_REVIEW_MODEL_DEFAULT
+    if provider == "gemini":
+        return GEMINI_REVIEW_MODEL_DEFAULT
+    return default if provider == "openai_chat" else OPENAI_REVIEW_MODEL_DEFAULT
+
+
+def _json_schema_note(text_format: dict | None) -> str:
+    """Build a JSON schema prompt instruction when native strict JSON schema enforcement is unavailable."""
+    fmt = (text_format or {}).get("format", {})
+    if fmt.get("type") == "json_schema":
+        return "Return a valid JSON object matching this JSON schema and nothing else:\n" + json.dumps(
+            fmt["schema"], separators=(",", ":")
+        )
+    if fmt.get("type") == "json_object":
+        return "Return a valid JSON object and nothing else."
+    return ""
 
 
 def _build_request(
     messages: list[dict], model: str, reasoning_effort: str | None = None, text_format: dict | None = None
-) -> tuple[bool, str, dict, dict]:
-    """Build provider flag, endpoint URL, headers, and base payload for OpenAI Responses or Anthropic Messages API."""
-    if _is_anthropic_model(model):
+) -> tuple[str, str, dict, dict]:
+    """Build provider name, endpoint URL, headers, and base payload for the selected AI API."""
+    provider = _get_provider(model)
+    if provider == "anthropic":
         assert ANTHROPIC_API_KEY, "Anthropic API key is required for Claude models."
         headers = {
             "x-api-key": ANTHROPIC_API_KEY,
@@ -209,15 +276,59 @@ def _build_request(
                 "type": "json_schema",
                 "schema": text_format["format"]["schema"],
             }
-        return True, "https://api.anthropic.com/v1/messages", headers, data
+        return provider, "https://api.anthropic.com/v1/messages", headers, data
+
+    if provider == "gemini":
+        assert GEMINI_API_KEY, "Gemini API key is required for Gemini models."
+        headers = {"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"}
+        gen_config: dict = {"maxOutputTokens": 65536}
+        if not model.startswith("gemini-2"):
+            effort = reasoning_effort or "medium"
+            gen_config["thinkingConfig"] = {"thinkingLevel": "minimal" if effort == "none" else effort}
+        if text_format and (fmt := text_format.get("format", {})).get("type") in {"json_object", "json_schema"}:
+            gen_config["responseMimeType"] = "application/json"
+            if fmt.get("type") == "json_schema":
+                gen_config["responseJsonSchema"] = fmt["schema"]
+        data = {
+            "contents": [
+                {"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
+                for m in messages
+                if m["role"] != "system"
+            ],
+            "generationConfig": gen_config,
+            "safetySettings": GEMINI_SAFETY_SETTINGS,
+        }
+        if system := "\n\n".join(m["content"] for m in messages if m["role"] == "system"):
+            data["systemInstruction"] = {"parts": [{"text": system}]}
+        return (
+            provider,
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            headers,
+            data,
+        )
+
     assert OPENAI_API_KEY, "OpenAI API key is required."
     headers = {"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"}
+    if provider == "openai_chat":
+        base = OPENAI_BASE_URL.strip().rstrip("/")
+        url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+        chat_messages = [m.copy() for m in messages]
+        data = {"model": model, "messages": chat_messages}
+        if schema_note := _json_schema_note(text_format):
+            data["response_format"] = {"type": "json_object"}
+            # DeepSeek/Qwen require the word "JSON" in messages, and json_object endpoints need explicit field names
+            if chat_messages and chat_messages[0].get("role") == "system":
+                chat_messages[0]["content"] += "\n\n" + schema_note
+            else:
+                chat_messages.insert(0, {"role": "system", "content": schema_note})
+        return provider, url, headers, data
+
     data = {"model": model}
     if any(x in model for x in ("gpt-5", "gpt-6")):
         data["reasoning"] = {"effort": reasoning_effort or "medium"}
     if text_format:
         data["text"] = text_format
-    return False, "https://api.openai.com/v1/responses", headers, data
+    return provider, "https://api.openai.com/v1/responses", headers, data
 
 
 def _poll_openai_response(response_json: dict, headers: dict, timeout: int = 900) -> dict:
@@ -246,7 +357,15 @@ def _poll_openai_response(response_json: dict, headers: dict, timeout: int = 900
 
 
 def _response_text(response_json: dict) -> str:
-    """Extract assistant text from an OpenAI Responses or Anthropic Messages API response."""
+    """Extract assistant text across OpenAI Responses, Anthropic Messages, Gemini, and Chat Completions responses."""
+    if "candidates" in response_json:
+        parts = (((response_json.get("candidates") or [{}])[0]).get("content") or {}).get("parts") or []
+        return "".join(p.get("text") or "" for p in parts if p.get("text") and not p.get("thought")).strip()
+    if "choices" in response_json:
+        content = (((response_json.get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
+        if isinstance(content, list):
+            return "".join(b.get("text") or "" for b in content if isinstance(b, dict)).strip()
+        return content.strip()
     blocks = response_json.get("content") or [
         c for item in response_json.get("output", []) if item.get("type") == "message" for c in item.get("content", [])
     ]
@@ -254,23 +373,44 @@ def _response_text(response_json: dict) -> str:
 
 
 def _response_tool_calls(output_items: list[dict]) -> list[str]:
-    """Name Responses API tool-call items (web_search_call -> web_search) and Messages API tool_use blocks."""
-    return [
-        item.get("name") or (item.get("type") or "")[: -len("_call")]  # removesuffix needs py3.9+, repo floor is 3.8
-        for item in output_items
-        if (item.get("type") or "").endswith("_call") or item.get("type") in {"tool_use", "server_tool_use"}
-    ]
+    """Name tool calls across OpenAI Responses, Anthropic Messages, Gemini parts, and Chat Completions."""
+    names = []
+    for item in output_items:
+        if fc := item.get("functionCall"):
+            names.append(fc.get("name") or "")
+        elif isinstance(item.get("function"), dict):
+            names.append(item["function"].get("name") or "")
+        elif (item.get("type") or "").endswith("_call") or item.get("type") in {"tool_use", "server_tool_use"}:
+            names.append(item.get("name") or (item.get("type") or "")[: -len("_call")])  # py3.8 floor: no removesuffix
+    return names
+
+
+def _get_usage(response_json: dict) -> dict | None:
+    """Return the usage block from an OpenAI, Anthropic, or Gemini response."""
+    return response_json.get("usage") or response_json.get("usageMetadata")
 
 
 def _thinking_tokens(usage: dict) -> int:
-    """Return reasoning tokens from OpenAI Responses or thinking tokens from Anthropic Messages usage."""
-    details = usage.get("output_tokens_details") or {}
-    return details.get("reasoning_tokens", 0) or details.get("thinking_tokens", 0)
+    """Return reasoning/thinking tokens across OpenAI, Anthropic, Gemini, and Chat Completions usage shapes."""
+    details = usage.get("output_tokens_details") or usage.get("completion_tokens_details") or {}
+    return (
+        details.get("reasoning_tokens", 0)
+        or details.get("thinking_tokens", 0)
+        or usage.get("thoughtsTokenCount", 0)
+        or 0
+    )
+
+
+def _output_tokens(usage: dict) -> int:
+    """Return total billed output tokens (including thinking tokens) across all supported usage shapes."""
+    if "candidatesTokenCount" in usage or "thoughtsTokenCount" in usage:
+        return (usage.get("candidatesTokenCount", 0) or 0) + (usage.get("thoughtsTokenCount", 0) or 0)
+    return usage.get("output_tokens", 0) or usage.get("completion_tokens", 0) or 0
 
 
 def _add_openai_usage(total_usage: dict | None, response_json: dict) -> dict | None:
-    """Add one Responses or Messages API usage block into a cumulative Responses-shaped usage block."""
-    if not (usage := response_json.get("usage")):
+    """Add one response's usage block into a cumulative Responses-shaped usage block."""
+    if not (usage := _get_usage(response_json)):
         return total_usage
     total_usage = total_usage or {
         "input_tokens": 0,
@@ -280,7 +420,7 @@ def _add_openai_usage(total_usage: dict | None, response_json: dict) -> dict | N
     }
     input_tokens, cached_tokens, cache_write_tokens = _normalize_usage_tokens(usage)
     total_usage["input_tokens"] += input_tokens
-    total_usage["output_tokens"] += usage.get("output_tokens", 0)
+    total_usage["output_tokens"] += _output_tokens(usage)
     total_usage["input_tokens_details"]["cached_tokens"] += cached_tokens
     total_usage["input_tokens_details"]["cache_write_tokens"] += cache_write_tokens
     total_usage["output_tokens_details"]["reasoning_tokens"] += _thinking_tokens(usage)
@@ -288,11 +428,17 @@ def _add_openai_usage(total_usage: dict | None, response_json: dict) -> dict | N
 
 
 def _normalize_usage_tokens(usage: dict) -> tuple[int, int, int]:
-    """Return input, cache-read, and cache-write tokens for OpenAI Responses or Anthropic Messages usage shapes.
+    """Return input, cache-read, and cache-write tokens across OpenAI, Anthropic, Gemini, and Chat Completions.
 
     Anthropic reports cache reads/writes outside input_tokens, so both fold back into the input total and reads count as
     cached — the same normalization ultralytics/automations applies, keeping cross-repo telemetry identical.
     """
+    if "promptTokenCount" in usage:
+        return usage.get("promptTokenCount", 0) or 0, usage.get("cachedContentTokenCount", 0) or 0, 0
+    if "prompt_tokens" in usage:
+        details = usage.get("prompt_tokens_details") or {}
+        cached = details.get("cached_tokens", 0) or usage.get("prompt_cache_hit_tokens", 0) or 0
+        return usage.get("prompt_tokens", 0) or 0, cached, 0
     cache_read, cache_write = usage.get("cache_read_input_tokens", 0), usage.get("cache_creation_input_tokens", 0)
     input_tokens = usage.get("input_tokens", 0) + cache_read + cache_write
     details = usage.get("input_tokens_details") or {}
@@ -302,13 +448,13 @@ def _normalize_usage_tokens(usage: dict) -> tuple[int, int, int]:
 
 
 def _openai_usage_cost(usage: dict, model: str) -> float:
-    """Compute billed USD cost including cache reads/writes and GPT-5.6/GPT-6/Haiku 5.5 long-prompt rates."""
+    """Compute billed USD cost including cache reads/writes and model-specific long-prompt rates."""
     costs = MODEL_COSTS.get(model, (0.0, 0.0))
     input_tokens, cached_tokens, cache_write_tokens = _normalize_usage_tokens(usage)
     cache_read_rate = 0.1
     if model.startswith("claude-fable-5-"):
         cache_read_rate = 0.025
-    elif model.startswith(("claude-opus-5-", "claude-sonnet-5-", "gpt-6.")):
+    elif model.startswith(("claude-opus-5-", "claude-sonnet-5-", "gpt-6.", "gemini-4-", "gemini-helium")):
         cache_read_rate = 0.05
     cache_write_premium = cache_write_tokens * 0.25 if model.startswith(("gpt-5.6-", "gpt-6", "claude")) else 0
     billed_input = input_tokens - cached_tokens * (1 - cache_read_rate) + cache_write_premium
@@ -319,7 +465,7 @@ def _openai_usage_cost(usage: dict, model: str) -> float:
         input_rate, output_rate = 5, 5
     else:
         input_rate = output_rate = 1
-    return (billed_input * costs[0] * input_rate + usage.get("output_tokens", 0) * costs[1] * output_rate) / 1e6
+    return (billed_input * costs[0] * input_rate + _output_tokens(usage) * costs[1] * output_rate) / 1e6
 
 
 def _format_tool_calls(calls: list[str]) -> str:
@@ -335,16 +481,16 @@ def _print_openai_usage(
     response_json: dict, model: str, elapsed: float, metadata: str = "", billed_cost: float | None = None
 ) -> None:
     """Print token/cost telemetry: 'model: 136036→289 tokens (72% cached, 8% cache write), $0.69, 8.9s'."""
-    if not (usage := response_json.get("usage")):
+    if not (usage := _get_usage(response_json)):
         return
     input_tokens, cached_tokens, cache_write_tokens = _normalize_usage_tokens(usage)
-    output_tokens, thinking_tokens = usage.get("output_tokens", 0), _thinking_tokens(usage)
+    output_tokens, thinking_tokens = _output_tokens(usage), _thinking_tokens(usage)
     cost = _openai_usage_cost(usage, model) if billed_cost is None else billed_cost
     notes = [
         *(
             f"{round(100 * n / input_tokens)}% {label}"
             for n, label in ((cached_tokens, "cached"), (cache_write_tokens, "cache write"))
-            if n
+            if n and input_tokens
         ),
         *([f"{thinking_tokens} thinking"] if thinking_tokens else []),
     ]
@@ -358,7 +504,7 @@ def _print_openai_usage(
 def _post_response(
     url: str, data: dict, headers: dict, retries: int, request_timeout: tuple[int, int], start_attempt: int = 0
 ) -> tuple[dict, float, int]:
-    """Post to the Responses or Messages API with transient retry and background polling."""
+    """Post to the configured AI provider API with transient retry and background polling."""
     for attempt in range(start_attempt, retries + 1):
         try:
             started = time.time()
@@ -382,7 +528,7 @@ def _post_response(
             response_json = r.json()
             if attempt < retries and response_json.get("stop_reason") == "schema_enforcement_failed":
                 continue  # Claude's reply broke the schema: discard it and send the request again
-            if response_json.get("status"):  # only OpenAI Responses carry a status
+            if url.endswith("/responses") and response_json.get("status"):  # only OpenAI Responses carry a status
                 response_json = _poll_openai_response(response_json, headers)
                 elapsed = time.time() - started
             return response_json, elapsed, attempt
@@ -414,6 +560,21 @@ def _check_structured_stop(response_json: dict, model: str, text_format: dict | 
     """Fail clearly when a model refuses or truncates a schema-constrained reply."""
     if not text_format:
         return
+    if "candidates" in response_json or "promptFeedback" in response_json:
+        finish = ((response_json.get("candidates") or [{}])[0]).get("finishReason")
+        block = (response_json.get("promptFeedback") or {}).get("blockReason")
+        if block or finish not in {None, "STOP", "MAX_TOKENS"} or (finish == "MAX_TOKENS" and not allow_max_tokens):
+            raise RuntimeError(f"{model} stopped with {block or finish}; structured output is incomplete")
+        return
+    if "choices" in response_json:
+        choice = (response_json.get("choices") or [{}])[0]
+        finish = choice.get("finish_reason")
+        refused = bool((choice.get("message") or {}).get("refusal"))
+        if refused or finish == "content_filter" or (finish == "length" and not allow_max_tokens):
+            raise RuntimeError(
+                f"{model} stopped with {'refusal' if refused else finish}; structured output is incomplete"
+            )
+        return
     stop_reason = response_json.get("stop_reason")
     refused = any(
         c.get("type") == "refusal"
@@ -438,16 +599,28 @@ def _finalize_response_content(response_json: dict, text_format: dict | None) ->
 
 
 def _parse_tool_arguments(call: dict) -> dict:
-    """Parse a Responses API function call argument payload or a Messages API tool_use input."""
-    parsed = call["input"] if "input" in call else json.loads(call.get("arguments") or "{}")
+    """Parse function call arguments across OpenAI Responses, Anthropic Messages, Gemini, and Chat Completions."""
+    if "functionCall" in call:
+        parsed = call["functionCall"].get("args") or {}
+    elif "input" in call:
+        parsed = call["input"]
+    elif isinstance(call.get("function"), dict):
+        parsed = json.loads(call["function"].get("arguments") or "{}")
+    else:
+        parsed = json.loads(call.get("arguments") or "{}")
     if not isinstance(parsed, dict):
         raise TypeError("function call arguments must decode to an object")
     return parsed
 
 
 def _handle_function_call(call: dict, tool_handlers: dict[str, Callable]) -> dict:
-    """Execute one model-requested function call and return a Responses API output item or Messages API tool_result."""
-    name = call.get("name")
+    """Execute one model-requested function call and return the provider's tool-result payload."""
+    if "functionCall" in call:
+        name = call["functionCall"].get("name")
+    elif isinstance(call.get("function"), dict):
+        name = call["function"].get("name")
+    else:
+        name = call.get("name")
     try:
         if name not in tool_handlers:
             raise KeyError(f"Unknown tool: {name}")
@@ -458,8 +631,15 @@ def _handle_function_call(call: dict, tool_handlers: dict[str, Callable]) -> dic
         # The model owns a failed call: it can correct the arguments, use another tool, or report the evidence gap
         print(f"Tool {name} failed: {e!r}")
         output = f"Tool {name} failed: {type(e).__name__}: {e}"
+    if "functionCall" in call:
+        resp = {"name": name, "response": {"output": output}}
+        if call["functionCall"].get("id"):
+            resp["id"] = call["functionCall"]["id"]
+        return {"functionResponse": resp}
     if call.get("type") == "tool_use":
         return {"type": "tool_result", "tool_use_id": call.get("id"), "content": output}
+    if isinstance(call.get("function"), dict):
+        return {"role": "tool", "tool_call_id": call.get("id"), "content": output}
     return {"type": "function_call_output", "call_id": call.get("call_id"), "output": output}
 
 
@@ -484,21 +664,20 @@ def get_agent_response(
     retries: int = 2,
     request_timeout: tuple[int, int] = (30, 300),  # responses are unstreamed, so the read timeout caps generation
 ) -> str | dict:
-    """Run an iterative OpenAI Responses or Anthropic Messages API agent with application-managed function tools.
+    """Run an iterative multi-turn AI agent with application-managed function tools.
 
-    Tools are Responses API definitions; Claude models receive the Messages API equivalents, with hosted web_search
-    mapped to Anthropic's web search and web fetch. max_cost is a USD ceiling across all turns (0 disables); a tool
-    request after reaching it aborts the incomplete agent run. Models missing from MODEL_COSTS disable max_cost loudly;
-    max_turns still bounds. parallel_tools runs a turn's batched tool calls concurrently: opt in ONLY when every handler
-    is thread-safe.
+    Tools are Responses API definitions; Anthropic, Gemini, and OpenAI-compatible Chat Completions endpoints receive
+    their native equivalents. max_cost is a USD ceiling across all turns (0 disables); a tool request after reaching it
+    aborts the incomplete agent run. Models missing from MODEL_COSTS disable max_cost loudly; max_turns still bounds.
+    parallel_tools runs a turn's batched tool calls concurrently: opt in ONLY when every handler is thread-safe.
     """
     model = model or _get_default_model()
     if max_cost and model not in MODEL_COSTS:
         print(f"WARNING ⚠️ {model} missing from MODEL_COSTS; max_cost budget disabled (max_turns still applies)")
         max_cost = 0.0
     conversation = _prepare_conversation(messages)
-    is_anthropic, url, headers, base_data = _build_request(conversation, model, reasoning_effort, text_format)
-    if is_anthropic:
+    provider, url, headers, base_data = _build_request(conversation, model, reasoning_effort, text_format)
+    if provider == "anthropic":
         history, next_input = [], base_data.pop("messages")  # stateless API: every turn resends the full history
         web = [  # OpenAI's web search also opens pages, which Claude's leaves to web fetch
             {"type": "web_search_20250305", "name": "web_search"},
@@ -521,6 +700,36 @@ def get_agent_response(
             if t["type"] != "web_search"
         ]
         base_data["cache_control"] = {"type": "ephemeral"}  # automatic caching re-reads the history each turn
+    elif provider == "gemini":
+        history, next_input = [], base_data.pop("contents")
+        declarations = [
+            {"name": t["name"], "description": t["description"], "parametersJsonSchema": t["parameters"]}
+            for t in tools
+            if t["type"] != "web_search"
+        ]
+        if declarations:
+            base_data["tools"] = [{"functionDeclarations": declarations}]
+            # Gemini rejects combining functionDeclarations with responseMimeType: application/json
+            base_data["generationConfig"].pop("responseMimeType", None)
+            base_data["generationConfig"].pop("responseJsonSchema", None)
+            if schema_note := _json_schema_note(text_format):
+                parts = base_data.setdefault("systemInstruction", {"parts": []})["parts"]
+                if parts:
+                    parts[0]["text"] += "\n\n" + schema_note
+                else:
+                    parts.append({"text": schema_note})
+    elif provider == "openai_chat":
+        history, next_input = [], base_data.pop("messages")
+        chat_tools = [
+            {
+                "type": "function",
+                "function": {"name": t["name"], "description": t["description"], "parameters": t["parameters"]},
+            }
+            for t in tools
+            if t["type"] != "web_search"
+        ]
+        if chat_tools:
+            base_data["tools"] = chat_tools
     else:
         next_input = conversation
         base_data.update(
@@ -545,11 +754,21 @@ def get_agent_response(
     # Up to two tool-free turns follow the tool turns: a forced synthesis once max_turns is spent, then one repair
     # of a malformed structured reply.
     for turn in range(max_turns + 2):
-        if is_anthropic:
+        if provider == "anthropic":
             history += next_input
             data = {**base_data, "messages": history}
             if base_data["tools"]:
                 data["tool_choice"] = {"type": tool_choice}
+        elif provider == "gemini":
+            history += next_input
+            data = {**base_data, "contents": history}
+            if base_data.get("tools"):
+                data["toolConfig"] = {"functionCallingConfig": {"mode": tool_choice.upper()}}
+        elif provider == "openai_chat":
+            history += next_input
+            data = {**base_data, "messages": history}
+            if base_data.get("tools"):
+                data["tool_choice"] = tool_choice
         else:
             data = {**base_data, "input": next_input, "tool_choice": tool_choice}
             if previous_response_id:
@@ -560,14 +779,26 @@ def get_agent_response(
         total_elapsed += elapsed
         total_usage = _add_openai_usage(total_usage, response_json)
         previous_response_id = response_json.get("id")
-        output_items = response_json.get("content" if is_anthropic else "output", [])
-        if is_anthropic:
+        if provider == "anthropic":
+            output_items = response_json.get("content", [])
             history.append({"role": "assistant", "content": output_items})  # echoed verbatim, thinking blocks included
+        elif provider == "gemini":
+            content_obj = ((response_json.get("candidates") or [{}])[0]).get("content") or {}
+            output_items = content_obj.get("parts") or []
+            if output_items:  # echoed verbatim so Gemini thoughtSignature parts survive multi-turn tool loops
+                history.append({"role": content_obj.get("role", "model"), "parts": output_items})
+        elif provider == "openai_chat":
+            message = ((response_json.get("choices") or [{}])[0]).get("message") or {}
+            output_items = message.get("tool_calls") or []
+            if message:  # preserve reasoning_content and non-empty tool_calls; drop empty tool_calls: []
+                history.append({**{k: v for k, v in message.items() if k != "tool_calls" or v}, "role": "assistant"})
+        else:
+            output_items = response_json.get("output", [])
         if any(item.get("type") == "compaction" for item in output_items):
             print("WARNING ⚠️ context compacted server-side; earlier tool results are summarized, not verbatim")
         turn_calls = _response_tool_calls(output_items)
         turn_cost = (
-            _openai_usage_cost(response_json.get("usage") or {}, model)
+            _openai_usage_cost(_get_usage(response_json) or {}, model)
             + turn_calls.count("web_search") * WEB_SEARCH_CALL_COST
         )
         total_cost += turn_cost
@@ -579,12 +810,17 @@ def get_agent_response(
             f"turn {turn + 1 if tool_choice == 'auto' else 'final'}/{max_turns}, {_format_tool_calls(turn_calls)}",
             turn_cost,
         )
-        function_calls = [item for item in output_items if item.get("type") in {"function_call", "tool_use"}]
-        paused = response_json.get("stop_reason") == "pause_turn"  # Claude paused a long server-side web search
+        if provider == "gemini":
+            function_calls = [item for item in output_items if item.get("functionCall")]
+        elif provider == "openai_chat":
+            function_calls = [item for item in output_items if isinstance(item.get("function"), dict)]
+        else:
+            function_calls = [item for item in output_items if item.get("type") in {"function_call", "tool_use"}]
+        paused = provider == "anthropic" and response_json.get("stop_reason") == "pause_turn"
         _check_structured_stop(response_json, model, text_format, allow_max_tokens=not repaired)
 
         if function_calls or paused:
-            if not is_anthropic and not previous_response_id:
+            if provider == "openai" and not previous_response_id:
                 raise RuntimeError("OpenAI response did not include an id for server-managed continuation")
             if function_calls and tool_choice == "none":
                 raise RuntimeError(f"Agent requested tools on a tool-free final turn after {max_turns} turns")
@@ -600,14 +836,22 @@ def get_agent_response(
                     outputs = list(pool.map(lambda call: _handle_function_call(call, tool_handlers), function_calls))
             else:
                 outputs = [_handle_function_call(call, tool_handlers) for call in function_calls]
-            next_input = [{"role": "user", "content": outputs}] if is_anthropic else outputs
+            if provider == "anthropic":
+                next_input = [{"role": "user", "content": outputs}]
+            elif provider == "gemini":
+                next_input = [{"role": "user", "parts": outputs}]
+            else:
+                next_input = outputs
             if turn + 1 >= max_turns:  # tool turns are spent: the next turn must synthesize from what was gathered
                 instruction = (
                     "You have used all available tool-calling steps. Do not call tools. Synthesize the gathered tool "
                     "results and return the best final answer now in the required response format. If the gathered "
                     "context is incomplete, say so in the final answer instead of dumping raw tool output."
                 )
-                if not is_anthropic:
+                if provider == "gemini":
+                    if outputs:  # Gemini requires strict 1:1 functionResponse parts without sibling text parts
+                        outputs[-1]["functionResponse"]["response"]["note"] = instruction
+                elif provider != "anthropic":
                     next_input.append({"role": "user", "content": instruction})
                 # Text after tool results ends Claude's turn, which a web search deferred behind this batch rejects
                 elif {b.get("id") for b in output_items if b.get("type") == "server_tool_use"} <= {
@@ -623,18 +867,18 @@ def get_agent_response(
             # A completed reply can still carry malformed or cut-off JSON; ask once for the full object before failing
             text = _response_text(response_json)
             print(f"Malformed structured output ({e}) in {len(text)} chars ending {text[-200:]!r}")
-            if repaired or (not is_anthropic and not previous_response_id) or turn == max_turns + 1:
+            if repaired or (provider == "openai" and not previous_response_id) or turn == max_turns + 1:
                 raise
             repaired = True
-            next_input = [
-                {
-                    "role": "user",
-                    "content": (
-                        f"Your previous reply was not valid JSON for the required response format ({e}). "
-                        "Return the complete JSON object now, and nothing else."
-                    ),
-                }
-            ]
+            repair_prompt = (
+                f"Your previous reply was not valid JSON for the required response format ({e}). "
+                "Return the complete JSON object now, and nothing else."
+            )
+            next_input = (
+                [{"role": "user", "parts": [{"text": repair_prompt}]}]
+                if provider == "gemini"
+                else [{"role": "user", "content": repair_prompt}]
+            )
             tool_choice = "none"
             continue
         _print_openai_usage(
@@ -657,14 +901,14 @@ def get_response(
     model: str | None = None,
     retries: int = 2,
 ) -> str | dict:
-    """Generates a completion using OpenAI or Anthropic API with retry logic."""
+    """Generates a completion using OpenAI, Anthropic, Google Gemini, or an OpenAI-compatible API with retry logic."""
     model = model or _get_default_model()
     messages = _prepare_conversation(messages)
 
     attempt = 0
     while attempt <= retries:
-        is_anthropic, url, headers, data = _build_request(messages, model, reasoning_effort, text_format)
-        if not is_anthropic:
+        provider, url, headers, data = _build_request(messages, model, reasoning_effort, text_format)
+        if provider == "openai":
             data.update({"input": messages, "store": False})
             if model.startswith(("gpt-5.6-luna", "gpt-6-luna")):
                 data["prompt_cache_options"] = {"mode": "explicit"}  # disable costly implicit writes for one-shot calls

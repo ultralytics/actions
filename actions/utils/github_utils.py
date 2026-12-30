@@ -202,10 +202,10 @@ class Action:
 
     def should_skip_llm(self) -> bool:
         """Check if LLM operations should be skipped (no API key found)."""
-        from actions.utils.openai_utils import ANTHROPIC_API_KEY, OPENAI_API_KEY
+        from actions.utils.openai_utils import ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY
 
-        if not OPENAI_API_KEY and not ANTHROPIC_API_KEY:
-            print("⚠️ Skipping LLM operations (no OPENAI_API_KEY or ANTHROPIC_API_KEY found)")
+        if not OPENAI_API_KEY and not ANTHROPIC_API_KEY and not GEMINI_API_KEY:
+            print("⚠️ Skipping LLM operations (no OPENAI_API_KEY, ANTHROPIC_API_KEY, or GEMINI_API_KEY found)")
             return True
         return False
 

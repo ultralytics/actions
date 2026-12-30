@@ -34,7 +34,7 @@ jobs:
         with:
           slack_webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
           mention: "<!subteam^S0123456789>" # Optional: Slack user group, <!here> or <@USER_ID>
-          openai_api_key: ${{ secrets.OPENAI_API_KEY }} # or anthropic_api_key
+          openai_api_key: ${{ secrets.OPENAI_API_KEY }} # or anthropic_api_key / gemini_api_key (plus optional openai_base_url)
 ```
 
 The job's `if:` decides which events and branches alert. The action only posts on the first run attempt; re-runs stay silent.
@@ -45,8 +45,10 @@ The job's `if:` decides which events and branches alert. The action only posts o
 | ------------------- | -------------------------------------------------------------------------------------------------------- | -------- | ------------------------------- |
 | `slack_webhook`     | Slack [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) URL | Yes      | -                               |
 | `mention`           | Slack mention to start the alert with                                                                    | No       | -                               |
-| `openai_api_key`    | OpenAI API key for the failure analysis                                                                  | No       | -                               |
+| `openai_api_key`    | OpenAI API key (or API key for a custom `openai_base_url` endpoint)                                      | No       | -                               |
+| `openai_base_url`   | Custom OpenAI-compatible Chat Completions base URL (DeepSeek, Kimi, Z.ai, Qwen, Xiaomi MiMo, OpenRouter) | No       | -                               |
 | `anthropic_api_key` | Anthropic API key for the failure analysis                                                               | No       | -                               |
+| `gemini_api_key`    | Google Gemini API key for the failure analysis                                                           | No       | -                               |
 | `model`             | Model for the failure analysis                                                                           | No       | Auto-detected from the API keys |
 | `token`             | GitHub token that can read the run's job logs (`actions: read`)                                          | No       | `${{ github.token }}`           |
 
@@ -75,4 +77,4 @@ In Slack, Run, the job names and the source files are links. The triage is also 
 - **On the first attempt, the alert posts even if analysis fails**: without an API key, the action skips the analysis and posts the alert line alone. When the run or its job list can't be read, or the model call or uv setup fails, it does the same and logs a warning. A job log that can't be read is marked unavailable, and the analysis uses the rest.
 - **Run it in its own job**: a job's log is only readable once the job ends, so a `failure()` step inside the failing job cannot analyze that job.
 - **Persistent failures alert once**: if the previous completed run of the same workflow, event, and branch already alerted with the exact same failed jobs, steps, and non-generic failure annotations, the repeat alert is suppressed until the errors change.
-- **Data sent to the model**: the failed job log tails go to the chosen AI provider. GitHub masks registered secrets in logs; leave both API keys unset to send the alert without analysis.
+- **Data sent to the model**: the failed job log tails go to the chosen AI provider. GitHub masks registered secrets in logs; leave all AI API keys unset to send the alert without analysis.

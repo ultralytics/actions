@@ -9,11 +9,14 @@ import requests
 from actions.utils.openai_utils import (
     ANTHROPIC_MODEL_DEFAULT,
     ANTHROPIC_REVIEW_MODEL_DEFAULT,
+    GEMINI_MODEL_DEFAULT,
+    GEMINI_REVIEW_MODEL_DEFAULT,
     MAX_PROMPT_CHARS,
     MODEL_COSTS,
     OPENAI_MODEL_DEFAULT,
     OPENAI_REVIEW_MODEL_DEFAULT,
     _is_anthropic_model,
+    _is_gemini_model,
     _openai_usage_cost,
     _response_tool_calls,
     get_agent_response,
@@ -31,11 +34,22 @@ def test_default_models():
     assert OPENAI_REVIEW_MODEL_DEFAULT == "gpt-6-luna"
     assert ANTHROPIC_MODEL_DEFAULT == "claude-haiku-5-5"
     assert ANTHROPIC_REVIEW_MODEL_DEFAULT == "claude-haiku-5-5"
+    assert GEMINI_MODEL_DEFAULT == "gemini-helium"
+    assert GEMINI_REVIEW_MODEL_DEFAULT == "gemini-helium"
     for model in (
         OPENAI_MODEL_DEFAULT,
         OPENAI_REVIEW_MODEL_DEFAULT,
         ANTHROPIC_MODEL_DEFAULT,
         ANTHROPIC_REVIEW_MODEL_DEFAULT,
+        GEMINI_MODEL_DEFAULT,
+        GEMINI_REVIEW_MODEL_DEFAULT,
+        "gemini-4-neon",
+        "deepseek-flash",
+        "deepseek-v4-pro",
+        "kimi-k3.2-flash",
+        "glm-5.3-flash",
+        "qwen4-35b-a3b",
+        "mimo-v2.6-flash",
     ):
         assert model in MODEL_COSTS  # unpriced models disable max_cost budgets and misreport cost telemetry
     assert MODEL_COSTS["gpt-5.6-sol"] == (5.00, 30.00)
@@ -141,16 +155,33 @@ def test_get_review_model_override():
 
 def test_get_review_model_fallback():
     """Test review model falls back to the review default of the auto-detected provider."""
-    with patch("actions.utils.openai_utils.REVIEW_MODEL", None), patch("actions.utils.openai_utils.MODEL", None):
-        with patch("actions.utils.openai_utils.ANTHROPIC_API_KEY", None):
+    with patch("actions.utils.openai_utils.REVIEW_MODEL", None), patch("actions.utils.openai_utils.MODEL", None), patch(
+        "actions.utils.openai_utils.OPENAI_BASE_URL", None
+    ):
+        with patch("actions.utils.openai_utils.ANTHROPIC_API_KEY", None), patch(
+            "actions.utils.openai_utils.GEMINI_API_KEY", None
+        ):
             assert get_review_model() == OPENAI_REVIEW_MODEL_DEFAULT
+        with patch("actions.utils.openai_utils.ANTHROPIC_API_KEY", None), patch(
+            "actions.utils.openai_utils.GEMINI_API_KEY", "test-key"
+        ):
+            assert get_review_model() == GEMINI_REVIEW_MODEL_DEFAULT
         with patch("actions.utils.openai_utils.ANTHROPIC_API_KEY", "test-key"):  # Anthropic-only setups must not
             assert get_review_model() == ANTHROPIC_REVIEW_MODEL_DEFAULT  # fall back to a model needing an OpenAI key
 
     with patch("actions.utils.openai_utils.REVIEW_MODEL", None), patch(
-        "actions.utils.openai_utils.MODEL", "claude-sonnet-5"
+        "actions.utils.openai_utils.OPENAI_BASE_URL", None
     ):
-        assert get_review_model() == ANTHROPIC_REVIEW_MODEL_DEFAULT
+        with patch("actions.utils.openai_utils.MODEL", "claude-sonnet-5"):
+            assert get_review_model() == ANTHROPIC_REVIEW_MODEL_DEFAULT
+        with patch("actions.utils.openai_utils.MODEL", "gemini-4-neon"):
+            assert get_review_model() == GEMINI_REVIEW_MODEL_DEFAULT
+
+    # Custom OpenAI-compatible endpoints keep the user's configured model instead of substituting gpt-6-luna
+    with patch("actions.utils.openai_utils.REVIEW_MODEL", None), patch(
+        "actions.utils.openai_utils.MODEL", "deepseek-flash"
+    ), patch("actions.utils.openai_utils.OPENAI_BASE_URL", "https://api.deepseek.com/v1"):
+        assert get_review_model() == "deepseek-flash"
 
 
 @patch("requests.post")
@@ -828,3 +859,270 @@ def test_get_response_surfaces_api_errors_and_truncated_structured_output():
         "actions.utils.openai_utils.ANTHROPIC_API_KEY", "key"
     ), pytest.raises(RuntimeError, match="stopped with max_tokens"):
         get_response([{"role": "user", "content": "Hi"}], text_format=text_format, model=ANTHROPIC_MODEL_DEFAULT)
+
+
+@patch("requests.post")
+def test_get_response_gemini(mock_post):
+    """Test Google Gemini REST completion, structured schema, thinking/cache cost telemetry, and stop checks."""
+    assert _is_gemini_model("gemini-helium") is True
+    assert _is_gemini_model("gemini-4-neon") is True
+    assert _is_gemini_model("gpt-6-luna") is False
+
+    ok = MagicMock(status_code=200)
+    ok.elapsed.total_seconds.return_value = 1.2
+    ok.json.return_value = {
+        "candidates": [
+            {
+                "content": {
+                    "role": "model",
+                    "parts": [
+                        {"thought": True, "text": "internal reasoning"},
+                        {"text": '{"summary": "Hello from Gemini"}'},
+                    ],
+                },
+                "finishReason": "STOP",
+            }
+        ],
+        "usageMetadata": {
+            "promptTokenCount": 1000,
+            "cachedContentTokenCount": 800,
+            "candidatesTokenCount": 20,
+            "thoughtsTokenCount": 30,
+        },
+    }
+    mock_post.return_value = ok
+    schema = {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]}
+    text_format = {"format": {"type": "json_schema", "name": "out", "strict": True, "schema": schema}}
+
+    with patch("actions.utils.openai_utils.GEMINI_API_KEY", "gem-key"), patch(
+        "actions.utils.openai_utils.OPENAI_BASE_URL", None
+    ), patch("builtins.print") as mock_print:
+        result = get_response(
+            [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Hi"}],
+            text_format=text_format,
+            model="gemini-helium",
+            reasoning_effort="high",
+            check_links=False,
+        )
+
+    assert result == {"summary": "Hello from Gemini"}
+    url = mock_post.call_args.args[0]
+    assert url == "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent"
+    assert mock_post.call_args.kwargs["headers"]["x-goog-api-key"] == "gem-key"
+    payload = mock_post.call_args.kwargs["json"]
+    assert payload["systemInstruction"]["parts"][0]["text"].startswith("Be brief.\n\nGuidance:")
+    assert payload["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "high"}
+    assert payload["generationConfig"]["responseMimeType"] == "application/json"
+    assert payload["generationConfig"]["responseJsonSchema"] == schema
+    # 200 uncached @ $1.50 + 800 cached @ 5% ($0.075) + 50 output/thinking @ $7.50 = $0.000735 (rounds to $0.00073)
+    printed = "\n".join(str(c.args[0]) for c in mock_print.call_args_list if c.args)
+    assert "gemini-helium: 1000→50 tokens (80% cached, 30 thinking), $0.00073" in printed
+
+    truncated = MagicMock(status_code=200)
+    truncated.elapsed.total_seconds.return_value = 1.0
+    truncated.json.return_value = {
+        "candidates": [{"content": {"role": "model", "parts": [{"text": '{"summ'}]}, "finishReason": "MAX_TOKENS"}]
+    }
+    mock_post.return_value = truncated
+    with patch("actions.utils.openai_utils.GEMINI_API_KEY", "gem-key"), patch(
+        "actions.utils.openai_utils.OPENAI_BASE_URL", None
+    ), pytest.raises(RuntimeError, match="stopped with MAX_TOKENS"):
+        get_response([{"role": "user", "content": "Hi"}], text_format=text_format, model="gemini-helium")
+
+
+@patch("requests.post")
+def test_get_agent_response_gemini_tool_loop(mock_post):
+    """Gemini agent preserves thoughtSignature parts across tool turns and synthesizes at max_turns."""
+    tool_turn = {
+        "candidates": [
+            {
+                "content": {
+                    "role": "model",
+                    "parts": [
+                        {
+                            "thoughtSignature": "opaque-sig",
+                            "functionCall": {"id": "fc_1", "name": "lookup_value", "args": {"value": "abc"}},
+                        }
+                    ],
+                },
+                "finishReason": "STOP",
+            }
+        ],
+        "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 10, "thoughtsTokenCount": 5},
+    }
+    final = {
+        "candidates": [
+            {
+                "content": {"role": "model", "parts": [{"text": '{"summary": "done"}'}]},
+                "finishReason": "STOP",
+            }
+        ],
+        "usageMetadata": {"promptTokenCount": 150, "candidatesTokenCount": 12},
+    }
+    responses = []
+    for body in (tool_turn, final):
+        r = MagicMock(status_code=200)
+        r.elapsed.total_seconds.return_value = 1.0
+        r.json.return_value = body
+        responses.append(r)
+    mock_post.side_effect = responses
+
+    function_tool = {
+        "type": "function",
+        "name": "lookup_value",
+        "description": "Lookup a value.",
+        "parameters": {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]},
+        "strict": True,
+    }
+    schema = {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]}
+
+    with patch("actions.utils.openai_utils.GEMINI_API_KEY", "gem-key"), patch(
+        "actions.utils.openai_utils.OPENAI_BASE_URL", None
+    ):
+        result = get_agent_response(
+            [{"role": "user", "content": "review"}],
+            tools=[{"type": "web_search"}, function_tool],
+            tool_handlers={"lookup_value": lambda value: {"found": value}},
+            text_format={"format": {"type": "json_schema", "name": "review", "strict": True, "schema": schema}},
+            model="gemini-4-neon",
+            max_turns=1,
+            retries=0,
+        )
+
+    assert result == {"summary": "done"}
+    payloads = [c.kwargs["json"] for c in mock_post.call_args_list]
+    assert "responseMimeType" not in payloads[0]["generationConfig"]
+    assert "responseJsonSchema" not in payloads[0]["generationConfig"]
+    assert "JSON schema" in payloads[0]["systemInstruction"]["parts"][0]["text"]
+    assert payloads[0]["tools"] == [
+        {
+            "functionDeclarations": [
+                {
+                    "name": "lookup_value",
+                    "description": "Lookup a value.",
+                    "parametersJsonSchema": function_tool["parameters"],
+                }
+            ]
+        }
+    ]
+    assert [p["toolConfig"]["functionCallingConfig"]["mode"] for p in payloads] == ["AUTO", "NONE"]
+    assert payloads[1]["contents"][1] == tool_turn["candidates"][0]["content"]  # thoughtSignature preserved verbatim
+    assert len(payloads[1]["contents"][2]["parts"]) == 1  # strict 1:1 functionResponse parts (no sibling text part)
+    fn_resp = payloads[1]["contents"][2]["parts"][0]["functionResponse"]
+    assert fn_resp["id"] == "fc_1" and fn_resp["name"] == "lookup_value"
+    assert fn_resp["response"]["output"] == '{"found": "abc"}'
+    assert "used all available tool-calling steps" in fn_resp["response"]["note"]
+
+
+@patch("requests.post")
+def test_openai_compatible_chat_completions_and_tool_loop(mock_post):
+    """Custom OPENAI_BASE_URL routes to /chat/completions, injects JSON schema guidance, and preserves reasoning_content."""
+    tool_msg = {
+        "role": "assistant",
+        "content": None,
+        "reasoning_content": "checking value",
+        "tool_calls": [
+            {"id": "call_1", "type": "function", "function": {"name": "lookup_value", "arguments": '{"value": "abc"}'}}
+        ],
+    }
+    turn1 = {
+        "id": "chatcmpl-1",
+        "status": "ok",  # non-OpenAI proxies may include status; must not trigger OpenAI Responses polling
+        "choices": [{"message": tool_msg, "finish_reason": "tool_calls"}],
+        "usage": {"prompt_tokens": 1000, "prompt_cache_hit_tokens": 500, "completion_tokens": 20},
+    }
+    turn2 = {
+        "id": "chatcmpl-2",
+        "choices": [{"message": {"role": "assistant", "content": '{"summary": "done"}'}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 1200, "completion_tokens": 10},
+    }
+    responses = []
+    for body in (turn1, turn2):
+        r = MagicMock(status_code=200)
+        r.elapsed.total_seconds.return_value = 0.5
+        r.json.return_value = body
+        responses.append(r)
+    mock_post.side_effect = responses
+
+    function_tool = {
+        "type": "function",
+        "name": "lookup_value",
+        "description": "Lookup a value.",
+        "parameters": {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]},
+        "strict": True,
+    }
+    schema = {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]}
+
+    with patch("actions.utils.openai_utils.OPENAI_API_KEY", "ds-key"), patch(
+        "actions.utils.openai_utils.OPENAI_BASE_URL", "https://api.deepseek.com/v1/"
+    ):
+        result = get_agent_response(
+            [{"role": "system", "content": "Review."}, {"role": "user", "content": "review"}],
+            tools=[{"type": "web_search"}, function_tool],
+            tool_handlers={"lookup_value": lambda value: {"found": value}},
+            text_format={"format": {"type": "json_schema", "name": "review", "strict": True, "schema": schema}},
+            model="deepseek-flash",
+            max_turns=1,
+            retries=0,
+        )
+
+    assert result == {"summary": "done"}
+    assert mock_post.call_args_list[0].args[0] == "https://api.deepseek.com/v1/chat/completions"
+    payloads = [c.kwargs["json"] for c in mock_post.call_args_list]
+    assert payloads[0]["response_format"] == {"type": "json_object"}
+    assert "JSON schema" in payloads[0]["messages"][0]["content"]
+    assert payloads[0]["tools"] == [
+        {
+            "type": "function",
+            "function": {
+                "name": "lookup_value",
+                "description": "Lookup a value.",
+                "parameters": function_tool["parameters"],
+            },
+        }
+    ]
+    assert [p["tool_choice"] for p in payloads] == ["auto", "none"]
+    assert payloads[1]["messages"][2] == tool_msg  # reasoning_content and tool_calls preserved verbatim
+    assert payloads[1]["messages"][3] == {"role": "tool", "tool_call_id": "call_1", "content": '{"found": "abc"}'}
+
+    # OpenRouter prefixed Claude/Gemini model IDs still route to OPENAI_BASE_URL, and refusals report clearly
+    mock_post.reset_mock(side_effect=True)
+    mock_post.return_value = responses[1]
+    with patch("actions.utils.openai_utils.OPENAI_API_KEY", "or-key"), patch(
+        "actions.utils.openai_utils.OPENAI_BASE_URL", "https://openrouter.ai/api/v1"
+    ), patch("actions.utils.openai_utils.ANTHROPIC_API_KEY", None):
+        assert (
+            get_response([{"role": "user", "content": "Hi"}], model="anthropic/claude-opus-5-6", check_links=False)
+            == '{"summary": "done"}'
+        )
+    assert mock_post.call_args.args[0] == "https://openrouter.ai/api/v1/chat/completions"
+
+    refused = MagicMock(status_code=200)
+    refused.elapsed.total_seconds.return_value = 0.5
+    refused.json.return_value = {
+        "choices": [{"message": {"role": "assistant", "content": "", "refusal": "cannot"}, "finish_reason": "stop"}]
+    }
+    mock_post.return_value = refused
+    with patch("actions.utils.openai_utils.OPENAI_API_KEY", "ds-key"), patch(
+        "actions.utils.openai_utils.OPENAI_BASE_URL", "https://api.deepseek.com/v1"
+    ), pytest.raises(RuntimeError, match="stopped with refusal"):
+        get_response(
+            [{"role": "user", "content": "Hi"}],
+            text_format={"format": {"type": "json_schema", "name": "review", "strict": True, "schema": schema}},
+            model="deepseek-flash",
+            check_links=False,
+        )
+
+
+def test_should_skip_llm_accepts_gemini_key():
+    """Action.should_skip_llm allows runs configured with only GEMINI_API_KEY."""
+    from actions.utils.github_utils import Action
+
+    event = object.__new__(Action)
+    with patch("actions.utils.openai_utils.OPENAI_API_KEY", None), patch(
+        "actions.utils.openai_utils.ANTHROPIC_API_KEY", None
+    ):
+        with patch("actions.utils.openai_utils.GEMINI_API_KEY", None):
+            assert event.should_skip_llm() is True
+        with patch("actions.utils.openai_utils.GEMINI_API_KEY", "gem-key"):
+            assert event.should_skip_llm() is False
