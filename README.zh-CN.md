@@ -19,7 +19,7 @@
 <div align="center">
   <br>
   <a href="https://www.ultralytics.com/actions">
-    <img src="https://cdn.ul.run/i/805d5d39e1edc897a7b08995e95e31e4.avif" width="100%" alt="Ultralytics Actions">
+    <img src="https://cdn.ul.run/i/aea09c03d3c78839ecd9c0d7d9006842.avif" width="100%" alt="Ultralytics Actions">
   </a>
   <br>
 </div>
