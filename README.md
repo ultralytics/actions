@@ -16,6 +16,14 @@ Welcome to [Ultralytics Actions](https://github.com/ultralytics/actions) - a col
 [![Ultralytics Forums](https://img.shields.io/discourse/users?server=https%3A%2F%2Fcommunity.ultralytics.com&logo=discourse&label=Forums&color=blue)](https://community.ultralytics.com)
 [![Ultralytics Reddit](https://img.shields.io/reddit/subreddit-subscribers/ultralytics?style=flat&logo=reddit&logoColor=white&label=Reddit&color=blue)](https://reddit.com/r/ultralytics)
 
+<div align="center">
+  <br>
+  <a href="https://www.ultralytics.com/actions">
+    <img src="https://cdn.ul.run/i/805d5d39e1edc897a7b08995e95e31e4.avif" width="100%" alt="Ultralytics Actions">
+  </a>
+  <br>
+</div>
+
 ## 📦 Repository Contents
 
 This repository provides three main components:
