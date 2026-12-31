@@ -61,7 +61,10 @@ def _review_routes(routes, reviews):
                     {"id": 8, "user": {"login": "maintainer"}, "body": "Please keep y"},
                 ],
             ),
-            ("get", "repos/org/repo/issues/7/comments"): (200, [{"user": {"login": "contrib"}, "body": "Ready"}]),
+            ("get", "repos/org/repo/issues/7/comments"): (
+                200,
+                [{"user": {"login": "contrib"}, "author_association": "MEMBER", "body": "Ready"}],
+            ),
             ("get", f"repos/org/repo/contents/app.py?ref={HEAD}"): (200, "x = 1\ny = 3\nz = 4\n"),
             ("get", f"repos/org/repo/contents/module.wasm?ref={HEAD}"): (200, "\x00asm\x01\x00\x00\x00"),
             ("get", f"repos/org/repo/git/trees/{HEAD}?recursive=1"): (
@@ -167,14 +170,14 @@ def test_main_review_request_runs_agent_tools_and_posts_body_when_anchors_reject
 
     outputs = {o["call_id"]: o["output"] for o in post.call_args_list[1].kwargs["json"]["input"] if "call_id" in o}
     prompt = post.call_args_list[0].kwargs["json"]["input"][1]["content"]
-    assert "BODY:\nFixes y." in prompt and "@contrib: Ready" in prompt
+    assert "BODY:\nFixes y." in prompt and "@contrib (MEMBER): Ready" in prompt
     for text in (prompt, outputs["ci"]):
         assert "tests: FAILURE" in text and "app.py: y != 2" in text and "preview: PENDING" in text
     assert all(body["variables"]["sha"] == HEAD for _, url, body in calls if url == "graphql" and body["variables"])
     assert "### 5 older review(s) omitted for length" in prompt  # 2 beyond the review limit, 3 beyond the budget
     assert "### 2 older review(s) omitted for length" in outputs["c1"]  # the tool has a larger budget
     assert '"Retry loop is unbounded": Bounded by the deadline' in outputs["c1"]
-    assert "@maintainer" in outputs["c1"] and "### PR discussion comments\n@contrib: Ready" in outputs["c1"]
+    assert "@maintainer" in outputs["c1"] and "### PR discussion comments\n@contrib (MEMBER): Ready" in outputs["c1"]
     assert outputs["c2"] == "app.py:2-3\n    2: y = 3\n    3: z = 4"
     assert outputs["c3"] == "app.py has no lines in requested range 9-1."
     assert "is skipped because it is binary or too large." in outputs["c4"]
