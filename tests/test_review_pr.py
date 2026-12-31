@@ -45,7 +45,7 @@ def _function_call(call_id: str, name: str, **arguments) -> dict:
 def _review_routes(routes, reviews):
     """Register the GitHub routes a review of PR #7 touches."""
     pr = {"number": 7, "state": "open", "title": "Fix y", "body": "Fixes y.", "user": {"login": "contrib"}}
-    pr.update(base={"sha": "base"}, head={"sha": HEAD, "repo": {"full_name": "org/repo"}})
+    pr.update(base={"sha": "base"}, head={"sha": HEAD, "repo": {"full_name": "org/repo"}}, comments=1)
     routes.update(
         {
             ("post", "graphql"): (200, {"data": {"viewer": {"login": "bot"}}}),
@@ -104,6 +104,12 @@ def test_main_review_request_runs_agent_tools_and_posts_body_when_anchors_reject
         for i in range(1, 8)
     ]
     pr = _review_routes(routes, prior)
+    checks = [
+        {"name": "tests", "conclusion": "FAILURE", "annotations": {"nodes": [{"path": "app.py", "message": "y != 2"}]}},
+        {"name": "preview", "state": "PENDING"},
+    ]
+    rollup = {"state": "FAILURE", "contexts": {"nodes": checks, "totalCount": len(checks)}}
+    routes["post", "graphql"][1]["data"]["repository"] = {"object": {"statusCheckRollup": rollup}}
     comment = {"file": "app.py", "side": "RIGHT", "severity": "MEDIUM", "start_line": None, "suggestion": None}
     findings = [
         {**comment, "line": 3, "start_line": 2, "message": "multi-line fix", "suggestion": "z = 5\nw = 6"},
@@ -160,6 +166,9 @@ def test_main_review_request_runs_agent_tools_and_posts_body_when_anchors_reject
 
     outputs = {o["call_id"]: o["output"] for o in post.call_args_list[1].kwargs["json"]["input"] if "call_id" in o}
     prompt = post.call_args_list[0].kwargs["json"]["input"][1]["content"]
+    assert "BODY:\nFixes y." in prompt and "@contrib: Ready" in prompt
+    assert "tests: FAILURE" in prompt and "app.py: y != 2" in prompt and "preview: PENDING" in prompt
+    assert all(body["variables"]["sha"] == HEAD for _, url, body in calls if url == "graphql" and body["variables"])
     assert "### 5 older review(s) omitted for length" in prompt  # 2 beyond the review limit, 3 beyond the budget
     assert "### 2 older review(s) omitted for length" in outputs["c1"]  # the tool has a larger budget
     assert '"Retry loop is unbounded": Bounded by the deadline' in outputs["c1"]
