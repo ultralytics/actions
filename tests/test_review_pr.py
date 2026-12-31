@@ -230,7 +230,7 @@ def test_review_api_failure_posts_error_summary(github_api, monkeypatch):
 
     assert sleep.call_args_list[-1].args == (1,)  # one server-error retry before the 400
     (review,) = [body for method, url, body in calls if (method, url) == ("post", "repos/org/repo/pulls/7/reviews")]
-    assert review["event"] == "COMMENT" and "`HTTPError`" in review["body"] and "bad tool schema" in review["body"]
+    assert review["event"] == "COMMENT" and "`HTTPError`" in review["body"] and "bad tool schema" not in review["body"]
 
 
 @pytest.mark.parametrize(

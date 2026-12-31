@@ -310,15 +310,17 @@ def test_post_review_summary_numbers_reviews_and_logs_findings():
     assert event.post.call_args.kwargs["json"]["body"].startswith(f"{review_pr.REVIEW_MARKER}\n")  # first: no number
 
     comment = {"file": "a.py", "line": 3, "side": "RIGHT", "severity": "HIGH", "message": "retry loop never exits"}
-    review_pr.post_review_summary(event, {"head_sha": "abc", "summary": "Fix", "comments": [comment]}, 3)
+    review_pr.post_review_summary(
+        event, {"head_sha": "abc", "summary": "Fix", "comments": [comment]}, {"total_reviews": 2}
+    )
 
     body = event.post.call_args.kwargs["json"]["body"]
     assert body.startswith(f"{review_pr.REVIEW_MARKER} 3")
     assert "**HIGH** `a.py:3` retry loop never exits" in body
 
 
-def test_clear_previous_review_captures_history_and_defers_inline_comment_deletion():
-    """Test replacement reviews capture prior context, invalidate bot decisions, and remove only bot inline comments."""
+def test_load_review_history():
+    """Test loading a review keeps decisions intact and preserves threads with replies."""
     event = MagicMock()
     event.repository = "org/repo"
     event.pr = {"number": 7}
@@ -382,10 +384,10 @@ def test_clear_previous_review_captures_history_and_defers_inline_comment_deleti
         [],
     ]
 
-    history, stale_comments = review_pr.clear_previous_review(event)
+    history = review_pr.load_review_history(event)
 
     assert [r["number"] for r in history["reviews"]] == [1, 2]
-    assert history["reviews"][1]["commit"] == "b" * 7
+    assert history["reviews"][1]["commit"] == "b" * 40
     assert history["reviews"][1]["body"] == "Bound is correct now"
     assert history["replies"] == [
         '- a.py:3 @human (MEMBER) on "⚠️ **HIGH**: retry loop never exits": intentional, the caller times out'
@@ -394,13 +396,9 @@ def test_clear_previous_review_captures_history_and_defers_inline_comment_deleti
         "- review (APPROVED) @human (NONE): Human review",
         "- b.py:9 @human (NONE): unrelated comment on someone else's review",
     ]
-    assert stale_comments == ["https://api.github.com/repos/org/repo/pulls/comments/10"]  # replied #4 preserved
-    event.put.assert_called_once_with(
-        "https://api.github.com/repos/org/repo/pulls/7/reviews/1/dismissals",
-        json={"message": "Superseded by new review"},
-        hard=True,
-    )
-    event.delete.assert_not_called()  # deleted by run_review only after the new review posts
+    assert [c["id"] for c in history["unreplied"]] == [10]
+    event.put.assert_not_called()
+    event.delete.assert_not_called()
 
 
 def test_incomplete_review_evidence_cannot_approve():
@@ -439,7 +437,18 @@ def test_incomplete_review_evidence_cannot_approve():
 
     # A clean review approves a same-repository PR but only comments on a fork PR, whose premise a maintainer judges
     event.get_pr_head_sha.return_value = "abc"
-    clean = {"head_sha": "abc", "summary": "LGTM", "comments": [], "diff_files": {"a": {}}}
+    clean = {"head_sha": "abc", "summary": "LGTM", "approve": True, "comments": [], "diff_files": {"a": {}}}
+    history = {"reviews": [{"id": 8, "commit": "abc", "state": "APPROVED"}], "total_reviews": 1}
+    review_pr.post_review_summary(event, clean, history)
+    assert event.post.call_args.kwargs["json"]["event"] == "COMMENT"
+    event.put.assert_not_called()
+    review_pr.post_review_summary(event, dict(clean, approve=False, summary="Contract failed"), history)
+    assert event.post.call_args.kwargs["json"]["event"] == "COMMENT"
+    event.put.assert_called_once_with(
+        "https://api.github.com/repos/org/repo/pulls/7/reviews/8/dismissals",
+        json={"message": "Superseded by new review"},
+        hard=True,
+    )
     for head_repo, expected in (("org/repo", "APPROVE"), ("fork/repo", "COMMENT")):
         event.pr = {"number": 7, "head": {"repo": {"full_name": head_repo}}}
         review_pr.post_review_summary(event, clean)
@@ -587,11 +596,11 @@ def test_main_pr_open_summarizes_labels_greets_and_reviews(github_api, monkeypat
         ),
     ]
     assert [(method, url) for method, url, _ in writes[3:]] == [
-        ("put", "repos/org/repo/pulls/7/reviews/1/dismissals"),  # stale-head approval dismissed before generating
         ("post", "repos/org/repo/pulls/7/reviews"),
-        ("delete", "repos/org/repo/pulls/comments/4"),  # old inline comments go only after the new review posts
+        ("put", "repos/org/repo/pulls/7/reviews/1/dismissals"),
+        ("delete", "repos/org/repo/pulls/comments/4"),
     ]
-    review = writes[4][2]
+    review = writes[3][2]
     assert review["event"] == "COMMENT" and review["commit_id"] == head
     assert review["body"].startswith(f"{review_pr.REVIEW_MARKER} 2")
     assert [(c["path"], c["line"], c["side"]) for c in review["comments"]] == [
