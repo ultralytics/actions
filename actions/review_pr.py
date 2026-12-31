@@ -701,8 +701,7 @@ def generate_pr_review(
         "against the exact registry entry, resolver or install logs. An older search result proves nothing.\n"
         "- For other external claims, use web search to verify current official documentation or read the exact "
         "upstream source. Omit unverified claims.\n"
-        "- Batch independent tool calls to stay within the review budget and never quote large tool output back. If bash is "
-        "available, run focused checks first and use short timeouts for registry lookups.\n\n"
+        "- Batch independent tool calls to stay within the review budget and never quote large tool output back.\n\n"
     )
 
     continuity_section = ""
