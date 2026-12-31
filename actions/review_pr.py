@@ -110,6 +110,18 @@ def _clip(text: str, limit: int | None) -> str:
     return text if not limit or len(text) <= limit else f"{text[: limit - 1].rstrip()}…"
 
 
+def _byline(item: dict) -> str:
+    """Attribute a PR, review or comment using GitHub's metadata."""
+    login = (item.get("user") or {}).get("login") or "ghost"
+    date = item.get("submitted_at") or item.get("created_at")
+    author = f"@{login} ({item.get('author_association') or 'NONE'})"
+    if date:
+        author += f" {date}"
+    if (updated := item.get("updated_at")) and updated != date:
+        author += f" (updated {updated})"
+    return author
+
+
 def _build_review_history(
     reviews: list[dict], comments: list[dict], bot_username: str | None, other_reviews: list[dict] | None = None
 ) -> tuple[dict, set]:
@@ -125,6 +137,8 @@ def _build_review_history(
             {
                 "number": num,
                 "commit": (review.get("commit_id") or "")[:7],
+                "by": _byline(review),
+                "state": review.get("state"),
                 "body": body.split("<details><summary>📋 Skipped")[0].strip(),
             }
         )
@@ -133,21 +147,17 @@ def _build_review_history(
     for review in other_reviews or []:
         login = (review.get("user") or {}).get("login")
         body = (review.get("body") or "").strip()
-        if body and (not bot_username or login != bot_username):
-            assoc = review.get("author_association") or "NONE"
-            others.append(
-                (
-                    review.get("submitted_at") or "",
-                    f"- review ({review.get('state') or 'COMMENTED'}) @{login or 'ghost'} ({assoc}): {body}",
-                )
-            )
+        state = review.get("state") or "COMMENTED"
+        if (body or state in {"APPROVED", "CHANGES_REQUESTED"}) and (not bot_username or login != bot_username):
+            entry = f"- review ({state}) {_byline(review)}"
+            others.append((review.get("submitted_at") or "", f"{entry}: {body}" if body else entry))
     for comment in comments:
         login = (comment.get("user") or {}).get("login")
         if bot_username and login == bot_username:
             continue
         parent = parents.get(comment.get("in_reply_to_id")) or {}
         line = comment.get("line") or comment.get("original_line") or 0
-        entry = f"- {comment.get('path')}:{line} @{login or 'ghost'} ({comment.get('author_association') or 'NONE'})"
+        entry = f"- {comment.get('path')}:{line} {_byline(comment)}"
         body = (comment.get("body") or "").strip()
         if parent.get("pull_request_review_id") in owned_ids:  # a reply to one of our own findings
             replied_ids.add(parent["id"])
@@ -193,7 +203,7 @@ def _format_review_history(
     rev_budget = budget - sec_reserve if budget else None
     rendered = []
     for r in shown:
-        heading = f"### Review {r['number']} (commit {r['commit']})\n"
+        heading = f"### Review {r['number']} (commit {r['commit']}, {r['state']}) {r['by']}\n"
         body_limit = max(1, rev_budget - len(heading)) if rev_budget is not None else None
         review_clip = min(clip, body_limit) if (clip and body_limit) else (clip or body_limit)
         rendered.append(f"{heading}{_clip(r['body'], review_clip)}")
@@ -647,8 +657,10 @@ def generate_pr_review(
     history = _format_review_history(
         review_history, limit=MAX_HISTORY_REVIEWS, clip=MAX_HISTORY_ITEM_CHARS, budget=MAX_HISTORY_CHARS
     )
+    pr = event.pr if event else {}
+    source = f"PR #{pr['number']} by {_byline(pr)} at commit {head_sha}\n" if pr else ""
     context = (
-        f"TITLE:\n{pr_title}\n\nBODY:\n{remove_html_comments(pr_description or '')}\n\n"
+        f"{source}TITLE:\n{pr_title}\n\nBODY:\n{remove_html_comments(pr_description or '')}\n\n"
         f"{history}\n\n{_review_checks(event, head_sha, MAX_HISTORY_CHARS)}\n\n{guidelines_section}"
     )
     diff_budget = max(1000, REVIEW_PROMPT_CHARS - len(context))
@@ -762,11 +774,6 @@ def generate_pr_review(
             ),
         },
     ]
-
-    # Debug output for ultralytics/actions repo
-    if repository == "ultralytics/actions":
-        print(f"\nSystem prompt ({len(messages[0]['content'])} chars):\n{messages[0]['content']}\n")
-        print(f"\nUser prompt ({len(messages[1]['content'])} chars):\n{messages[1]['content']}\n")
 
     try:
         comment_props = {
@@ -906,8 +913,7 @@ def clear_previous_review(event: Action) -> tuple[dict, list[str]]:
     comments = event.paginate(f"{GITHUB_API_URL}/repos/{event.repository}/pulls/{pr_number}/comments", hard=True)
     history, replied = _build_review_history(owned, comments, bot_username, reviews)
     history["discussion"] = [
-        f"@{(c.get('user') or {}).get('login') or 'ghost'} ({c.get('author_association') or 'NONE'}): "
-        f"{_clip((c.get('body') or '').strip(), 2000)}"
+        f"{_byline(c)}: {_clip((c.get('body') or '').strip(), 2000)}"
         for c in event.paginate(f"{GITHUB_API_URL}/repos/{event.repository}/issues/{pr_number}/comments", hard=True)
     ]
     owned_ids = {r["id"] for r in owned}

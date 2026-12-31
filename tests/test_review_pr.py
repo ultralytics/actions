@@ -45,7 +45,9 @@ def _function_call(call_id: str, name: str, **arguments) -> dict:
 def _review_routes(routes, reviews):
     """Register the GitHub routes a review of PR #7 touches."""
     pr = {"number": 7, "state": "open", "title": "Fix y", "body": "Fixes y.", "user": {"login": "contrib"}}
-    pr.update(base={"sha": "base"}, head={"sha": HEAD, "repo": {"full_name": "org/repo"}})
+    pr.update(
+        base={"sha": "base"}, head={"sha": HEAD, "repo": {"full_name": "org/repo"}}, created_at="2026-03-01T10:00:00Z"
+    )
     routes.update(
         {
             ("post", "graphql"): (200, {"data": {"viewer": {"login": "bot"}}}),
@@ -64,7 +66,12 @@ def _review_routes(routes, reviews):
             ("get", "repos/org/repo/issues/7/comments"): (
                 200,
                 [
-                    {"user": {"login": "contrib"}, "author_association": "MEMBER", "body": "Ready"},
+                    {
+                        "user": {"login": "contrib"},
+                        "author_association": "MEMBER",
+                        "created_at": "2026-03-01T11:00:00Z",
+                        "body": "Ready",
+                    },
                     {"user": {"login": "ci"}, "body": "report" * 10000},
                 ],
             ),
@@ -104,6 +111,7 @@ def test_main_review_request_runs_agent_tools_and_posts_body_when_anchors_reject
             "id": i,
             "state": "COMMENTED",
             "commit_id": "a" * 40,
+            "submitted_at": "2026-03-01T10:30:00Z",
             "user": {"login": "bot"},
             "body": f"{marker} {i}\n\n{log}",
         }
@@ -173,14 +181,17 @@ def test_main_review_request_runs_agent_tools_and_posts_body_when_anchors_reject
 
     outputs = {o["call_id"]: o["output"] for o in post.call_args_list[1].kwargs["json"]["input"] if "call_id" in o}
     prompt = post.call_args_list[0].kwargs["json"]["input"][1]["content"]
-    assert "BODY:\nFixes y." in prompt and "@contrib (MEMBER): Ready" in prompt
+    assert "PR #7 by @contrib (NONE) 2026-03-01T10:00:00Z" in prompt and "BODY:\nFixes y." in prompt
+    for text in (prompt, outputs["c1"]):
+        assert "@contrib (MEMBER) 2026-03-01T11:00:00Z: Ready" in text
+        assert "Review 7 (commit aaaaaaa, COMMENTED) @bot (NONE) 2026-03-01T10:30:00Z" in text
     for text in (prompt, outputs["ci"]):
         assert "tests: FAILURE" in text and "app.py: y != 2" in text and "preview: PENDING" in text
     assert all(body["variables"]["sha"] == HEAD for _, url, body in calls if url == "graphql" and body["variables"])
     assert "### 5 older review(s) omitted for length" in prompt  # 2 beyond the review limit, 3 beyond the budget
     assert "### 2 older review(s) omitted for length" in outputs["c1"]  # the tool has a larger budget
     assert '"Retry loop is unbounded": Bounded by the deadline' in outputs["c1"]
-    assert "@maintainer" in outputs["c1"] and "### PR discussion comments\n@contrib (MEMBER): Ready" in outputs["c1"]
+    assert "@maintainer" in outputs["c1"] and "### PR discussion comments" in outputs["c1"]
     assert outputs["c2"] == "app.py:2-3\n    2: y = 3\n    3: z = 4"
     assert outputs["c3"] == "app.py has no lines in requested range 9-1."
     assert "is skipped because it is binary or too large." in outputs["c4"]
