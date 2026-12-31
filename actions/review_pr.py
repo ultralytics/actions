@@ -734,7 +734,7 @@ def generate_pr_review(
         "WHEN NOT TO COMMENT:\n"
         "- Style/formatting (handled by ruff/prettier)\n"
         "- Minor naming preferences\n"
-        "- Generic best practices, defensive guards for impossible states, or 'consider using X' without a concrete defect\n"
+        "- Generic best practices, hypothetical future changes, defensive guards for impossible states, or 'consider using X' without a concrete defect\n"
         "- Missing tests unless a high-risk regression path is uncovered and existing coverage does not exercise it\n"
         "- Issues in unchanged context lines\n\n"
         f"{visibility_section}"
@@ -742,7 +742,7 @@ def generate_pr_review(
         "QUALITY OVER QUANTITY:\n"
         "- Zero comments is valid for clean PRs: never invent an issue, never withhold an evidence-backed one\n"
         "- Before commenting, trace the changed value or control flow through its owner, callers, and tests; use repository tools when the diff alone cannot prove the claim\n"
-        "- Give the trigger, impact and smallest fix at the source. When proposing a fix, reuse existing logic and remove any copy it would leave behind.\n"
+        "- State the trigger, impact and smallest fix at the source once. Keep findings concise without dropping reproduction steps. Reuse existing logic and remove any copy the fix would leave behind.\n"
         "- Severity: CRITICAL enables compromise or broad irreversible loss; HIGH breaks a core path or loses data; MEDIUM breaks a realistic edge path; LOW is a bounded defect; SUGGESTION is optional and non-blocking\n"
         "- Combine related issues into one comment. Keep optional simplifications inline. Never recommend closing a clean PR.\n"
         f"- Hard cap: {MAX_REVIEW_COMMENTS} comments maximum\n\n"
@@ -803,9 +803,10 @@ def generate_pr_review(
                     "description": (
                         "Give the verdict and decisive evidence in one or two short sentences. On "
                         "recheck, lead with what changed or still blocks merge. Explain any reversal with fresh "
-                        "evidence. Cite earlier reviews only by their supplied URLs. Keep fixes inline when possible. "
-                        "Distinguish local results from CI. Omit test inventories and gaps unless they affect the "
-                        "verdict. Never claim checks you did not run or observe."
+                        "evidence. Cite earlier reviews only by their supplied URLs. Keep finding details and fixes "
+                        "inline when possible. Distinguish local results from CI. Note demonstrated gaps in coverage of "
+                        "the deciding case. Omit test inventories and unrelated gaps. Never claim "
+                        "checks you did not run or observe."
                     ),
                 },
                 "approve": {

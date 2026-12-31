@@ -104,19 +104,20 @@ class Action:
             time.sleep(delay)
         expected = expected_status or self._default_status[method]
         status_expected = r.status_code in expected
-        success = status_expected and r.status_code < 400
 
         if self.verbose:
             elapsed = r.elapsed.total_seconds()
-            print(f"{'✓' if success else '✗'} {method.upper()} {url} → {r.status_code} ({elapsed:.1f}s)", flush=True)
+            icon, label = ("ℹ", "Response") if status_expected else ("✗", "❌ Error")
+            success = status_expected and r.status_code < 400
+            print(f"{'✓' if success else icon} {method.upper()} {url} → {r.status_code} ({elapsed:.1f}s)", flush=True)
             if not success:
                 try:
                     error_data = r.json()
-                    print(f"  ❌ Error: {error_data.get('message', 'Unknown error')}")
+                    print(f"  {label}: {error_data.get('message', 'No message')}")
                     if errors := error_data.get("errors"):
                         print(f"  Details: {errors}")
                 except Exception:
-                    print(f"  ❌ Error: {r.text[:1000]}")
+                    print(f"  {label}: {r.text[:1000]}")
 
         if not status_expected and hard:
             r.raise_for_status()
@@ -183,7 +184,8 @@ class Action:
             for k in ("comment", "issue", "pull_request", "discussion")
         ):
             return True
-        return self.get(f"{GITHUB_API_URL}/orgs/{self.owner}/members/{username}").status_code == 204
+        url = f"{GITHUB_API_URL}/orgs/{self.owner}/members/{username}"
+        return self.get(url, expected_status=[204, 404]).status_code == 204
 
     def should_skip_pr_author(self) -> bool:
         """Checks if PR should be skipped based on author (self-authored or bot PRs)."""
