@@ -80,18 +80,9 @@ def test_get_event_content_pr():
 @patch("actions.first_interaction.get_pr_open_response")
 @patch("actions.first_interaction.get_event_content")
 @patch("actions.first_interaction.Action")
-@pytest.mark.parametrize(
-    ("body", "needs_summary"),
-    [
-        ("PR description\n\nDeleted: superseded registry entries.", False),
-        ("a" * 30, False),
-        ("a" * 29, True),
-        ("a " * 19 + "a", True),
-        ("", True),
-    ],
-)
-def test_open_pr_review_description(mock_action, mock_content, mock_response, mock_review, body, needs_summary):
-    """Test automatic reviews use the best available author and generated description context."""
+@pytest.mark.parametrize("body", ["PR description\n\nDeleted: superseded registry entries.", ""])
+def test_open_pr_review_description(mock_action, mock_content, mock_response, mock_review, body):
+    """Test automatic reviews run with the author's body, parallel for members and after label checks for outsiders."""
     mock_content.return_value = (456, "node456", "Old title", "Old body", "testuser", "pull request", "opened")
     mock_response.return_value = {"summary": "Generated summary", "labels": []}
     event = mock_action.return_value
@@ -103,14 +94,13 @@ def test_open_pr_review_description(mock_action, mock_content, mock_response, mo
 
     first_interaction.main()
 
-    summary = event.update_pr_description.call_args.args[1]
-    mock_review.assert_called_once_with(event, "Test PR", f"{body}\n\n{summary}".lstrip() if needs_summary else body)
+    mock_review.assert_called_once_with(event, "Test PR", body)
 
     mock_review.reset_mock()
     mock_response.side_effect = RuntimeError("summary failed")
     with pytest.raises(RuntimeError, match="summary failed"):
         first_interaction.main()
-    assert mock_review.called != needs_summary  # only a review that needs no summary runs without one
+    mock_review.assert_called_once_with(event, "Test PR", body)  # member reviews run in parallel with summary
 
     mock_response.side_effect = None
     mock_response.return_value["labels"] = ["Alert"]
@@ -181,7 +171,10 @@ def test_generate_pr_review_uses_synchronous_response(
 +old = False
 """
 
-    review = review_pr.generate_pr_review("ultralytics/actions", (diff, []), "Test PR", "", event=mock_event)
+    body_with_summary = f"Author notes.\n\n## 🛠️ PR Summary\n\n{first_interaction.ACTIONS_CREDIT}\n\nStale summary"
+    review = review_pr.generate_pr_review(
+        "ultralytics/actions", (diff, []), "Test PR", body_with_summary, event=mock_event
+    )
 
     assert review["summary"] == "LGTM"
     mock_get_agent_response.assert_called_once()
@@ -195,19 +188,19 @@ def test_generate_pr_review_uses_synchronous_response(
         "read_ci",
         "read_diff",
         "read_file",
-        "read_pr_conversation",
         "search_repo",
     }
     assert kwargs["max_turns"] == review_pr.MAX_AGENT_TURNS
     assert kwargs["max_cost"] == review_pr.REVIEW_COST_SOFT_LIMIT
     assert kwargs["reasoning_effort"] == "high"
-    assert "FULL FILE CONTENTS" not in mock_get_agent_response.call_args.args[0][1]["content"]
-    assert "CI for headsha is unavailable" in mock_get_agent_response.call_args.args[0][1]["content"]
-    assert (
-        "Do not flag package or version availability based on web search"
-        in mock_get_agent_response.call_args.args[0][0]["content"]
-    )
-    assert "Never approve any added file larger than 1 MB" in mock_get_agent_response.call_args.args[0][0]["content"]
+    user_prompt = mock_get_agent_response.call_args.args[0][1]["content"]
+    assert "Author notes." in user_prompt and "Stale summary" not in user_prompt
+    assert "FULL FILE CONTENTS" not in user_prompt
+    assert "CI for headsha is unavailable" in user_prompt
+    system_prompt = mock_get_agent_response.call_args.args[0][0]["content"]
+    assert "read_pr_conversation" not in system_prompt
+    assert "Do not flag package or version availability based on web search" in system_prompt
+    assert "Never approve any added file larger than 1 MB" in system_prompt
 
 
 def test_review_agent_search_scans_local_checkout_only(tmp_path, monkeypatch):
@@ -515,11 +508,14 @@ def test_review_agent_tools_read_pr_head_via_api(tmp_path, monkeypatch):
 
 @patch("actions.review_pr._fetch_head_file")
 def test_get_repo_guidelines_fetches_pr_head(mock_fetch):
-    """Test guidelines are fetched from the PR head via the GitHub API."""
-    mock_fetch.side_effect = lambda event, sha, path: "Be nice" if path == "AGENTS.md" else None
+    """Test guidelines prefer an agent file over CONTRIBUTING.md and fall back only when neither agent file exists."""
+    files = {"AGENTS.md": "Be nice", "CONTRIBUTING.md": "Onboarding"}
+    mock_fetch.side_effect = lambda event, sha, path: files.get(path)
     section = review_pr.get_repo_guidelines("gpt-5.6-sol", event=MagicMock(), head_sha="abc")
-    assert "AGENTS.md" in section and "Be nice" in section
-    assert "CONTRIBUTING.md" not in section
+    assert "AGENTS.md" in section and "Be nice" in section and "CONTRIBUTING.md" not in section
+    files.pop("AGENTS.md")
+    fallback = review_pr.get_repo_guidelines("gpt-5.6-sol", event=MagicMock(), head_sha="abc")
+    assert "CONTRIBUTING.md" in fallback and "Onboarding" in fallback
     assert review_pr.get_repo_guidelines("gpt-5.6-sol", event=None, head_sha="abc") == ""
 
 

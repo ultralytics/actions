@@ -292,33 +292,57 @@ def test_review_without_text_changes_skips_the_model(diff, summary):
     agent.assert_not_called()
 
 
-def test_discussion_body_summarizes_vercel_previews():
-    """Test Vercel `[vc]` comments become compact preview URLs while spoofs and malformed payloads stay safe."""
-    vc_payload = {
-        "projects": [
-            {"name": "www", "nextCommitStatus": "DEPLOYED", "previewUrl": "www-git-pr.vercel.app"},
-            {"name": "alpha", "nextCommitStatus": "DEPLOYED", "previewUrl": "https://alpha-git-pr.vercel.app"},
-            {"name": "docs", "nextCommitStatus": "BUILDING", "previewUrl": "stale-docs.vercel.app"},
-            {"name": "portal", "nextCommitStatus": "SKIPPED", "previewUrl": ""},
-        ]
-    }
-    encoded = base64.b64encode(json.dumps(vc_payload).encode()).decode()
-    body = f"[vc]: #hash=:{encoded}\n{'x' * 5000}"
+def test_discussion_body_filters_boilerplate_and_compacts_bot_reports():
+    """Test discussion filtering decodes Vercel, strips Codecov boilerplate, and drops welcome and CLA noise."""
+    projects = [
+        {"name": "www", "nextCommitStatus": "DEPLOYED", "previewUrl": "www-git-pr.vercel.app"},
+        {"name": "docs", "nextCommitStatus": "PENDING", "previewUrl": "docs-git-pr.vercel.app"},
+    ]
+    metadata = base64.b64encode(json.dumps({"projects": projects}).encode()).decode()
+    body = f"[vc]: #hash=:{metadata}\nVisible"
+    vercel = {"login": "vercel[bot]"}
 
-    summary = review_pr._discussion_body({"user": {"login": "vercel[bot]"}, "body": body})
-    assert summary == (
-        "Vercel previews:\n"
-        "- alpha: DEPLOYED https://alpha-git-pr.vercel.app\n"
-        "- docs: BUILDING\n"
-        "- portal: SKIPPED\n"
-        "- www: DEPLOYED https://www-git-pr.vercel.app"
-    )
-    assert "[vc]:" not in summary
+    summary = review_pr._discussion_body({"user": vercel, "body": body})
+    assert summary.splitlines()[1:] == ["- www: DEPLOYED https://www-git-pr.vercel.app", "- docs: PENDING"]
+    assert review_pr._discussion_body({"user": {"login": "contributor"}, "body": body}) == body
+    for bad in ("!!!", "e30=", "W10=", "eyJwcm9qZWN0cyI6IFsxXX0="):  # not JSON, {}, [], {"projects": [1]}
+        assert review_pr._discussion_body({"user": vercel, "body": f"[vc]: #hash=:{bad}\nVisible"}) == "Visible"
 
-    # A human comment with `[vc]: #` must not be parsed as Vercel metadata.
-    assert review_pr._discussion_body({"user": {"login": "contrib"}, "body": body}).startswith("[vc]: #hash=:")
-    # Malformed `[vc]` metadata from vercel[bot] falls back to the visible body without the hidden line.
+    # Welcome greeting, CLA status/signatures, and empty/covered Codecov reports are dropped; real notes stay
+    bot = {"login": "bot"}
+    welcome = "👋 Hello @user, thank you for submitting a `o/r` 🚀 PR! This automated message confirms your contribution was received."
+    assert review_pr._discussion_body({"user": bot, "body": welcome}, "bot") == ""
+    assert review_pr._discussion_body({"user": bot, "body": "Deployed from abc1234"}, "bot") == "Deployed from abc1234"
     assert (
-        review_pr._discussion_body({"user": {"login": "vercel[bot]"}, "body": "[vc]: #bad:!!!\nVisible"}) == "Visible"
+        review_pr._discussion_body({"user": {"login": "github-actions[bot]"}, "body": "<!-- ultralytics-cla -->\nAll"})
+        == ""
     )
-    assert review_pr._discussion_body({"user": {"login": "bot"}, "body": "<!-- hidden -->\nShown"}) == "Shown"
+    assert (
+        review_pr._discussion_body(
+            {"user": {"login": "contrib"}, "body": "**I have read the CLA Document and I sign the CLA** ✅"}
+        )
+        == ""
+    )
+    mixed = "I have read the CLA Document and I sign the CLA\n\nAlso fixed the retry race."
+    assert review_pr._discussion_body({"user": {"login": "contrib"}, "body": mixed}) == mixed
+    codecov = {"login": "codecov[bot]"}
+    assert (
+        review_pr._discussion_body(
+            {
+                "user": codecov,
+                "body": "## [Codecov](https://app.codecov.io/x) Report\nAll modified and coverable lines are covered.",
+            }
+        )
+        == ""
+    )
+    assert (
+        review_pr._discussion_body({"user": codecov, "body": "The author is not an activated member on Codecov."}) == ""
+    )
+    missing = (
+        "## [Codecov](https://app.codecov.io/pr/1?utm_source=github) Report\n"
+        "| [a.py](https://app.codecov.io/a) | 50% | [2 Missing](https://app.codecov.io/m) |\n\n"
+        ":loudspeaker: Thoughts on this report? [Let us know!](https://github.com/codecov/feedback)"
+    )
+    assert review_pr._discussion_body({"user": codecov, "body": missing}) == (
+        "## Codecov Report\n| a.py | 50% | 2 Missing |"
+    )
