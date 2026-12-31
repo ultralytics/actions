@@ -907,7 +907,7 @@ def clear_previous_review(event: Action) -> tuple[dict, list[str]]:
     history, replied = _build_review_history(owned, comments, bot_username, reviews)
     history["discussion"] = [
         f"@{(c.get('user') or {}).get('login') or 'ghost'} ({c.get('author_association') or 'NONE'}): "
-        f"{(c.get('body') or '').strip()}"
+        f"{_clip((c.get('body') or '').strip(), 2000)}"
         for c in event.paginate(f"{GITHUB_API_URL}/repos/{event.repository}/issues/{pr_number}/comments", hard=True)
     ]
     owned_ids = {r["id"] for r in owned}

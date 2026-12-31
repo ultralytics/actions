@@ -63,7 +63,10 @@ def _review_routes(routes, reviews):
             ),
             ("get", "repos/org/repo/issues/7/comments"): (
                 200,
-                [{"user": {"login": "contrib"}, "author_association": "MEMBER", "body": "Ready"}],
+                [
+                    {"user": {"login": "contrib"}, "author_association": "MEMBER", "body": "Ready"},
+                    {"user": {"login": "ci"}, "body": "report" * 10000},
+                ],
             ),
             ("get", f"repos/org/repo/contents/app.py?ref={HEAD}"): (200, "x = 1\ny = 3\nz = 4\n"),
             ("get", f"repos/org/repo/contents/module.wasm?ref={HEAD}"): (200, "\x00asm\x01\x00\x00\x00"),
