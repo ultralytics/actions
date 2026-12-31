@@ -4,6 +4,7 @@ import subprocess
 from unittest.mock import MagicMock, call, patch
 
 import pytest
+import requests
 
 from actions import first_interaction, review_pr
 from actions.first_interaction import get_event_content, get_first_interaction_response, get_pr_first_comment_template
@@ -94,13 +95,13 @@ def test_get_event_content_pr():
 )
 def test_open_pr_review_description(mock_action, mock_content, mock_response, mock_review, body, expected):
     """Test automatic reviews use the best available author and generated description context."""
-    mock_content.return_value = (456, "node456", "Test PR", body, "testuser", "pull request", "opened")
+    mock_content.return_value = (456, "node456", "Old title", "Old body", "testuser", "pull request", "opened")
     mock_response.return_value = {"summary": "Generated summary", "labels": []}
     event = mock_action.return_value
     event.should_skip_llm.return_value = False
     event.should_skip_pr_author.return_value = False
     event.paginate.return_value = []
-    event.pr = {"body": body, "state": "open"}
+    event.pr = {"title": "Test PR", "body": body, "state": "open"}
     event.get_pr_diff.return_value = ("diff", [])
 
     first_interaction.main()
@@ -170,6 +171,7 @@ def test_generate_pr_review_uses_synchronous_response(
     mock_event = MagicMock()
     mock_event.repository = "ultralytics/actions"
     mock_event.pr = {"number": 1, "head": {"sha": "headsha"}}
+    mock_event.graphql_request.side_effect = requests.ReadTimeout
     api_response = MagicMock(status_code=200, text="")
     api_response.json.return_value = {"head": {"sha": "headsha"}}
     mock_event.get.return_value = api_response
@@ -192,6 +194,7 @@ def test_generate_pr_review_uses_synchronous_response(
     assert {tool.get("name") for tool in kwargs["tools"] if tool.get("type") == "function"} == {
         "list_changed_files",
         "list_files",
+        "read_ci",
         "read_diff",
         "read_file",
         "read_pr_conversation",
@@ -201,6 +204,7 @@ def test_generate_pr_review_uses_synchronous_response(
     assert kwargs["max_cost"] == review_pr.REVIEW_COST_SOFT_LIMIT
     assert kwargs["reasoning_effort"] == "high"
     assert "FULL FILE CONTENTS" not in mock_get_agent_response.call_args.args[0][1]["content"]
+    assert "CI for headsha is unavailable" in mock_get_agent_response.call_args.args[0][1]["content"]
     assert (
         "Do not flag package or version availability based on web search"
         in mock_get_agent_response.call_args.args[0][0]["content"]
@@ -375,6 +379,7 @@ def test_clear_previous_review_captures_history_and_defers_inline_comment_deleti
                 "body": "unrelated comment on someone else's review",
             },
         ],
+        [],
     ]
 
     history, stale_comments = review_pr.clear_previous_review(event)
@@ -530,6 +535,7 @@ def test_main_pr_open_summarizes_labels_greets_and_reviews(github_api, monkeypat
             ("post", "repos/org/repo/issues/7/labels"): (200, {}),
             ("patch", "repos/org/repo/pulls/7"): (200, {}),
             ("post", "repos/org/repo/issues/7/comments"): (201, {}),
+            ("get", "repos/org/repo/issues/7/comments"): (200, []),
             ("get", "repos/org/repo/pulls/7/reviews"): (
                 200,
                 [{"id": 1, "state": "APPROVED", "commit_id": "a" * 40, "body": prior, "user": {"login": "bot"}}],

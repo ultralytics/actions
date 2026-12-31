@@ -45,7 +45,7 @@ def _function_call(call_id: str, name: str, **arguments) -> dict:
 def _review_routes(routes, reviews):
     """Register the GitHub routes a review of PR #7 touches."""
     pr = {"number": 7, "state": "open", "title": "Fix y", "body": "Fixes y.", "user": {"login": "contrib"}}
-    pr.update(base={"sha": "base"}, head={"sha": HEAD, "repo": {"full_name": "org/repo"}}, comments=1)
+    pr.update(base={"sha": "base"}, head={"sha": HEAD, "repo": {"full_name": "org/repo"}})
     routes.update(
         {
             ("post", "graphql"): (200, {"data": {"viewer": {"login": "bot"}}}),
@@ -130,6 +130,7 @@ def test_main_review_request_runs_agent_tools_and_posts_body_when_anchors_reject
             "output": [
                 {"type": "compaction"},
                 _function_call("c1", "read_pr_conversation"),
+                _function_call("ci", "read_ci"),
                 _function_call("c2", "read_file", path="app.py", start_line=2, end_line=None),
                 _function_call("c3", "read_file", path="app.py", start_line=9, end_line=1),
                 _function_call("c4", "read_file", path="module.wasm", start_line=None, end_line=None),
@@ -167,7 +168,8 @@ def test_main_review_request_runs_agent_tools_and_posts_body_when_anchors_reject
     outputs = {o["call_id"]: o["output"] for o in post.call_args_list[1].kwargs["json"]["input"] if "call_id" in o}
     prompt = post.call_args_list[0].kwargs["json"]["input"][1]["content"]
     assert "BODY:\nFixes y." in prompt and "@contrib: Ready" in prompt
-    assert "tests: FAILURE" in prompt and "app.py: y != 2" in prompt and "preview: PENDING" in prompt
+    for text in (prompt, outputs["ci"]):
+        assert "tests: FAILURE" in text and "app.py: y != 2" in text and "preview: PENDING" in text
     assert all(body["variables"]["sha"] == HEAD for _, url, body in calls if url == "graphql" and body["variables"])
     assert "### 5 older review(s) omitted for length" in prompt  # 2 beyond the review limit, 3 beyond the budget
     assert "### 2 older review(s) omitted for length" in outputs["c1"]  # the tool has a larger budget

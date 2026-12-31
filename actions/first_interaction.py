@@ -197,6 +197,7 @@ def main(*args, **kwargs):
         if event.pr.get("state") != "open":
             print(f"Skipping: PR state is {event.pr.get('state')}")
             return
+        title, body = event.pr["title"], remove_html_comments(event.pr.get("body") or "")
         summarize = AUTO_PR_SUMMARY and not diff[0].startswith("ERROR:")
         member = event.is_org_member(username)
         described = sum(not char.isspace() for char in body) >= 30
