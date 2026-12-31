@@ -81,19 +81,16 @@ def test_get_event_content_pr():
 @patch("actions.first_interaction.get_event_content")
 @patch("actions.first_interaction.Action")
 @pytest.mark.parametrize(
-    ("body", "expected"),
+    ("body", "needs_summary"),
     [
-        (
-            "PR description\n\nDeleted: superseded registry entries.",
-            "PR description\n\nDeleted: superseded registry entries.",
-        ),
-        ("a" * 30, "a" * 30),
-        ("a" * 29, f"{'a' * 29}\n\nGenerated summary"),
-        ("a " * 19 + "a", f"{'a ' * 19}a\n\nGenerated summary"),
-        ("", "Generated summary"),
+        ("PR description\n\nDeleted: superseded registry entries.", False),
+        ("a" * 30, False),
+        ("a" * 29, True),
+        ("a " * 19 + "a", True),
+        ("", True),
     ],
 )
-def test_open_pr_review_description(mock_action, mock_content, mock_response, mock_review, body, expected):
+def test_open_pr_review_description(mock_action, mock_content, mock_response, mock_review, body, needs_summary):
     """Test automatic reviews use the best available author and generated description context."""
     mock_content.return_value = (456, "node456", "Old title", "Old body", "testuser", "pull request", "opened")
     mock_response.return_value = {"summary": "Generated summary", "labels": []}
@@ -101,18 +98,19 @@ def test_open_pr_review_description(mock_action, mock_content, mock_response, mo
     event.should_skip_llm.return_value = False
     event.should_skip_pr_author.return_value = False
     event.paginate.return_value = []
-    event.pr = {"title": "Test PR", "body": body, "state": "open"}
+    event.pr = {"title": "Test PR", "body": body, "state": "open", "head": {"sha": "a" * 40}}
     event.get_pr_diff.return_value = ("diff", [])
 
     first_interaction.main()
 
-    mock_review.assert_called_once_with(event, "Test PR", expected)
+    summary = event.update_pr_description.call_args.args[1]
+    mock_review.assert_called_once_with(event, "Test PR", f"{body}\n\n{summary}".lstrip() if needs_summary else body)
 
     mock_review.reset_mock()
     mock_response.side_effect = RuntimeError("summary failed")
     with pytest.raises(RuntimeError, match="summary failed"):
         first_interaction.main()
-    assert mock_review.called == (body == expected)  # only a review that needs no summary runs without one
+    assert mock_review.called != needs_summary  # only a review that needs no summary runs without one
 
     mock_response.side_effect = None
     mock_response.return_value["labels"] = ["Alert"]
@@ -607,7 +605,10 @@ def test_main_pr_open_summarizes_labels_greets_and_reviews(github_api, monkeypat
             "patch",
             "repos/org/repo/pulls/7",
             {
-                "body": f"Fixes y.\n\n{first_interaction.SUMMARY_MARKER}\n\n{first_interaction.ACTIONS_CREDIT}\n\nChanges y."
+                "body": (
+                    f"Fixes y.\n\n{first_interaction.SUMMARY_MARKER}\n\n{first_interaction.ACTIONS_CREDIT} "
+                    f"<sub>· Opening revision [`{head[:7]}`](https://github.com/org/repo/commit/{head})</sub>\n\nChanges y."
+                )
             },
         ),
         ("post", "repos/org/repo/issues/7/labels", {"labels": ["bug"]}),  # unknown and unoffered labels dropped

@@ -222,10 +222,14 @@ def main(*args, **kwargs):
 
                 if summarize and (summary := response.get("summary")):
                     print("Updating PR description with summary...")
-                    skipped_dropdown = format_skipped_files_dropdown(response.get("skipped_files", []))
+                    sha = event.pr["head"]["sha"]
+                    commit = f"[`{sha[:7]}`](https://github.com/{event.repository}/commit/{sha})"
+                    summary = (
+                        f"{SUMMARY_MARKER}\n\n{ACTIONS_CREDIT} <sub>· Opening revision {commit}</sub>\n\n{summary}"
+                    )
                     event.update_pr_description(
                         number,
-                        f"{SUMMARY_MARKER}\n\n{ACTIONS_CREDIT}\n\n{summary}{skipped_dropdown}",
+                        summary + format_skipped_files_dropdown(response.get("skipped_files", [])),
                         fallback_description=event.pr.get("body") or "",
                     )
                     if not described:
