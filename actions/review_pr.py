@@ -698,10 +698,11 @@ def generate_pr_review(
         "- Read the enclosing function, definitions, callers, and existing patterns before judging a hunk\n"
         "- A claim that a name, import, or reference in this repository is missing or wrong requires reading the file first\n"
         "- Do not flag package or version availability based on web search or memory. Verify a disputed release "
-        "against the exact registry entry, resolver or install logs. Use short timeouts for registry lookups.\n"
+        "against the exact registry entry, resolver or install logs. An older search result proves nothing.\n"
         "- For other external claims, use web search to verify current official documentation or read the exact "
         "upstream source. Omit unverified claims.\n"
-        "- Batch independent calls. Run focused checks first and never quote large tool output back.\n\n"
+        "- Batch independent tool calls to stay within the review budget and never quote large tool output back. If bash is "
+        "available, run focused checks first and use short timeouts for registry lookups.\n\n"
     )
 
     continuity_section = ""
