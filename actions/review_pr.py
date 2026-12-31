@@ -137,7 +137,7 @@ def _build_review_history(
                 "id": review["id"],
                 "number": num,
                 "commit": review.get("commit_id") or "",
-                "by": _byline(review),
+                "by": f"{_byline(review)} {review.get('html_url') or ''}".rstrip(),
                 "state": review.get("state"),
                 "body": body.split("<details><summary>📋 Skipped")[0].strip(),
             }
