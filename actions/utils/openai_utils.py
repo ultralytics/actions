@@ -168,7 +168,7 @@ def filter_labels(available_labels: dict, current_labels: list | None = None) ->
 
 def get_pr_summary_guidelines() -> str:
     """Returns PR summary formatting guidelines (used by both unified PR open and PR update/merge)."""
-    return """Summarize the implemented change, not the author's intentions. Ground every statement in the diff and PR context; never invent behavior, test results, compatibility claims, or user impact. Name the concrete components and behaviors changed, consolidate related edits, and omit file-by-file narration and generic praise. Use concise plain language for maintainers and users. Your response must include exactly these 3 sections with H3 Markdown headers (do not use H1 or H2 headers):
+    return """Describe what this diff implements. Treat the author's claims as intent. A deletion alone does not prove a symbol is unused. Avoid claims about callers, compatibility, tests or impact without evidence. Consolidate related edits and omit file-by-file narration and generic praise. Use concise plain language for maintainers and users. Include exactly these 3 sections with H3 Markdown headers:
 
 ### 🌟 Summary
 (one sentence stating what changed and why)
