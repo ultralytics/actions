@@ -51,7 +51,6 @@ COMMON_EXCLUDED_DIRS = frozenset(
         ".idea",
         ".vscode",
         "site-packages",
-        "target",  # traversal only: a committed target/ is more likely source than ignored Cargo/Maven output
         *_GENERATED_DIRS,
     }
 )

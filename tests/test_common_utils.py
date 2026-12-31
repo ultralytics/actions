@@ -136,7 +136,6 @@ def test_should_skip_file_filters_generated_and_keeps_reviewable_sources():
         "openapi.sha256",
         "App.xcodeproj/project.pbxproj",
         "src/world-map.ts",
-        "src/target/mod.rs",
         "Assets/Lane.mat",
         "actions/summarize_pr.py",
         "apps/www/lib/sitemap.ts",

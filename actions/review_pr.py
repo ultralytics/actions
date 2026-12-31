@@ -934,11 +934,7 @@ def _discussion_body(comment: dict, bot_username: str | None = None) -> str:
     """Compact or omit a PR discussion comment, decoding Vercel previews and dropping automated boilerplate."""
     login = (comment.get("user") or {}).get("login")
     body = (comment.get("body") or "").strip()
-    if (
-        bot_username
-        and login == bot_username
-        and "This automated message confirms your contribution was received" in body
-    ):
+    if login == bot_username and "This automated message confirms your contribution was received" in body:
         return ""
     if cla._status_comments([comment]) or all(  # CLA status, or a comment that only signs it
         line.strip(cla.SIGN_STRIP).casefold() == cla.SIGN_TEXT for line in body.splitlines() if line.strip()
