@@ -13,6 +13,8 @@ on:
     types: [opened, closed, synchronize, review_requested]
 
 permissions:
+  checks: read # Review CI results and failure annotations
+  statuses: read # Review commit statuses
   contents: write # Modify code in PRs
   pull-requests: write # Add comments and labels to PRs
   issues: write # Add comments and labels to issues
