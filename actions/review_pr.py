@@ -143,7 +143,7 @@ def _build_review_history(
             }
         )
 
-    replies, others, replied_ids = [], [], set()
+    replies, others = [], []
     for review in other_reviews or []:
         login = (review.get("user") or {}).get("login")
         body = (review.get("body") or "").strip()
@@ -163,18 +163,15 @@ def _build_review_history(
         entry = f"- {comment.get('path')}:{line} {_byline(comment)}"
         body = (comment.get("body") or "").strip()
         if parent.get("pull_request_review_id") in owned_ids:  # a reply to one of our own findings
-            replied_ids.add(parent["id"])
             replies.append(f'{entry} on "{_clip((parent.get("body") or "").strip(), 120)}": {body}')
         else:
             others.append((comment.get("created_at") or "", f"{entry}: {body}"))
     return {
         "reviews": prior,
         "total_reviews": len(reviews),
+        "inline_ids": {c["id"] for c in comments if c.get("pull_request_review_id") in owned_ids},
         "replies": replies,
         "others": [entry for _, entry in sorted(others, key=lambda item: item[0])],
-        "unreplied": [
-            c for c in comments if c.get("pull_request_review_id") in owned_ids and c.get("id") not in replied_ids
-        ],
     }
 
 
@@ -714,8 +711,8 @@ def generate_pr_review(
             f"CONTINUITY - you already reviewed this PR {len(prior_reviews)} time(s), this is review "
             f"{review_number}:\n"
             "- Recheck each earlier finding against the current diff, replies and tests, even on an unchanged commit.\n"
-            "- On the same commit, summarize a still-open finding from the last review once and keep approve=false. "
-            "Reserve inline comments for new or changed findings.\n"
+            "- On the same commit, summarize a still-open finding from the last review once and keep approve=false "
+            "unless it is only a SUGGESTION. Reserve inline comments for new or changed findings.\n"
             "- Respect maintainer decisions and verified explanations. Drop resolved findings and keep reporting "
             "unresolved defects. Do not flag a requested fix as a new problem.\n"
             "- Lead with what changed or remains open. Cite the prior review and new evidence for a reversal. "
@@ -915,7 +912,7 @@ def _verified_local_checkout(head_sha: str | None) -> bool:
 
 
 def load_review_history(event: Action) -> dict:
-    """Collect prior decisions, discussion, and unreplied findings without changing the PR."""
+    """Collect prior decisions, findings and discussion without changing the PR."""
     pr_number, bot_username = event.pr.get("number"), event.get_username()
     pull = f"{GITHUB_API_URL}/repos/{event.repository}/pulls/{pr_number}"
     reviews = event.paginate(f"{pull}/reviews", hard=True)
@@ -940,19 +937,17 @@ def post_review_summary(event: Action, review_data: dict, history: dict | None =
     history = history or {}
     pr_number = event.pr["number"]
     commit_sha = review_data["head_sha"]
-    if head_moved := event.get_pr_head_sha() != commit_sha:
-        print(f"PR head moved during review; anchoring findings to reviewed commit {commit_sha[:7]}")
+    live_sha = event.get_pr_head_sha()
+    if head_moved := live_sha != commit_sha:
+        print(f"PR head moved or is unavailable; anchoring findings to reviewed commit {commit_sha[:7]}")
 
     comments = review_data.get("comments", [])
     summary = review_data.get("summary") or ""
     errored = ERROR_MARKER in summary
 
     # A positive verdict cannot override an incomplete review, a dropped finding or a concrete defect.
-    pr_author = (event.pr.get("user") or {}).get("login")
-    block_approve = (
-        ((event.pr.get("head") or {}).get("repo") or {}).get("full_name") != event.repository
-        or (bool(pr_author) and pr_author == event.get_username())
-        or review_data.get("approve") is not True
+    blocked = (
+        review_data.get("approve") is not True
         or not summary
         or errored
         or review_data.get("oversized_added_files", []) != []  # non-empty or None (unverified)
@@ -963,12 +958,21 @@ def post_review_summary(event: Action, review_data: dict, history: dict | None =
         or review_data.get("comments_before_filtering", 0) > len(comments)
         or review_data.get("diff_truncated")
     )
-    event_type = "COMMENT" if block_approve else "APPROVE"
+    # Fork PRs and the reviewer's own PRs never receive a formal approval
+    pr_author = (event.pr.get("user") or {}).get("login")
+    ineligible = ((event.pr.get("head") or {}).get("repo") or {}).get("full_name") != event.repository or (
+        bool(pr_author) and pr_author == event.get_username()
+    )
+    event_type = "COMMENT" if blocked or ineligible else "APPROVE"
     superseded = []
     for previous in history.get("reviews", []):
-        if not block_approve and previous["state"] == "APPROVED" and previous["commit"] == commit_sha:
-            event_type = "COMMENT"  # the existing approval still covers this exact commit
-        elif previous["state"] in {"APPROVED", "CHANGES_REQUESTED"}:
+        if (
+            previous["state"] == "APPROVED"
+            and previous["commit"] == live_sha
+            and (head_moved or errored or not blocked)
+        ):
+            event_type = "COMMENT"  # an approval of the live head stands unless a completed review of it blocks
+        elif live_sha and previous["state"] in {"APPROVED", "CHANGES_REQUESTED"}:  # an unknown head outdates nothing
             superseded.append(previous["id"])
 
     review_number = history.get("total_reviews", 0) + 1
@@ -1020,13 +1024,25 @@ def post_review_summary(event: Action, review_data: dict, history: dict | None =
     else:
         event.post(url, json=payload, hard=True)
 
-    if not errored and not head_moved:
-        for review_id in superseded:
-            event.put(f"{url}/{review_id}/dismissals", json={"message": "Superseded by new review"}, hard=True)
-        for old in history.get("unreplied", []):
-            if old.get("commit_id") != commit_sha or not block_approve:
-                url = f"{GITHUB_API_URL}/repos/{event.repository}/pulls/comments/{old['id']}"
-                event.delete(url, expected_status=[200, 204, 404], hard=True)
+    for review_id in superseded:
+        dismissal = {"message": "Superseded by new review"}
+        response = event.put(f"{url}/{review_id}/dismissals", json=dismissal, expected_status=[200, 422], hard=True)
+        # A rejection is harmless only if a person or branch rule already dismissed the review
+        if response.status_code == 422 and (
+            event.get(f"{url}/{review_id}", hard=True).json().get("state") != "DISMISSED"
+        ):
+            response.raise_for_status()
+    if history.get("inline_ids") and not errored and not head_moved:
+        pulls = f"{GITHUB_API_URL}/repos/{event.repository}/pulls"
+        current = event.paginate(f"{pulls}/{pr_number}/comments", hard=True)  # includes replies made during the review
+        replied_ids = {c.get("in_reply_to_id") for c in current}
+        for old in current:
+            if (
+                old["id"] in history["inline_ids"]
+                and old["id"] not in replied_ids
+                and (old.get("original_commit_id") != commit_sha or not blocked)  # GitHub moves commit_id with the head
+            ):
+                event.delete(f"{pulls}/comments/{old['id']}", expected_status=[200, 204, 404], hard=True)
 
 
 def run_review(event: Action, pr_title: str | None = None, pr_description: str | None = None) -> None:
