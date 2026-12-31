@@ -200,10 +200,9 @@ def main(*args, **kwargs):
         title, body = event.pr["title"], remove_html_comments(event.pr.get("body") or "")
         summarize = AUTO_PR_SUMMARY and not diff[0].startswith("ERROR:")
         member = event.is_org_member(username)
-        described = sum(not char.isspace() for char in body) >= 30
         review = None
-        # Only a PR without a description waits for its summary, and an outside one for the label that flags its content
-        if AUTO_PR_REVIEW and member and described:
+        # Only an outside PR waits for the label that flags its content
+        if AUTO_PR_REVIEW and member:
             review = ThreadPoolExecutor(1).submit(review_pr.run_review, event, title, body)
         try:
             if summarize or AUTO_LABELS:
@@ -232,8 +231,6 @@ def main(*args, **kwargs):
                         summary + format_skipped_files_dropdown(response.get("skipped_files", [])),
                         fallback_description=event.pr.get("body") or "",
                     )
-                    if not described:
-                        body = f"{body.rstrip()}\n\n{summary}".lstrip()
 
                 if AUTO_LABELS:
                     if apply_and_check_labels(

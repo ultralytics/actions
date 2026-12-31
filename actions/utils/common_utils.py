@@ -13,7 +13,26 @@ from urllib import parse
 
 import requests
 
-# Common directories to exclude when traversing file trees (used by the Python docstring formatter)
+# Build, vendored, cache, and test-report directories excluded from both diffs and repository traversal
+_GENERATED_DIRS = (
+    "__pycache__",
+    ".gradle",
+    ".next",
+    ".nuxt",
+    ".parcel-cache",
+    ".svelte-kit",
+    ".turbo",
+    "Pods",
+    "build",
+    "coverage",
+    "dist",
+    "node_modules",
+    "playwright-report",
+    "test-results",
+    "vendor",
+)
+
+# Common directories to exclude when traversing file trees (used by review search/listing and formatters)
 COMMON_EXCLUDED_DIRS = frozenset(
     {
         ".git",
@@ -21,31 +40,31 @@ COMMON_EXCLUDED_DIRS = frozenset(
         "venv",
         "env",
         ".env",
-        "__pycache__",
         ".mypy_cache",
         ".pytest_cache",
+        ".ruff_cache",
+        ".cache",
         ".tox",
         ".nox",
         ".eggs",
         "eggs",
         ".idea",
         ".vscode",
-        "node_modules",
         "site-packages",
-        "build",
-        "dist",
+        *_GENERATED_DIRS,
     }
 )
 
 # Patterns for files that should be skipped in PR summaries and reviews (lock files, generated, minified, etc.)
 SKIP_PATTERNS = (
-    re.compile(r"(^|/)(?:dist|build|vendor|node_modules|coverage)/"),  # Build/vendored/coverage dirs
+    re.compile(rf"(^|/)(?:{'|'.join(map(re.escape, _GENERATED_DIRS))})/"),  # Build/vendored/cache/report dirs
     *(
         re.compile(pattern, re.IGNORECASE)
         for pattern in (
-            r"(?:\.lock|-lock\.(?:json|ya?ml))$",  # Lock files (uv.lock, yarn.lock, poetry.lock, package-lock.json)
-            r"\.(?:min|bundle)\.(?:js|css)$",  # Minified / bundled assets
-            r"(?:\.pb|_pb2|_pb2_grpc)\.py$",  # Proto generated
+            # Lock files (uv.lock, bun.lockb, yarn.lock, package-lock.json, pnpm-lock.yaml, go.sum, Package.resolved)
+            r"(?:\.lockb?|-lock\.(?:json|ya?ml)|(?:^|/)(?:go\.sum|Package\.resolved|npm-shrinkwrap\.json|packages\.lock\.json|gradle\.lockfile))$",
+            r"\.(?:(?:min|bundle)\.(?:js|css)|(?:[cm]?js|css)\.map|tsbuildinfo)$",  # Minified, source maps, build info
+            r"(?:(?:\.pb|_pb2|_pb2_grpc)\.py|\.pb\.go|\.(?:g|freezed)\.dart)$",  # Proto / Dart codegen
             r"\.(svg|png|jpe?g|gif|ico|webp|avif|heic|heif|tiff?|bmp|eps|raw|cr2|nef|arw|dng|psd|ai|xcf)$",  # Images
             r"\.(woff2?|ttf|eot|otf)$",  # Fonts
             r"\.(mp4|webm|mov|avi|mkv|wmv|flv|m4v|3gp|mpeg|mpg|ogv|mts)$",  # Videos

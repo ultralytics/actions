@@ -14,6 +14,7 @@ from actions.utils.common_utils import (
     format_skipped_files_note,
     is_url,
     remove_html_comments,
+    should_skip_file,
 )
 
 
@@ -111,6 +112,35 @@ def test_skipped_files_notes_cap_long_lists():
         "- `a.lock`\n- `b.lock`\n- ... and 1 more\n</details>\n"
     )
     assert format_skipped_files_note(files, max_files=2).endswith("`a.lock`, `b.lock` and 1 more")
+
+
+def test_should_skip_file_filters_generated_and_keeps_reviewable_sources():
+    """Test skip patterns exclude build dirs, lockfiles, source maps, and codegen without hiding source files."""
+    for path in (
+        ".next/server/app.js",
+        "apps/web/.turbo/cache.json",
+        "ios/Pods/Foo/Bar.swift",
+        "playwright-report/index.html",
+        "tools/go.sum",
+        "ios/Package.resolved",
+        "bun.lockb",
+        "web/app.js.map",
+        "tsconfig.tsbuildinfo",
+        "api/service.pb.go",
+        "lib/model.g.dart",
+        "lib/state.freezed.dart",
+    ):
+        assert should_skip_file(path), f"expected {path} to be skipped"
+    for path in (
+        "openapi.json",
+        "openapi.sha256",
+        "App.xcodeproj/project.pbxproj",
+        "src/world-map.ts",
+        "Assets/Lane.mat",
+        "actions/summarize_pr.py",
+        "apps/www/lib/sitemap.ts",
+    ):
+        assert not should_skip_file(path), f"expected {path} to remain reviewable"
 
 
 class _Response:
