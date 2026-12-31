@@ -158,7 +158,8 @@ def analyze_run(event: Action, run: dict, load_failed, rerun: bool | str = False
         f"Repository: {repo}",
         f"Workflow: {run['name']} run #{run['run_number']} ({run['event']} on {run['head_branch']}): {run['html_url']}",
         f"Commit: {repo_url}/commit/{sha} {title}",
-        f"Attempt: {run['run_attempt']}, conclusion: {run.get('conclusion')}",
+        f"Attempt: {run['run_attempt']}, conclusion: {run.get('conclusion')}"
+        + ("; the same commit's earlier attempt failed too" if run["run_attempt"] > 1 else ""),
         "Failed jobs:",
     ]
     for job in failed:
