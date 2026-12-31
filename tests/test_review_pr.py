@@ -1,5 +1,6 @@
 # Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 
+import base64
 import json
 import subprocess
 from datetime import timedelta
@@ -289,3 +290,35 @@ def test_review_without_text_changes_skips_the_model(diff, summary):
             summary
         )
     agent.assert_not_called()
+
+
+def test_discussion_body_summarizes_vercel_previews():
+    """Test Vercel `[vc]` comments become compact preview URLs while spoofs and malformed payloads stay safe."""
+    vc_payload = {
+        "projects": [
+            {"name": "www", "nextCommitStatus": "DEPLOYED", "previewUrl": "www-git-pr.vercel.app"},
+            {"name": "alpha", "nextCommitStatus": "DEPLOYED", "previewUrl": "https://alpha-git-pr.vercel.app"},
+            {"name": "docs", "nextCommitStatus": "BUILDING", "previewUrl": "stale-docs.vercel.app"},
+            {"name": "portal", "nextCommitStatus": "SKIPPED", "previewUrl": ""},
+        ]
+    }
+    encoded = base64.b64encode(json.dumps(vc_payload).encode()).decode()
+    body = f"[vc]: #hash=:{encoded}\n{'x' * 5000}"
+
+    summary = review_pr._discussion_body({"user": {"login": "vercel[bot]"}, "body": body})
+    assert summary == (
+        "Vercel previews:\n"
+        "- alpha: DEPLOYED https://alpha-git-pr.vercel.app\n"
+        "- docs: BUILDING\n"
+        "- portal: SKIPPED\n"
+        "- www: DEPLOYED https://www-git-pr.vercel.app"
+    )
+    assert "[vc]:" not in summary
+
+    # A human comment with `[vc]: #` must not be parsed as Vercel metadata.
+    assert review_pr._discussion_body({"user": {"login": "contrib"}, "body": body}).startswith("[vc]: #hash=:")
+    # Malformed `[vc]` metadata from vercel[bot] falls back to the visible body without the hidden line.
+    assert (
+        review_pr._discussion_body({"user": {"login": "vercel[bot]"}, "body": "[vc]: #bad:!!!\nVisible"}) == "Visible"
+    )
+    assert review_pr._discussion_body({"user": {"login": "bot"}, "body": "<!-- hidden -->\nShown"}) == "Shown"

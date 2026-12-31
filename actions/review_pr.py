@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import os
 import re
 import subprocess
@@ -921,6 +923,37 @@ def _verified_local_checkout(head_sha: str | None) -> bool:
     )
 
 
+def _discussion_body(comment: dict) -> str:
+    """Compact a PR discussion comment, decoding Vercel's hidden `[vc]` preview metadata."""
+    body = remove_html_comments(comment.get("body") or "")
+    first, _, rest = body.partition("\n")
+    if (comment.get("user") or {}).get("login") == "vercel[bot]" and first.startswith("[vc]: #"):
+        try:
+            payload = first.split(":", 2)[2]
+            data = json.loads(base64.b64decode(payload + "=" * (-len(payload) % 4)))
+        except (IndexError, ValueError, TypeError):
+            data = None
+        projects = data.get("projects") if isinstance(data, dict) else None
+        if isinstance(projects, list):
+            rows = []
+            for p in sorted(
+                (p for p in projects if isinstance(p, dict) and isinstance(p.get("name"), str) and p["name"].strip()),
+                key=lambda p: p["name"],
+            ):
+                status = str(p.get("nextCommitStatus") or "UNKNOWN").strip()
+                url = (p.get("previewUrl") or "").strip() if isinstance(p.get("previewUrl"), str) else ""
+                href = (
+                    f" {url if url.startswith(('http://', 'https://')) else 'https://' + url}"
+                    if status == "DEPLOYED" and url and not any(ch.isspace() for ch in url)
+                    else ""
+                )
+                rows.append(f"- {p['name'].strip()}: {status}{href}")
+            if rows:
+                return _clip("Vercel previews:\n" + "\n".join(rows), 2000)
+        body = rest.strip()
+    return _clip(body, 2000)
+
+
 def load_review_history(event: Action) -> dict:
     """Collect prior decisions, findings and discussion without changing the PR."""
     pr_number, bot_username = event.pr.get("number"), event.get_username()
@@ -936,7 +969,7 @@ def load_review_history(event: Action) -> dict:
     comments = event.paginate(f"{pull}/comments", hard=True)
     history = _build_review_history(owned, comments, bot_username, reviews)
     history["discussion"] = [
-        f"{_byline(c)}: {_clip((c.get('body') or '').strip(), 2000)}"
+        f"{_byline(c)}: {_discussion_body(c)}"
         for c in event.paginate(f"{GITHUB_API_URL}/repos/{event.repository}/issues/{pr_number}/comments", hard=True)
     ]
     return history
