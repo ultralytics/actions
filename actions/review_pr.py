@@ -698,11 +698,10 @@ def generate_pr_review(
         "- Read the enclosing function, definitions, callers, and existing patterns before judging a hunk\n"
         "- A claim that a name, import, or reference in this repository is missing or wrong requires reading the file first\n"
         "- Do not flag package or version availability based on web search or memory. Verify a disputed release "
-        "against the exact registry entry, resolver or install logs. An older search result proves nothing.\n"
+        "against the exact registry entry, resolver or install logs. Use short timeouts for registry lookups.\n"
         "- For other external claims, use web search to verify current official documentation or read the exact "
         "upstream source. Omit unverified claims.\n"
-        "- Batch independent tool calls into one turn (turns and cost are budgeted) and never quote large tool output back\n"
-        "- If PROJECT GUIDELINES (CLAUDE.md/AGENTS.md) are provided, respect project-specific conventions and standards\n\n"
+        "- Batch independent calls. Run focused checks first and never quote large tool output back.\n\n"
     )
 
     continuity_section = ""
@@ -711,11 +710,11 @@ def generate_pr_review(
         continuity_section = (
             f"CONTINUITY - you already reviewed this PR {len(prior_reviews)} time(s), this is review "
             f"{review_number}:\n"
-            "- Recheck each earlier finding and its proposed fix against the current diff, replies and tests, even on an "
-            "unchanged commit. Avoid copying the wording or length of earlier reviews.\n"
+            "- Recheck each earlier finding against the current diff, replies and tests, even on an unchanged commit. "
+            "Then review the full diff as if for the first time. Code that follows your earlier advice gets no exemption.\n"
             "- On the same commit, reserve inline comments for new or changed findings.\n"
             "- Respect maintainer decisions and verified explanations. Drop resolved findings and keep reporting "
-            "unresolved defects. Report new defects introduced by a fix only with evidence.\n\n"
+            "unresolved defects.\n\n"
         )
 
     content = (
@@ -725,8 +724,8 @@ def generate_pr_review(
         "- Bugs, broken contracts, race conditions, and compatibility regressions with a concrete failure path\n"
         "- Performance regressions with a plausible workload and measurable impact\n"
         "- Never approve any added file larger than 1 MB, regardless of type\n"
-        "- Demonstrated duplication, conflicting owners or unreachable behavior. Check for an existing owner and "
-        "compare new implementations with each other. Treat violations of explicit project rules as findings.\n"
+        "- Duplicated logic, conflicting owners, unreachable behavior or violations of the PROJECT GUIDELINES. Allow "
+        "similar implementations when different contracts justify them.\n"
         "- Unneeded changes that solve no reported or real-world problem, and fixes applied at only some of the sites that "
         "need them (list the rest in one comment on a changed line)\n"
         "- In a YOLO package, a speed or memory change to predict, val, train, track or export whose description measures "
@@ -744,8 +743,8 @@ def generate_pr_review(
         "- Zero comments is valid for clean PRs: never invent an issue, never withhold an evidence-backed one\n"
         "- Before commenting, trace the changed value or control flow through its owner, callers, and tests; use repository tools when the diff alone cannot prove the claim\n"
         "- Give the trigger, impact and smallest fix at the source. When proposing a fix, reuse existing logic and remove any copy it would leave behind.\n"
-        "- Severity: CRITICAL enables compromise or broad irreversible loss; HIGH breaks a core path or loses data; MEDIUM breaks a realistic edge path; LOW is a bounded defect; SUGGESTION is non-blocking\n"
-        "- Combine related issues into one comment. If the entire change can be dropped, say so. Use SUGGESTION for optional improvements only.\n"
+        "- Severity: CRITICAL enables compromise or broad irreversible loss; HIGH breaks a core path or loses data; MEDIUM breaks a realistic edge path; LOW is a bounded defect; SUGGESTION is optional and non-blocking\n"
+        "- Combine related issues into one comment. Keep optional simplifications inline. Never recommend closing a clean PR.\n"
         f"- Hard cap: {MAX_REVIEW_COMMENTS} comments maximum\n\n"
         "SUGGESTIONS:\n"
         "- Provide 'suggestion' field with ready-to-merge code when you can confidently fix the issue\n"
@@ -802,18 +801,21 @@ def generate_pr_review(
                 "summary": {
                     "type": "string",
                     "description": (
-                        "Give the verdict and decisive evidence in one or two short sentences. On recheck, lead with "
-                        "what changed or still blocks merge. Explain any reversal with fresh evidence. Keep fixes "
-                        "inline when possible. Distinguish local results from CI. Omit test inventories and gaps "
-                        "unless they affect the verdict. Never claim checks you did not run or observe."
+                        "Give the verdict and decisive evidence in one or two short sentences. On "
+                        "recheck, lead with what changed or still blocks merge. Explain any reversal with fresh "
+                        "evidence. Cite earlier reviews only by their supplied URLs. Keep fixes inline when possible. "
+                        "Distinguish local results from CI. Omit test inventories and gaps unless they affect the "
+                        "verdict. Never claim checks you did not run or observe."
                     ),
                 },
                 "approve": {
                     "type": "boolean",
                     "description": (
-                        "True only for a verified clean change. Optional suggestions alone do not block approval. False "
-                        "for unresolved defects, including earlier findings that are still open, violations of project "
-                        "rules, relevant failures or material uncertainty, even when no changed line can carry a comment."
+                        "True only for a verified clean change, after comparing every added function or block in the full "
+                        "diff with existing code and the other additions. Optional suggestions alone do not block "
+                        "approval. False for unresolved defects, including earlier findings that are still open, "
+                        "violations of project rules, relevant failures or material uncertainty, even when no changed "
+                        "line can carry a comment."
                     ),
                 },
             },
