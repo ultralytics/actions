@@ -10,6 +10,7 @@ import pytest
 import requests
 
 from actions import review_pr
+from actions.first_interaction import get_pr_first_comment_template
 
 
 @pytest.fixture(autouse=True)
@@ -308,41 +309,19 @@ def test_discussion_body_filters_boilerplate_and_compacts_bot_reports():
     for bad in ("!!!", "e30=", "W10=", "eyJwcm9qZWN0cyI6IFsxXX0="):  # not JSON, {}, [], {"projects": [1]}
         assert review_pr._discussion_body({"user": vercel, "body": f"[vc]: #hash=:{bad}\nVisible"}) == "Visible"
 
-    # Welcome greeting, CLA status/signatures, and empty/covered Codecov reports are dropped; real notes stay
-    bot = {"login": "bot"}
-    welcome = "👋 Hello @user, thank you for submitting a `o/r` 🚀 PR! This automated message confirms your contribution was received."
-    assert review_pr._discussion_body({"user": bot, "body": welcome}, "bot") == ""
-    assert review_pr._discussion_body({"user": bot, "body": "Deployed from abc1234"}, "bot") == "Deployed from abc1234"
-    assert (
-        review_pr._discussion_body({"user": {"login": "github-actions[bot]"}, "body": "<!-- ultralytics-cla -->\nAll"})
-        == ""
-    )
-    assert (
-        review_pr._discussion_body(
-            {"user": {"login": "contrib"}, "body": "**I have read the CLA Document and I sign the CLA** ✅"}
-        )
-        == ""
-    )
-    mixed = "I have read the CLA Document and I sign the CLA\n\nAlso fixed the retry race."
-    assert review_pr._discussion_body({"user": {"login": "contrib"}, "body": mixed}) == mixed
-    codecov = {"login": "codecov[bot]"}
-    assert (
-        review_pr._discussion_body(
-            {
-                "user": codecov,
-                "body": "## [Codecov](https://app.codecov.io/x) Report\nAll modified and coverable lines are covered.",
-            }
-        )
-        == ""
-    )
-    assert (
-        review_pr._discussion_body({"user": codecov, "body": "The author is not an activated member on Codecov."}) == ""
-    )
-    missing = (
-        "## [Codecov](https://app.codecov.io/pr/1?utm_source=github) Report\n"
-        "| [a.py](https://app.codecov.io/a) | 50% | [2 Missing](https://app.codecov.io/m) |\n\n"
-        ":loudspeaker: Thoughts on this report? [Let us know!](https://github.com/codecov/feedback)"
-    )
-    assert review_pr._discussion_body({"user": codecov, "body": missing}) == (
-        "## Codecov Report\n| a.py | 50% | 2 Missing |"
-    )
+    sign = "I have read the CLA Document and I sign the CLA"
+    codecov = "## [Codecov](https://app.codecov.io/pr/1?utm_source=github) Report\n"
+    missing = "| [a.py](https://app.codecov.io/a) | 50% | [2 Missing](https://app.codecov.io/m) |"
+    footer = "\n\n:loudspeaker: Thoughts on this report? [Let us know!](https://github.com/codecov/feedback)"
+    for login, text, expected in (
+        ("bot", get_pr_first_comment_template("o/r", "user"), ""),
+        ("bot", "Deployed from abc1234", "Deployed from abc1234"),
+        ("github-actions[bot]", "<!-- ultralytics-cla -->\nAll", ""),
+        ("contributor", "<!-- ultralytics-cla -->\nAll", "<!-- ultralytics-cla -->\nAll"),
+        ("contributor", f"**{sign}** ✅", ""),
+        ("contributor", f"{sign}\n\nAlso fixed the retry race.", f"{sign}\n\nAlso fixed the retry race."),
+        ("codecov[bot]", f"{codecov}All modified and coverable lines are covered by tests.{footer}", ""),
+        ("codecov[bot]", "The author of this PR, user, is not an activated member of this organization.", ""),
+        ("codecov[bot]", codecov + missing + footer, "## Codecov Report\n| a.py | 50% | 2 Missing |"),
+    ):
+        assert review_pr._discussion_body({"user": {"login": login}, "body": text}, "bot") == expected

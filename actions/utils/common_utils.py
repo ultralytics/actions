@@ -28,7 +28,6 @@ _GENERATED_DIRS = (
     "dist",
     "node_modules",
     "playwright-report",
-    "target",
     "test-results",
     "vendor",
 )
@@ -52,6 +51,7 @@ COMMON_EXCLUDED_DIRS = frozenset(
         ".idea",
         ".vscode",
         "site-packages",
+        "target",  # traversal only: a committed target/ is more likely source than ignored Cargo/Maven output
         *_GENERATED_DIRS,
     }
 )
@@ -66,15 +66,15 @@ SKIP_PATTERNS = (
             r"(?:\.lockb?|-lock\.(?:json|ya?ml)|(?:^|/)(?:go\.sum|Package\.resolved|npm-shrinkwrap\.json|packages\.lock\.json|gradle\.lockfile))$",
             r"\.(?:(?:min|bundle)\.(?:js|css)|(?:[cm]?js|css)\.map|tsbuildinfo)$",  # Minified, source maps, build info
             r"(?:(?:\.pb|_pb2|_pb2_grpc)\.py|\.pb\.go|\.(?:g|freezed)\.dart)$",  # Proto / Dart codegen
-            r"\.(svg|png|jpe?g|gif|ico|icns|webp|avif|heic|heif|tiff?|bmp|eps|raw|cr2|nef|arw|dng|psd|ai|xcf)$",  # Images
+            r"\.(svg|png|jpe?g|gif|ico|webp|avif|heic|heif|tiff?|bmp|eps|raw|cr2|nef|arw|dng|psd|ai|xcf)$",  # Images
             r"\.(woff2?|ttf|eot|otf)$",  # Fonts
             r"\.(mp4|webm|mov|avi|mkv|wmv|flv|m4v|3gp|mpeg|mpg|ogv|mts)$",  # Videos
             r"\.(mp3|wav|ogg|flac|aac|m4a|wma|opus|aiff?)$",  # Audio
             r"\.(pdf|doc|docx|xls|xlsx|ppt|pptx|odt|ods|odp|rtf|epub)$",  # Documents
             r"\.(zip|tar|gz|tgz|bz2|xz|rar|7z|cab|iso|dmg)$",  # Archives
-            r"\.(exe|dll|so|dylib|bin|o|a|lib|pyc|pyo|class|jar|war|whl|egg|wasm)$",  # Binaries
-            r"\.(db|sqlite|sqlite3|mdb|pkl|pickle|npy|npz|h5|hdf5|parquet|arrow|feather|mat)$",  # Data/Database
-            r"\.(pt|pth|onnx|pb|tflite|mlmodel|safetensors|ckpt|weights|model|gguf|engine|trt|rknn|hef|torchscript)$",  # ML Models
+            r"\.(exe|dll|so|dylib|bin|o|a|lib|pyc|pyo|class|jar|war|whl|egg)$",  # Binaries
+            r"\.(db|sqlite|sqlite3|mdb|pkl|pickle|npy|npz|h5|hdf5|parquet|arrow|feather)$",  # Data/Database
+            r"\.(pt|pth|onnx|pb|tflite|mlmodel|safetensors|ckpt|weights|model)$",  # ML Models
             r"\.generated\.",  # Common generated file pattern
         )
     ),

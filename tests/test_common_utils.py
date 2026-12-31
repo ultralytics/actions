@@ -115,12 +115,11 @@ def test_skipped_files_notes_cap_long_lists():
 
 
 def test_should_skip_file_filters_generated_and_keeps_reviewable_sources():
-    """Test skip patterns exclude build dirs, lockfiles, source maps, and binaries without hiding source files."""
+    """Test skip patterns exclude build dirs, lockfiles, source maps, and codegen without hiding source files."""
     for path in (
         ".next/server/app.js",
         "apps/web/.turbo/cache.json",
         "ios/Pods/Foo/Bar.swift",
-        "target/debug/app",
         "playwright-report/index.html",
         "tools/go.sum",
         "ios/Package.resolved",
@@ -130,11 +129,6 @@ def test_should_skip_file_filters_generated_and_keeps_reviewable_sources():
         "api/service.pb.go",
         "lib/model.g.dart",
         "lib/state.freezed.dart",
-        "src-tauri/icons/icon.icns",
-        "pkg/module.wasm",
-        "data/MNISTtrain.mat",
-        "weights/model.gguf",
-        "weights/model.engine",
     ):
         assert should_skip_file(path), f"expected {path} to be skipped"
     for path in (
@@ -142,6 +136,8 @@ def test_should_skip_file_filters_generated_and_keeps_reviewable_sources():
         "openapi.sha256",
         "App.xcodeproj/project.pbxproj",
         "src/world-map.ts",
+        "src/target/mod.rs",
+        "Assets/Lane.mat",
         "actions/summarize_pr.py",
         "apps/www/lib/sitemap.ts",
     ):

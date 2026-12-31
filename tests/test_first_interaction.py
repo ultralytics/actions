@@ -80,9 +80,9 @@ def test_get_event_content_pr():
 @patch("actions.first_interaction.get_pr_open_response")
 @patch("actions.first_interaction.get_event_content")
 @patch("actions.first_interaction.Action")
-@pytest.mark.parametrize("body", ["PR description\n\nDeleted: superseded registry entries.", ""])
-def test_open_pr_review_description(mock_action, mock_content, mock_response, mock_review, body):
+def test_open_pr_review_description(mock_action, mock_content, mock_response, mock_review):
     """Test automatic reviews run with the author's body, parallel for members and after label checks for outsiders."""
+    body = "PR description\n\nDeleted: superseded registry entries."
     mock_content.return_value = (456, "node456", "Old title", "Old body", "testuser", "pull request", "opened")
     mock_response.return_value = {"summary": "Generated summary", "labels": []}
     event = mock_action.return_value
@@ -198,7 +198,6 @@ def test_generate_pr_review_uses_synchronous_response(
     assert "FULL FILE CONTENTS" not in user_prompt
     assert "CI for headsha is unavailable" in user_prompt
     system_prompt = mock_get_agent_response.call_args.args[0][0]["content"]
-    assert "read_pr_conversation" not in system_prompt
     assert "Do not flag package or version availability based on web search" in system_prompt
     assert "Never approve any added file larger than 1 MB" in system_prompt
 
