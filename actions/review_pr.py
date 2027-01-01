@@ -664,7 +664,6 @@ def generate_pr_review(
     file_list = list(diff_files.keys())
     lines_changed = sum(len(sides["RIGHT"]) + len(sides["LEFT"]) for sides in diff_files.values())
 
-    # Read model-appropriate guidelines from the PR head for project-specific review context
     review_model = get_review_model()
     local_checkout = _verified_local_checkout(head_sha)
     if head_sha:
