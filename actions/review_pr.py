@@ -619,7 +619,11 @@ def _review_checks(event: Action | None, head_sha: str | None, limit: int = MAX_
     for check in checks:
         name = _clip(check["name"], 120)
         state = check.get("conclusion") or check.get("status") or check.get("state")
-        if name == "actions" and check.get("state") == "PENDING" and check.get("title") == "In progress":
+        if (
+            name == "actions"
+            and check.get("state") == "PENDING"
+            and (check.get("title") or "").startswith("In progress")
+        ):
             continue
         lines.append(f"- {name}: {state}")
         if state in {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}:

@@ -25,9 +25,9 @@ def github_api(monkeypatch):
             status, data = route(json) if callable(route) else route
             return MagicMock(
                 status_code=status,
-                text=data if isinstance(data, str) else "",
+                text=data if isinstance(data, str) else data.get("diff", "") if isinstance(data, dict) else "",
                 **{
-                    "json.return_value": data,
+                    "json.return_value": {} if isinstance(data, str) else data,
                     "elapsed.total_seconds.return_value": 0.1,
                     "raise_for_status.side_effect": requests.HTTPError(status) if status >= 400 else None,
                 },

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import functools
 import http.cookiejar
 import json
+import operator
 import os
 import re
 import time
@@ -228,20 +230,33 @@ class Action:
             not original_head or self.pr["head"]["sha"] == original_head
         ):
             self.pr["head"]["sha"] = pushed_sha
-        url = f"{GITHUB_API_URL}/repos/{self.repository}/compare/{self.pr['base']['sha']}...{self.pr['head']['sha']}"
+        repo, base, head = f"{GITHUB_API_URL}/repos/{self.repository}", self.pr["base"]["sha"], self.pr["head"]["sha"]
+        url = f"{repo}/compare/{base}...{head}"
         # A head just pushed to a fork can briefly 404 on the base repo while propagating asynchronously
         response = self.get(url, headers=self.headers_diff, retry_statuses=(404,))
+        # The App formats every file when a PR opens: keep those that people changed before or after that commit. Only its
+        # status proves who made the commit, since anyone can copy the message to hide code from the review
+        data, keep = self.get(url).json(), None
+        commits = data.get("commits") or []
+        commit = next((c for c in commits if c["commit"]["message"].startswith("Auto-format by ")), None)
+        statuses = self.paginate(f"{repo}/commits/{commit['sha']}/statuses") if commit else []
+        if any(s["description"] == "In progress (formatted)" for s in statuses):
+            spans = f"{base}...{commit['parents'][0]['sha']}", f"{commit['sha']}...{head}"
+            files = [self.get(f"{repo}/compare/{span}").json().get("files") for span in spans]
+            if all(f is not None and len(f) < 300 for f in files):  # GitHub lists at most 300
+                keep = {f["filename"] for f in functools.reduce(operator.iadd, files, [])}
         if response.status_code == 200:
             diff = response.text or "ERROR: EMPTY DIFF, NO CODE CHANGES IN THIS PR."
             added: set[str] = set()
-            self._pr_diff_cache = filter_diff_text(diff, added)
+            self._pr_diff_cache = filter_diff_text(diff, added, keep)
             self._added_files = sorted(added)
             self._diff_incomplete = False
             return self._pr_diff_cache
         if response.status_code == 406:
             # Lockfile-bloated PRs exceed GitHub's 20,000-line raw diff cap; rebuild from pinned compare JSON patches
-            json_resp = self.get(url)
-            files = json_resp.json().get("files") if json_resp.status_code == 200 else None
+            files = data.get("files")
+            if keep is not None:
+                files = [f for f in self.paginate(f"{repo}/pulls/{self.pr['number']}/files") if f["filename"] in keep]
             if isinstance(files, list) and 0 < len(files) < 300:
                 chunks, skipped, added_list = [], [], []
                 for f in files:

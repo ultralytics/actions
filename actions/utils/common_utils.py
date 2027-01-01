@@ -252,8 +252,12 @@ def parse_diff_path(line: str) -> str | None:
     return match.group(1).rstrip('"') if (match := DIFF_FILE_PATTERN.search(line)) else None
 
 
-def filter_diff_text(diff_text: str, added_files: set[str] | None = None) -> tuple[str, list[str]]:
-    """Filter diff text to exclude lock/generated files, optionally recording all added/copied non-submodule paths."""
+def filter_diff_text(
+    diff_text: str, added_files: set[str] | None = None, keep: set[str] | None = None
+) -> tuple[str, list[str]]:
+    """Filter diff text to exclude lock/generated files and any not in `keep`, optionally recording all added/copied
+    non-submodule paths.
+    """
     if not diff_text or diff_text.startswith("ERROR"):
         return diff_text, []
     filtered_lines, skipped_files = [], set()
@@ -262,7 +266,7 @@ def filter_diff_text(diff_text: str, added_files: set[str] | None = None) -> tup
     for line in diff_text.split("\n"):
         if line.startswith("diff --git"):
             current = parse_diff_path(line)
-            skip_current = bool(current and should_skip_file(current))
+            skip_current = bool(current and (should_skip_file(current) or (keep is not None and current not in keep)))
             in_header = added_files is not None and bool(current)
             if skip_current:
                 skipped_files.add(current)

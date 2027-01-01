@@ -1,7 +1,7 @@
 # Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 
 import subprocess
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
@@ -261,30 +261,30 @@ def test_pr_head_sha_prefers_live_value():
     assert review_pr.Action.get_pr_head_sha(event) is None
 
 
-def test_pr_diff_is_filtered_at_retrieval():
-    """Test every PR diff consumer receives the same filtered diff and skipped-file list."""
-    event = MagicMock(
-        repository="org/repo",
-        pr={"number": 1, "base": {"sha": "base"}, "head": {"sha": "head"}},
-        headers_diff={},
-        _pr_diff_cache=None,
+@pytest.mark.parametrize("description, reviewed", [("In progress (formatted)", False), ("In progress", True)])
+def test_pr_diff_is_filtered_at_retrieval(github_api, description, reviewed):
+    """Test every PR diff consumer skips generated files and those only the App formatted, never a copied message's."""
+    routes, calls = github_api
+    pr = {"number": 1, "base": {"sha": "base"}, "head": {"sha": "head"}}
+    names = ("before.py", "after.py", "app.py", "dist/client.js")
+    diff = "\n".join(f"diff --git a/{name} b/{name}\n+{name}" for name in names)
+    commit = {"sha": "fmt", "parents": [{"sha": "opened"}], "commit": {"message": "Auto-format by https://x"}}
+    routes.update(
+        {
+            ("get", "repos/org/repo/pulls/1"): (200, pr),
+            ("get", "repos/org/repo/compare/base...head"): (200, {"diff": diff, "commits": [commit]}),
+            ("get", "repos/org/repo/commits/fmt/statuses"): (200, [{"description": description}]),
+            ("get", "repos/org/repo/compare/base...opened"): (200, {"files": [{"filename": "before.py"}]}),
+            ("get", "repos/org/repo/compare/fmt...head"): (200, {"files": [{"filename": "after.py"}]}),
+        }
     )
-    event.get.return_value = MagicMock(
-        status_code=200,
-        text="diff --git a/code.py b/code.py\n+kept\ndiff --git a/dist/client.js b/dist/client.js\n+omitted",
-    )
-
-    event.get.return_value.json.return_value = {"number": 1, "base": {"sha": "base"}, "head": {"sha": "formatted"}}
-    diff, skipped_files = review_pr.Action.get_pr_diff(event)
-    assert review_pr.Action.get_pr_diff(event) == (diff, skipped_files)
-    assert event.get.call_args_list == [
-        call("https://api.github.com/repos/org/repo/pulls/1", hard=True),
-        call("https://api.github.com/repos/org/repo/compare/base...formatted", headers={}, retry_statuses=(404,)),
-    ]
-
-    assert "+kept" in diff
-    assert "dist/client.js" not in diff
-    assert skipped_files == ["dist/client.js"]
+    event = review_pr.Action(token="t", event_data={"repository": {"full_name": "org/repo"}, "pull_request": pr})
+    text, skipped = event.get_pr_diff()
+    count = len(calls)
+    assert event.get_pr_diff() == (text, skipped) and len(calls) == count  # cached
+    assert "+before.py" in text and "+after.py" in text
+    assert ("+app.py" in text) is reviewed
+    assert skipped == ([] if reviewed else ["app.py"]) + ["dist/client.js"]
 
 
 def test_post_review_summary_numbers_reviews_and_logs_findings():
