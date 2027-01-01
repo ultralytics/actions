@@ -243,9 +243,11 @@ class Action:
             ):
                 spans.append(f"{start}...{commit['parents'][0]['sha']}")
                 start = sha
-        if spans:
+            elif len(commit["parents"]) > 1:
+                start, spans = base, []  # a merge can undo the base branch's changes: review everything up to it
+        if spans and len(data["commits"]) < 250:  # GitHub lists at most 250
             replies = [self.get(f"{repo}/compare/{span}") for span in (*spans, f"{start}...{head}")]
-            files = [r.json()["files"] if r.status_code == 200 else None for r in replies]
+            files = [r.json().get("files") if r.status_code == 200 else None for r in replies]
             if all(f is not None and len(f) < 300 for f in files):  # GitHub lists at most 300
                 keep = {f.get(k) for span in files for f in span for k in ("filename", "previous_filename")}
         if response.status_code == 200:
@@ -259,8 +261,9 @@ class Action:
             # Lockfile-bloated PRs exceed GitHub's 20,000-line raw diff cap; rebuild from pinned compare JSON patches
             files = data.get("files")
             if keep is not None:
-                files = self.paginate(f"{repo}/pulls/{self.pr['number']}/files", hard=True)
-                files = [f for f in files if f["filename"] in keep] if len(files) < 3000 else None  # GitHub's limit
+                if len(files) >= 300:  # GitHub lists at most 300 here and 3000 there
+                    files = self.paginate(f"{repo}/pulls/{self.pr['number']}/files", hard=True)
+                files = [f for f in files if f["filename"] in keep] if len(files) < 3000 else None
             if isinstance(files, list) and 0 < len(files) < 300:
                 chunks, skipped, added_list = [], [], []
                 for f in files:
@@ -297,7 +300,7 @@ class Action:
                         headers.append(f"# status: {status or 'unknown'} (mode/binary change; raw diff unavailable)")
                     chunks.append("\n".join(headers))
                 else:
-                    if chunks:
+                    if chunks or skipped:
                         self._added_files = sorted(set(added_list))
                         self._diff_incomplete = (
                             True  # compare JSON omits file modes (symlinks/exec bits); block auto-approve
