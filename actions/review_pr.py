@@ -681,7 +681,7 @@ def generate_pr_review(
     )
     changes = ""
     if prior_reviews and event:
-        delta, _ = event.get_compare_diff(prior_reviews[-1]["commit"], head_sha)
+        delta, _ = event.get_compare_diff(prior_reviews[-1]["commit"], head_sha, set(diff_files))
         changes = f"CHANGED SINCE YOUR LAST REVIEW:\n{_clip_tool_output(delta) or 'No changes.'}\n\n"
     pr = event.pr if event else {}
     source = f"PR #{pr['number']} by {_byline(pr)} at commit {head_sha}\n" if pr else ""

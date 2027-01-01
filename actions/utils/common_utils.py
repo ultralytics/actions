@@ -269,7 +269,7 @@ def filter_diff_text(
             skip_current = bool(current and (should_skip_file(current) or (keep is not None and current not in keep)))
             in_header = added_files is not None and bool(current)
             if skip_current:
-                skipped_files.add(current)
+                skipped_files.update({current} if keep is None else {current} & keep)
             else:
                 filtered_lines.append(line)
         else:

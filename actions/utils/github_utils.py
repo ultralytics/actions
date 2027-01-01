@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import functools
 import http.cookiejar
 import json
-import operator
 import os
 import re
 import time
@@ -213,10 +211,10 @@ class Action:
             return True
         return False
 
-    def get_compare_diff(self, base: str, head: str) -> tuple[str, list[str]]:
-        """Retrieve the filtered diff between two tags or commits."""
+    def get_compare_diff(self, base: str, head: str, keep: set[str] | None = None) -> tuple[str, list[str]]:
+        """Retrieve the filtered diff between two tags or commits, optionally of the files in `keep` only."""
         r = self.get(f"{GITHUB_API_URL}/repos/{self.repository}/compare/{base}...{head}", headers=self.headers_diff)
-        return filter_diff_text(r.text if r.status_code == 200 else f"Failed to get diff: {r.text}")
+        return filter_diff_text(r.text if r.status_code == 200 else f"Failed to get diff: {r.text}", keep=keep)
 
     def get_pr_diff(self) -> tuple[str, list[str]]:
         """Retrieve the live PR once and cache its diff pinned to immutable base and head commits."""
@@ -234,17 +232,22 @@ class Action:
         url = f"{repo}/compare/{base}...{head}"
         # A head just pushed to a fork can briefly 404 on the base repo while propagating asynchronously
         response = self.get(url, headers=self.headers_diff, retry_statuses=(404,))
-        # The App formats every file when a PR opens: keep those that people changed before or after that commit. Only its
-        # status proves who made the commit, since anyone can copy the message to hide code from the review
-        data, keep = self.get(url).json(), None
-        commits = data.get("commits") or []
-        commit = next((c for c in commits if c["commit"]["message"].startswith("Auto-format by ")), None)
-        statuses = self.paginate(f"{repo}/commits/{commit['sha']}/statuses") if commit else []
-        if any(s["description"] == "In progress (formatted)" for s in statuses):
-            spans = f"{base}...{commit['parents'][0]['sha']}", f"{commit['sha']}...{head}"
-            files = [self.get(f"{repo}/compare/{span}").json().get("files") for span in spans]
+        # The App formats every file when a PR opens: keep those that people changed between its commits. Only its status
+        # proves who made a commit, since anyone can copy the message to hide code from the review
+        compare = self.get(url)
+        data, keep, start, spans = compare.json() if compare.status_code == 200 else {}, None, base, []
+        for commit in data.get("commits") or []:
+            sha = commit["sha"]
+            if commit["commit"]["message"].startswith("Auto-format by ") and any(
+                s["description"] == "In progress (formatted)" for s in self.paginate(f"{repo}/commits/{sha}/statuses")
+            ):
+                spans.append(f"{start}...{commit['parents'][0]['sha']}")
+                start = sha
+        if spans:
+            replies = [self.get(f"{repo}/compare/{span}") for span in (*spans, f"{start}...{head}")]
+            files = [r.json()["files"] if r.status_code == 200 else None for r in replies]
             if all(f is not None and len(f) < 300 for f in files):  # GitHub lists at most 300
-                keep = {f["filename"] for f in functools.reduce(operator.iadd, files, [])}
+                keep = {f.get(k) for span in files for f in span for k in ("filename", "previous_filename")}
         if response.status_code == 200:
             diff = response.text or "ERROR: EMPTY DIFF, NO CODE CHANGES IN THIS PR."
             added: set[str] = set()
@@ -256,7 +259,8 @@ class Action:
             # Lockfile-bloated PRs exceed GitHub's 20,000-line raw diff cap; rebuild from pinned compare JSON patches
             files = data.get("files")
             if keep is not None:
-                files = [f for f in self.paginate(f"{repo}/pulls/{self.pr['number']}/files") if f["filename"] in keep]
+                files = self.paginate(f"{repo}/pulls/{self.pr['number']}/files", hard=True)
+                files = [f for f in files if f["filename"] in keep] if len(files) < 3000 else None  # GitHub's limit
             if isinstance(files, list) and 0 < len(files) < 300:
                 chunks, skipped, added_list = [], [], []
                 for f in files:

@@ -268,13 +268,18 @@ def test_pr_diff_is_filtered_at_retrieval(github_api, description, reviewed):
     pr = {"number": 1, "base": {"sha": "base"}, "head": {"sha": "head"}}
     names = ("before.py", "after.py", "app.py", "dist/client.js")
     diff = "\n".join(f"diff --git a/{name} b/{name}\n+{name}" for name in names)
-    commit = {"sha": "fmt", "parents": [{"sha": "opened"}], "commit": {"message": "Auto-format by https://x"}}
+    message = {"message": "Auto-format by https://x"}
+    copied = {"sha": "copied", "parents": [{"sha": "base"}], "commit": message}
+    commit = {"sha": "fmt", "parents": [{"sha": "opened"}], "commit": message}
     routes.update(
         {
             ("get", "repos/org/repo/pulls/1"): (200, pr),
-            ("get", "repos/org/repo/compare/base...head"): (200, {"diff": diff, "commits": [commit]}),
+            ("get", "repos/org/repo/compare/base...head"): (200, {"diff": diff, "commits": [copied, commit]}),
             ("get", "repos/org/repo/commits/fmt/statuses"): (200, [{"description": description}]),
-            ("get", "repos/org/repo/compare/base...opened"): (200, {"files": [{"filename": "before.py"}]}),
+            ("get", "repos/org/repo/compare/base...opened"): (
+                200,
+                {"files": [{"filename": "new.py", "previous_filename": "before.py"}, {"filename": "dist/client.js"}]},
+            ),
             ("get", "repos/org/repo/compare/fmt...head"): (200, {"files": [{"filename": "after.py"}]}),
         }
     )
@@ -284,7 +289,7 @@ def test_pr_diff_is_filtered_at_retrieval(github_api, description, reviewed):
     assert event.get_pr_diff() == (text, skipped) and len(calls) == count  # cached
     assert "+before.py" in text and "+after.py" in text
     assert ("+app.py" in text) is reviewed
-    assert skipped == ([] if reviewed else ["app.py"]) + ["dist/client.js"]
+    assert skipped == ["dist/client.js"]
 
 
 def test_post_review_summary_numbers_reviews_and_logs_findings():
