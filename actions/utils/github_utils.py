@@ -211,6 +211,11 @@ class Action:
             return True
         return False
 
+    def get_compare_diff(self, base: str, head: str) -> tuple[str, list[str]]:
+        """Retrieve the filtered diff between two tags or commits."""
+        r = self.get(f"{GITHUB_API_URL}/repos/{self.repository}/compare/{base}...{head}", headers=self.headers_diff)
+        return filter_diff_text(r.text if r.status_code == 200 else f"Failed to get diff: {r.text}")
+
     def get_pr_diff(self) -> tuple[str, list[str]]:
         """Retrieve the live PR once and cache its diff pinned to immutable base and head commits."""
         if self._pr_diff_cache:

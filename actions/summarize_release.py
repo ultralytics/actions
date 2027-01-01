@@ -10,7 +10,6 @@ import time
 from .utils import (
     GITHUB_API_URL,
     Action,
-    filter_diff_text,
     format_skipped_files_note,
     get_response,
     remove_html_comments,
@@ -19,13 +18,6 @@ from .utils import (
 # Environment variables
 CURRENT_TAG = os.getenv("CURRENT_TAG")
 PREVIOUS_TAG = os.getenv("PREVIOUS_TAG")
-
-
-def get_release_diff(event, previous_tag: str, latest_tag: str) -> tuple[str, list[str]]:
-    """Retrieves the differences between two specified Git tags in a GitHub repository."""
-    url = f"{GITHUB_API_URL}/repos/{event.repository}/compare/{previous_tag}...{latest_tag}"
-    r = event.get(url, headers=event.headers_diff)
-    return filter_diff_text(r.text if r.status_code == 200 else f"Failed to get diff: {r.text}")
 
 
 def get_prs_between_tags(event, previous_tag: str, latest_tag: str) -> list:
@@ -239,7 +231,7 @@ def main(*args, **kwargs):
         print(f"Using actual previous tag: {previous_tag}")
 
     # Get the diff between the tags
-    diff = get_release_diff(event, previous_tag, CURRENT_TAG)
+    diff = event.get_compare_diff(previous_tag, CURRENT_TAG)
 
     # Get PRs merged between the tags; a release without its PR list beats a failed release
     try:

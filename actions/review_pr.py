@@ -675,12 +675,16 @@ def generate_pr_review(
     history = _format_review_history(
         review_history, limit=MAX_HISTORY_REVIEWS, clip=MAX_HISTORY_ITEM_CHARS, budget=MAX_HISTORY_CHARS
     )
+    changes = ""
+    if prior_reviews and event:
+        delta, _ = event.get_compare_diff(prior_reviews[-1]["commit"], head_sha)
+        changes = f"CHANGED SINCE YOUR LAST REVIEW:\n{_clip(delta, MAX_HISTORY_CHARS)}\n\n"
     pr = event.pr if event else {}
     source = f"PR #{pr['number']} by {_byline(pr)} at commit {head_sha}\n" if pr else ""
     pr_body = remove_html_comments(split_pr_summary(pr_description)[0])
     context = (
         f"{source}TITLE:\n{pr_title}\n\nBODY:\n{pr_body}\n\n"
-        f"{history}\n\n{_review_checks(event, head_sha, MAX_HISTORY_CHARS)}\n\n{guidelines_section}"
+        f"{history}\n\n{changes}{_review_checks(event, head_sha, MAX_HISTORY_CHARS)}\n\n{guidelines_section}"
     )
     diff_budget = max(1000, REVIEW_PROMPT_CHARS - len(context))
     diff_truncated = len(augmented_diff) > diff_budget
@@ -714,8 +718,9 @@ def generate_pr_review(
             f"CONTINUITY - you already reviewed this PR {len(prior_reviews)} time(s), this is review "
             f"{review_number}:\n"
             "- Recheck each earlier finding against the current diff, replies and tests, even on an unchanged commit. "
-            "Then review everything changed since your last review as strictly as the first time, including fixes you asked "
-            "for. On code you already reviewed, add a finding only if it is HIGH or CRITICAL.\n"
+            "Then review everything in CHANGED SINCE YOUR LAST REVIEW as strictly as the first time, including fixes you "
+            "asked for. On other code, only a new HIGH or CRITICAL problem is a finding or blocks approval. If that section "
+            "is cut or failed to load, review the full diff.\n"
             "- On the same commit, reserve inline comments for new or changed findings.\n"
             "- Respect maintainer decisions and verified explanations. Drop resolved findings and keep reporting "
             "unresolved defects.\n\n"

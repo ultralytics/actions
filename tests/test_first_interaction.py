@@ -514,7 +514,9 @@ def test_get_repo_guidelines_fetches_pr_head(mock_fetch):
     assert (
         "AGENTS.md" in section and "Be nice" in section and "Other rules" not in section and "Onboarding" not in section
     )
-    del files["AGENTS.md"], files["CLAUDE.md"]
+    del files["AGENTS.md"]
+    assert "Other rules" in review_pr.get_repo_guidelines(event=MagicMock(), head_sha="abc")
+    del files["CLAUDE.md"]
     fallback = review_pr.get_repo_guidelines(event=MagicMock(), head_sha="abc")
     assert "CONTRIBUTING.md" in fallback and "Onboarding" in fallback
     assert review_pr.get_repo_guidelines(event=None, head_sha="abc") == ""
