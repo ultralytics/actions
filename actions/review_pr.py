@@ -527,13 +527,9 @@ def build_review_agent_tools(
     return tools, handlers
 
 
-def get_repo_guidelines(
-    model: str = "", event: Action = None, head_sha: str | None = None, local_checkout: bool = False
-) -> str:
-    """Read the first available guideline file (agent file, else CONTRIBUTING.md) from the PR head."""
-    # Prefer CLAUDE.md for Anthropic models, AGENTS.md for others; fall back to CONTRIBUTING.md only if neither exists
-    agent_prefs = ("CLAUDE.md", "AGENTS.md") if "claude" in model.lower() else ("AGENTS.md", "CLAUDE.md")
-    for filename in (*agent_prefs, "CONTRIBUTING.md"):
+def get_repo_guidelines(event: Action = None, head_sha: str | None = None, local_checkout: bool = False) -> str:
+    """Read the first available guideline file from the PR head, AGENTS.md before any other."""
+    for filename in ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"):
         try:
             content = (_read_head_file(event, head_sha, local_checkout, filename) or "")[:MAX_CONTEXT_FILE_CHARS]
         except (ValueError, OverflowError) as e:  # non-file or >1 MB; let API/git retrieval errors propagate
@@ -674,7 +670,7 @@ def generate_pr_review(
     if head_sha:
         print(f"Reviewing PR head {head_sha[:7]} ({'local checkout' if local_checkout else 'via GitHub API'})")
     tree_cache = {}
-    guidelines_section = get_repo_guidelines(review_model, event, head_sha, local_checkout)
+    guidelines_section = get_repo_guidelines(event, head_sha, local_checkout)
     oversized_added_files = _find_oversized_added_files(event, head_sha, local_checkout, tree_cache=tree_cache)
 
     history = _format_review_history(

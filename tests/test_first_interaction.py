@@ -507,15 +507,17 @@ def test_review_agent_tools_read_pr_head_via_api(tmp_path, monkeypatch):
 
 @patch("actions.review_pr._fetch_head_file")
 def test_get_repo_guidelines_fetches_pr_head(mock_fetch):
-    """Test guidelines prefer an agent file over CONTRIBUTING.md and fall back only when neither agent file exists."""
-    files = {"AGENTS.md": "Be nice", "CONTRIBUTING.md": "Onboarding"}
+    """Test guidelines prefer AGENTS.md over every other file and fall back only when it does not exist."""
+    files = {"CLAUDE.md": "Other rules", "AGENTS.md": "Be nice", "CONTRIBUTING.md": "Onboarding"}
     mock_fetch.side_effect = lambda event, sha, path: files.get(path)
-    section = review_pr.get_repo_guidelines("gpt-5.6-sol", event=MagicMock(), head_sha="abc")
-    assert "AGENTS.md" in section and "Be nice" in section and "CONTRIBUTING.md" not in section
-    files.pop("AGENTS.md")
-    fallback = review_pr.get_repo_guidelines("gpt-5.6-sol", event=MagicMock(), head_sha="abc")
+    section = review_pr.get_repo_guidelines(event=MagicMock(), head_sha="abc")
+    assert (
+        "AGENTS.md" in section and "Be nice" in section and "Other rules" not in section and "Onboarding" not in section
+    )
+    del files["AGENTS.md"], files["CLAUDE.md"]
+    fallback = review_pr.get_repo_guidelines(event=MagicMock(), head_sha="abc")
     assert "CONTRIBUTING.md" in fallback and "Onboarding" in fallback
-    assert review_pr.get_repo_guidelines("gpt-5.6-sol", event=None, head_sha="abc") == ""
+    assert review_pr.get_repo_guidelines(event=None, head_sha="abc") == ""
 
 
 def test_review_agent_tools_can_list_and_read_changed_file_diffs():
