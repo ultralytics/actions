@@ -46,7 +46,7 @@ Every merge to `main` goes live at once for the first two of these three consume
 ## Releases
 
 - Bump `__version__` in `actions/__init__.py` when package behavior changes, not for `action.yml` alone. Use `MAJOR.MINOR.PATCH` without suffixes, and raise only the patch number unless a maintainer asks for more, because the merge publishes to PyPI at once and that cannot be undone.
-- `publish.yml`'s `check` job runs only for the account it names. A bump merged by another account is skipped without an error and ships with that account's next push to `main`.
+- `publish.yml`'s `check` job runs only for the account it names. A bump merged by another account is skipped without an error and ships with that account's next push to `main`, unless `main` is by then more than two patch versions ahead of PyPI. That account must then run `publish.yml` by hand with `pypi` checked.
 - That job uses the `ultralytics-actions` already on PyPI, so a change to `version_utils.py` or `summarize_release.py` affects only the release after the one that ships it.
 
 ## Verifying a change
