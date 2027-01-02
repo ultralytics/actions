@@ -262,10 +262,15 @@ def test_pr_head_sha_prefers_live_value():
 
 
 @pytest.mark.parametrize(
-    "description, merged, reviewed",
-    [("In progress (formatted)", False, False), ("In progress", False, True), ("In progress (formatted)", True, True)],
+    "description, merged, too_large, reviewed",
+    [
+        ("In progress (formatted)", False, False, False),
+        ("In progress (formatted)", False, True, False),
+        ("In progress", False, False, True),
+        ("In progress (formatted)", True, False, True),
+    ],
 )
-def test_pr_diff_is_filtered_at_retrieval(github_api, description, merged, reviewed):
+def test_pr_diff_is_filtered_at_retrieval(github_api, description, merged, too_large, reviewed):
     """Test every PR diff consumer skips generated files and those only the App formatted, never a copied message's or
     those a later merge may have reverted.
     """
@@ -277,10 +282,14 @@ def test_pr_diff_is_filtered_at_retrieval(github_api, description, merged, revie
     copied = {"sha": "copied", "parents": [{"sha": "base"}], "commit": message}
     commit = {"sha": "fmt", "parents": [{"sha": "opened"}], "commit": message}
     merges = [{"sha": "m", "parents": [{"sha": "fmt"}, {"sha": "main"}], "commit": {"message": "Merge"}}] * merged
+    files = [{"filename": n, "status": "modified", "patch": f"+{n}", "additions": 1, "deletions": 0} for n in names]
+    compare = {"diff": diff, "commits": [copied, commit, *merges], "files": files * 75}  # GitHub stops at 300
+    replies = iter([(406 if too_large else 200, compare), (200, compare)])
     routes.update(
         {
             ("get", "repos/org/repo/pulls/1"): (200, pr),
-            ("get", "repos/org/repo/compare/base...head"): (200, {"diff": diff, "commits": [copied, commit, *merges]}),
+            ("get", "repos/org/repo/pulls/1/files"): (200, files),
+            ("get", "repos/org/repo/compare/base...head"): lambda _: next(replies),
             ("get", "repos/org/repo/commits/fmt/statuses"): (200, [{"description": description}]),
             ("get", "repos/org/repo/compare/base...opened"): (
                 200,

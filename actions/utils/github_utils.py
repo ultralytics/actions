@@ -263,8 +263,10 @@ class Action:
             if keep is not None:
                 if len(files) >= 300:  # GitHub lists at most 300 here and 3000 there
                     files = self.paginate(f"{repo}/pulls/{self.pr['number']}/files", hard=True)
-                files = [f for f in files if f["filename"] in keep] if len(files) < 3000 else None
-            if isinstance(files, list) and 0 < len(files) < 300:
+                    if len(files) >= 3000 or self.get_pr_head_sha() != head:  # cut off, or a newer commit's
+                        return "ERROR: UNABLE TO RETRIEVE DIFF.", []
+                files = [f for f in files if f["filename"] in keep]
+            if files is not None and (files or keep is not None) and len(files) < 300:
                 chunks, skipped, added_list = [], [], []
                 for f in files:
                     if not (name := f.get("filename")):
@@ -300,7 +302,7 @@ class Action:
                         headers.append(f"# status: {status or 'unknown'} (mode/binary change; raw diff unavailable)")
                     chunks.append("\n".join(headers))
                 else:
-                    if chunks or skipped:
+                    if chunks or skipped or not files:
                         self._added_files = sorted(set(added_list))
                         self._diff_incomplete = (
                             True  # compare JSON omits file modes (symlinks/exec bits); block auto-approve
