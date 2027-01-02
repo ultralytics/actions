@@ -61,7 +61,7 @@ Keep Python 3.8 compatibility; CI tests 3.8 and 3.15 on Ubuntu and macOS. Run py
 ## Pitfalls
 
 - Most configuration env vars (API keys, models, feature switches such as `REVIEW`, `HEADER`) are read into module constants at import. Setting `os.environ` later has no effect; patch the module attribute, such as `patch("actions.first_interaction.AUTO_PR_REVIEW", False)`.
-- Diffs, file reads and searches use the run's one Git clone (`Action.git`), which `_diff` completes with the PR's commits and the one it starts from. Every event that needs a diff must therefore run in a clone: `action.yml` checks out the base branch, never PR code, for `pull_request_target` and closed PRs.
+- Diffs, file reads and searches use the run's one Git clone (`Action.git`), which `get_diff` completes with the PR's commits and the one it starts from. Every event that needs a diff must therefore run in a clone: `action.yml` checks out the base branch, never PR code, for `pull_request_target` and closed PRs.
 - `Action`'s session retries connection failures on every method but 5xx responses only on `GET`/`PUT`/`DELETE`, so a `POST`/`PATCH` 5xx reaches the caller unretried.
 - `publish.yml`'s `check` job gates releases with the `ultralytics-actions` installed from PyPI, so a change to `version_utils.py` or `summarize_release.py` affects only the release after the one that ships it.
 - For a non-member, an `Alert` label from the model, in repositories that have that label, rewrites the title and body, locks the item and closes issues and discussions (`apply_and_check_labels`); `BLOCK_USER=true` also blocks the account org-wide.

@@ -10,6 +10,7 @@ import time
 from .utils import (
     GITHUB_API_URL,
     Action,
+    filter_diff_text,
     format_skipped_files_note,
     get_response,
     limit_diff,
@@ -189,21 +190,16 @@ def create_github_release(event, tag_name: str, name: str, body: str):
         event.get(f"{url}/tags/{tag_name}", hard=True)
 
 
-def _git(*args: str) -> str:
-    """Run a git command and return stdout."""
-    return subprocess.run(["git", *args], check=True, text=True, capture_output=True).stdout
-
-
 def get_actual_previous_tag(current_tag: str) -> str:
     """Gets the actual previous tag or commit SHA using git, excluding the current tag."""
     try:
-        return _git("describe", "--tags", "--abbrev=0", "--exclude", current_tag).strip()
+        return Action.git("describe", "--tags", "--abbrev=0", "--exclude", current_tag).strip()
     except subprocess.CalledProcessError:
         try:
-            first = _git("rev-list", "--max-parents=0", "HEAD").split()[0]
+            first = Action.git("rev-list", "--max-parents=0", "HEAD").split()[0]
             if (
-                first == _git("rev-parse", "HEAD").strip()
-                and _git("rev-parse", "--is-shallow-repository").strip() == "true"
+                first == Action.git("rev-parse", "HEAD").strip()
+                and Action.git("rev-parse", "--is-shallow-repository").strip() == "true"
             ):
                 fallback = f"{current_tag}~1" if current_tag else "HEAD~1"
                 print(f"Shallow depth-1 clone has no previous tag, using {fallback}")
@@ -232,7 +228,7 @@ def main(*args, **kwargs):
         print(f"Using actual previous tag: {previous_tag}")
 
     # Get the diff between the tags
-    diff = event.get_compare_diff(previous_tag, CURRENT_TAG)
+    diff = filter_diff_text(event.get_diff(previous_tag, CURRENT_TAG)[1])
 
     # Get PRs merged between the tags; a release without its PR list beats a failed release
     try:
@@ -248,7 +244,7 @@ def main(*args, **kwargs):
         print(f"Failed to generate summary: {e}")
         summary = "Failed to generate summary."
 
-    commit_message = _git("log", "-1", "--pretty=%B").split("\n")[0].strip()
+    commit_message = Action.git("log", "-1", "--pretty=%B").split("\n")[0].strip()
     create_github_release(event, CURRENT_TAG, f"{CURRENT_TAG} - {commit_message}", summary)
 
 

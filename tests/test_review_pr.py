@@ -55,7 +55,6 @@ def _review_routes(routes, reviews):
             ("post", "graphql"): (200, {"data": {"viewer": {"login": "bot"}}}),
             ("get", "repos/org/repo/pulls/7"): (200, pr),
             ("get", f"repos/org/repo/compare/base...{HEAD}"): (200, DIFF),
-            ("get", f"repos/org/repo/compare/{'a' * 40}...{HEAD}"): (200, "diff --git a/app.py b/app.py\n+since = 1"),
             ("get", "repos/org/repo/pulls/7/reviews"): (200, reviews),
             ("get", "repos/org/repo/pulls/7/comments"): (
                 200,
@@ -185,7 +184,7 @@ def test_main_review_request_runs_agent_tools_and_posts_body_when_anchors_reject
     outputs = {o["call_id"]: o["output"] for o in post.call_args_list[1].kwargs["json"]["input"] if "call_id" in o}
     prompt = post.call_args_list[0].kwargs["json"]["input"][1]["content"]
     assert "PR #7 by @contrib (NONE) 2026-03-01T10:00:00Z" in prompt and "BODY:\nFixes y." in prompt
-    assert "CHANGED SINCE YOUR LAST REVIEW:\ndiff --git a/app.py b/app.py\n+since = 1" in prompt
+    assert f"since your last review, at commit {'a' * 40}" in str(post.call_args_list[0].kwargs["json"])
     for text in (prompt, outputs["c1"]):
         assert "@contrib (MEMBER) 2026-03-01T11:00:00Z: Ready" in text
         assert "Review 7 (commit aaaaaaa, COMMENTED) @bot (NONE) 2026-03-01T10:30:00Z" in text

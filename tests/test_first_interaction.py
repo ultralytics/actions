@@ -310,7 +310,7 @@ def test_pr_diff_covers_what_people_changed(github_api, monkeypatch, tmp_path, d
             "ahead_by": int(git("rev-list", "--count", f"{base}..{head}")),
         },
     )
-    monkeypatch.setattr(review_pr.Action, "git", REAL_GIT)
+    monkeypatch.setattr(review_pr.Action, "git", staticmethod(REAL_GIT))
     git("clone", "-q", "--depth=1", "-b", "pr", tmp_path.as_uri(), tmp_path / "clone")
     monkeypatch.chdir(tmp_path / "clone")
     git("-C", "clone", "config", f"url.{tmp_path.as_uri()}.insteadOf", "https://github.com/org/repo.git")

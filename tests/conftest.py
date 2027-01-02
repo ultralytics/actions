@@ -6,6 +6,8 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 
+from actions.utils import Action
+
 
 @pytest.fixture
 def github_api(monkeypatch):
@@ -42,22 +44,29 @@ def github_api(monkeypatch):
     for method in ("get", "post", "patch", "put", "delete"):
         monkeypatch.setattr(f"requests.Session.{method}", MagicMock(side_effect=handler(method)))
 
-    def git(self, *args, stdin=""):
+    real_git = Action.git
+
+    def git(*args, stdin=""):
         """Serve a diff from its compare route, and files from their contents and trees routes."""
+
+        def route(suffix):
+            """Return the first route that ends with suffix."""
+            return next((value for (_, path), value in routes.items() if path.endswith(suffix)), (404, ""))
+
         if args[0] == "cat-file":
             sha, _, path = stdin.strip().partition(":")
-            status, text = routes.get(("get", f"repos/{self.repository}/contents/{path}?ref={sha}"), (404, ""))
+            status, text = route(f"/contents/{path}?ref={sha}")
             return f"{sha} blob {len(text)}\n{text}\n" if status == 200 else f"{stdin.strip()} missing\n"
         if args[0] == "ls-tree":
-            tree = routes["get", f"repos/{self.repository}/git/trees/{args[-1]}?recursive=1"][1]["tree"]
+            tree = route(f"/git/trees/{args[-1]}?recursive=1")[1]["tree"]
             return "".join(f"100644 blob {'a' * 40} 1\t{entry['path']}\0" for entry in tree)
         if "grep" in args:
             raise subprocess.CalledProcessError(1, "git grep")  # no match
-        if args[0] != "diff":
-            return ""
-        data = routes["get", args[1]][1]
-        return data.get("diff", "") if isinstance(data, dict) else data
+        if args[0] == "diff":
+            data = routes["get", args[1]][1]
+            return data.get("diff", "") if isinstance(data, dict) else data
+        return "" if args[0] == "fetch" or "--reverse" in args else real_git(*args)
 
     monkeypatch.setattr("actions.utils.github_utils.time.sleep", lambda seconds: None)
-    monkeypatch.setattr("actions.utils.github_utils.Action.git", git)
+    monkeypatch.setattr("actions.utils.github_utils.Action.git", staticmethod(git))
     return routes, calls

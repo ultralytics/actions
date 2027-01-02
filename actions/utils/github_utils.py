@@ -8,7 +8,6 @@ import os
 import re
 import subprocess
 import time
-from base64 import b64encode
 from itertools import count
 from pathlib import Path
 
@@ -211,40 +210,23 @@ class Action:
             return True
         return False
 
-    def git(self, *args: str, stdin: str = "") -> str:
-        """Run Git in this run's clone with its token."""
-        auth = b64encode(f"x-access-token:{self.token}".encode()).decode()
-        env = {
-            **os.environ,
-            "GIT_ATTR_SOURCE": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",  # no .gitattributes can hide files from a diff
-            "GIT_CONFIG_COUNT": "2",
-            "GIT_CONFIG_KEY_0": "http.https://github.com/.extraHeader",
-            "GIT_CONFIG_VALUE_0": "",  # replace the token that actions/checkout stored
-            "GIT_CONFIG_KEY_1": "http.https://github.com/.extraHeader",
-            "GIT_CONFIG_VALUE_1": f"Authorization: Basic {auth}",
-        }
-        result = subprocess.run(["git", *args], env=env, input=stdin.encode(), stdout=subprocess.PIPE, check=True)
+    @staticmethod
+    def git(*args: str, stdin: str = "") -> str:
+        """Run Git in this run's clone."""
+        result = subprocess.run(["git", *args], input=stdin.encode(), capture_output=True, check=True)
         return result.stdout.decode("utf-8", "replace")
 
-    def _diff(self, base: str, head: str) -> tuple[str, str]:
-        """Fetch all files of `head`, a commit or tag, and of the commit where it left `base`. Return that and the diff."""
+    def get_diff(self, base: str, head: str) -> tuple[str, str]:
+        """Fetch `head`, a commit or tag, into the clone. Return the commit where it left `base` and the diff from it."""
         url = f"{GITHUB_API_URL}/repos/{self.repository}/compare/{base}...{head}?per_page=1&page=2"  # no file list
         response = self.get(url, retry_statuses=(404,))  # a push to a fork takes a moment to arrive
-        for _ in range(3 if response.status_code == 200 else 0):
-            start, depth = response.json()["merge_base_commit"]["sha"], response.json()["ahead_by"] + 1
-            try:
-                repo = f"https://github.com/{self.repository}.git"
-                shallow = self.git("rev-parse", "--is-shallow-repository").strip() == "true"
-                limit = [f"--depth={depth}"] if shallow else []  # a depth would cut a full clone's history
-                self.git("fetch", "-q", "--no-tags", "--no-recurse-submodules", *limit, repo, head)
-                return start, self.git("diff", start, "FETCH_HEAD")
-            except subprocess.CalledProcessError:
-                time.sleep(3)
-        return base, "ERROR: UNABLE TO RETRIEVE DIFF."
-
-    def get_compare_diff(self, base: str, head: str, keep: set[str] | None = None) -> tuple[str, list[str]]:
-        """Return the filtered diff between two tags or commits, optionally of the files in `keep` only."""
-        return filter_diff_text(self._diff(base, head)[1], keep=keep)
+        if response.status_code != 200:
+            return base, "ERROR: UNABLE TO RETRIEVE DIFF."
+        start, depth = response.json()["merge_base_commit"]["sha"], response.json()["ahead_by"] + 1
+        shallow = self.git("rev-parse", "--is-shallow-repository").strip() == "true"
+        limit = [f"--depth={depth}"] if shallow else []  # a depth would cut a full clone's history
+        self.git("fetch", "-q", "--no-tags", *limit, f"https://github.com/{self.repository}.git", head)
+        return start, self.git("diff", start, "FETCH_HEAD")
 
     def get_pr_diff(self) -> tuple[str, list[str]]:
         """Reload the PR once and cache its diff between immutable base and head commits."""
@@ -258,7 +240,7 @@ class Action:
             not original_head or self.pr["head"]["sha"] == original_head
         ):
             self.pr["head"]["sha"] = pushed_sha
-        start, diff = self._diff(self.pr["base"]["sha"], self.pr["head"]["sha"])
+        start, diff = self.get_diff(self.pr["base"]["sha"], self.pr["head"]["sha"])
         self.pr["base"]["sha"] = start
         # The App formats every file when a PR opens: keep those that differ before its commits or after them. Only its
         # status proves who made a commit, since anyone can copy the message to hide code from the review
