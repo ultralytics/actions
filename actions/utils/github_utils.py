@@ -225,9 +225,13 @@ class Action:
         start, depth = response.json()["merge_base_commit"]["sha"], response.json()["ahead_by"] + 1
         shallow = self.git("rev-parse", "--is-shallow-repository").strip() == "true"
         limit = [f"--depth={depth}"] if shallow else []  # a depth would cut a full clone's history
-        self.git("fetch", "-q", "--no-tags", *limit, f"https://github.com/{self.repository}.git", head)
-        # Attributes come from the start, or a PR's own .gitattributes could hide its code from the review
-        return start, self.git(f"--attr-source={start}", "diff", start, "FETCH_HEAD")
+        try:
+            self.git("fetch", "-q", "--no-tags", *limit, f"https://github.com/{self.repository}.git", head)
+            # Attributes come from the start, or a PR's own .gitattributes could hide its code from the review
+            return start, self.git(f"--attr-source={start}", "diff", start, "FETCH_HEAD")
+        except subprocess.CalledProcessError as e:
+            print(f"Git failed: {e.stderr.decode('utf-8', 'replace')}")
+            return base, "ERROR: UNABLE TO RETRIEVE DIFF."
 
     def get_pr_diff(self) -> tuple[str, list[str]]:
         """Reload the PR once and cache its diff between immutable base and head commits."""
@@ -248,7 +252,9 @@ class Action:
         log = (
             ""
             if diff.startswith("ERROR:")
-            else self.git("log", "--reverse", "--format=%H %P\t%s", f"{start}..FETCH_HEAD")
+            else self.git(
+                "log", "--reverse", "--min-parents=1", "--max-parents=1", "--format=%H %P\t%s", f"{start}..FETCH_HEAD"
+            )
         )
         spans, keep, added = [], None, set()
         for commit in filter(None, log.split("\n")):
