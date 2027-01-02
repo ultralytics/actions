@@ -558,6 +558,16 @@ def _review_checks(event: Action | None, head_sha: str | None, limit: int = MAX_
     return _clip_tool_output("\n".join(lines + failures), limit)
 
 
+def _approval_ineligible(event: Action | None) -> bool:
+    """Whether a PR posts COMMENT only (fork PR or the reviewer's own PR) and never receives APPROVE."""
+    if not event or not event.pr:
+        return False
+    pr_author = (event.pr.get("user") or {}).get("login")
+    return ((event.pr.get("head") or {}).get("repo") or {}).get("full_name") != event.repository or (
+        bool(pr_author) and pr_author == event.get_username()
+    )
+
+
 def generate_pr_review(
     repository: str,
     diff: tuple[str, list[str]],
@@ -738,6 +748,11 @@ def generate_pr_review(
                         "inline when possible. Distinguish local results from CI. Note demonstrated gaps in coverage of "
                         "the deciding case. Omit test inventories and unrelated gaps. Never claim "
                         "checks you did not run or observe."
+                        + (
+                            ' This review posts as COMMENT, not APPROVE: do not write "Approving", "Approved", or "LGTM".'
+                            if _approval_ineligible(event)
+                            else ""
+                        )
                     ),
                 },
                 "approve": {
@@ -918,11 +933,7 @@ def post_review_summary(event: Action, review_data: dict, history: dict | None =
         or review_data.get("comments_before_filtering", 0) > len(comments)
     )
     # Fork PRs and the reviewer's own PRs never receive a formal approval
-    pr_author = (event.pr.get("user") or {}).get("login")
-    ineligible = ((event.pr.get("head") or {}).get("repo") or {}).get("full_name") != event.repository or (
-        bool(pr_author) and pr_author == event.get_username()
-    )
-    event_type = "COMMENT" if blocked or ineligible else "APPROVE"
+    event_type = "COMMENT" if blocked or _approval_ineligible(event) else "APPROVE"
     superseded = []
     for previous in history.get("reviews", []):
         if (
