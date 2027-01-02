@@ -22,6 +22,9 @@ def github_api(monkeypatch):
             path = url.replace("https://api.github.com/", "")
             calls.append((method, path, json))
             route = routes.get((method, path), (404, {"message": "Not Found"}))
+            diff = path.replace("?per_page=1&page=2", "")
+            if diff != path and (method, diff) in routes:  # a diff's start: name the route that the fake Git reads
+                route = (routes[method, diff][0], {"merge_base_commit": {"sha": diff}, "ahead_by": 1})
             status, data = route(json) if callable(route) else route
             return MagicMock(
                 status_code=status,
@@ -37,4 +40,14 @@ def github_api(monkeypatch):
 
     for method in ("get", "post", "patch", "put", "delete"):
         monkeypatch.setattr(f"requests.Session.{method}", MagicMock(side_effect=handler(method)))
+
+    def git(self, *args):
+        """Serve a diff from its compare route."""
+        if args[0] != "diff":
+            return ""
+        data = routes["get", args[1]][1]
+        return data.get("diff", "") if isinstance(data, dict) else data
+
+    monkeypatch.setattr("actions.utils.github_utils.time.sleep", lambda seconds: None)
+    monkeypatch.setattr("actions.utils.github_utils.Action.git", git)
     return routes, calls

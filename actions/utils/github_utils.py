@@ -6,9 +6,12 @@ import http.cookiejar
 import json
 import os
 import re
+import subprocess
 import time
+from base64 import b64encode
 from itertools import count
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -60,7 +63,6 @@ class Action:
         self.repository = self.event_data.get("repository", {}).get("full_name")
         self.owner, self.repo_name = self.repository.split("/") if self.repository else (None, None)
         self.headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json"}
-        self.headers_diff = {"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github.v3.diff"}
         self.session = requests.Session()
         self.session.cookies.set_policy(http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))  # thread-safe Bearer
         # Retry transient GitHub failures: connection errors for every method, 429/5xx only for idempotent methods so a
@@ -76,6 +78,7 @@ class Action:
         self.session.mount("https://", HTTPAdapter(max_retries=retry))
         self.verbose = verbose
         self.eyes_reaction_id = None
+        self._history = None
         self._pr_diff_cache = None
         self._added_files = None
         self._username_cache = None
@@ -210,13 +213,42 @@ class Action:
             return True
         return False
 
+    def git(self, *args: str) -> str:
+        """Run Git in a private repository that holds only the commits it fetches and the files that a diff needs."""
+        if not self._history:
+            self._history = TemporaryDirectory()
+            self.git("init", "-q", "--bare")
+            self.git("remote", "add", "origin", f"https://github.com/{self.repository}.git")
+        env = {
+            **os.environ,
+            "GIT_DIR": self._history.name,
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "http.https://github.com/.extraHeader",
+            "GIT_CONFIG_VALUE_0": f"Authorization: Basic {b64encode(f'x-access-token:{self.token}'.encode()).decode()}",
+        }
+        result = subprocess.run(["git", *args], env=env, stdout=subprocess.PIPE, check=True)
+        return result.stdout.decode("utf-8", "replace")
+
+    def _diff(self, base: str, head: str) -> tuple[str, str]:
+        """Fetch only what `head`, a commit or tag, adds to `base`. Return the commit where it starts and its diff."""
+        url = f"{GITHUB_API_URL}/repos/{self.repository}/compare/{base}...{head}?per_page=1&page=2"  # no file list
+        response = self.get(url, retry_statuses=(404,))  # a push to a fork takes a moment to arrive
+        for _ in range(3 if response.status_code == 200 else 0):
+            start, depth = response.json()["merge_base_commit"]["sha"], response.json()["ahead_by"] + 1
+            try:
+                self.git("fetch", "-q", "--filter=blob:none", f"--depth={depth}", "origin", head)
+                return start, self.git("diff", start, "FETCH_HEAD")
+            except subprocess.CalledProcessError:
+                time.sleep(3)
+        return base, "ERROR: UNABLE TO RETRIEVE DIFF."
+
     def get_compare_diff(self, base: str, head: str, keep: set[str] | None = None) -> tuple[str, list[str]]:
-        """Retrieve the filtered diff between two tags or commits, optionally of the files in `keep` only."""
-        r = self.get(f"{GITHUB_API_URL}/repos/{self.repository}/compare/{base}...{head}", headers=self.headers_diff)
-        return filter_diff_text(r.text if r.status_code == 200 else f"Failed to get diff: {r.text}", keep=keep)
+        """Return the filtered diff between two tags or commits, optionally of the files in `keep` only."""
+        return filter_diff_text(self._diff(base, head)[1], keep=keep)
 
     def get_pr_diff(self) -> tuple[str, list[str]]:
-        """Retrieve the live PR once and cache its diff pinned to immutable base and head commits."""
+        """Reload the PR once and cache its diff between immutable base and head commits."""
         if self._pr_diff_cache:
             return self._pr_diff_cache
 
@@ -227,33 +259,31 @@ class Action:
             not original_head or self.pr["head"]["sha"] == original_head
         ):
             self.pr["head"]["sha"] = pushed_sha
-        repo, base, head = f"{GITHUB_API_URL}/repos/{self.repository}", self.pr["base"]["sha"], self.pr["head"]["sha"]
-        url = f"{repo}/compare/{base}...{head}"
-        # A head just pushed to a fork can briefly 404 on the base repo while propagating asynchronously
-        response = self.get(url, headers=self.headers_diff, retry_statuses=(404,))
-        # The App formats every file when a PR opens: keep those that people changed between its commits. Only its status
-        # proves who made a commit, since anyone can copy the message to hide code from the review
-        compare = self.get(url)
-        data, keep, start, spans = compare.json() if compare.status_code == 200 else {}, None, base, []
-        for commit in data.get("commits") or []:
-            sha = commit["sha"]
-            if commit["commit"]["message"].startswith("Auto-format by ") and any(
-                s["description"] == "In progress (formatted)" for s in self.paginate(f"{repo}/commits/{sha}/statuses")
+        start, diff = self._diff(self.pr["base"]["sha"], self.pr["head"]["sha"])
+        self.pr["base"]["sha"] = start
+        # The App formats every file when a PR opens: keep those that differ before its commits or after them. Only its
+        # status proves who made a commit, since anyone can copy the message to hide code from the review
+        log = (
+            ""
+            if diff.startswith("ERROR:")
+            else self.git("log", "--reverse", "--format=%H %P\t%s", f"{start}..FETCH_HEAD")
+        )
+        spans, keep, added = [], None, set()
+        for commit in filter(None, log.split("\n")):
+            shas, _, subject = commit.partition("\t")
+            if subject.startswith("Auto-format by ") and any(
+                status["description"] == "In progress (formatted)"
+                for status in self.paginate(
+                    f"{GITHUB_API_URL}/repos/{self.repository}/commits/{shas.split()[0]}/statuses"
+                )
             ):
-                spans.append(f"{start}...{commit['parents'][0]['sha']}")
-                start = sha
-            elif spans and len(commit["parents"]) > 1:  # a merge can undo what the base branch changed
-                spans += [f"{start}...{parent['sha']}" for parent in commit["parents"]]
-        if spans and len(data["commits"]) < 250:  # GitHub lists at most 250
-            replies = [self.get(f"{repo}/compare/{span}") for span in (*spans, f"{start}...{head}")]
-            files = [r.json().get("files") if r.status_code == 200 else None for r in replies]
-            if all(f is not None and len(f) < 300 for f in files):  # GitHub lists at most 300
-                keep = {f.get(k) for span in files for f in span for k in ("filename", "previous_filename")}
-        diff = "ERROR: UNABLE TO RETRIEVE DIFF."
-        if response.status_code == 200:
-            diff = response.text or "ERROR: EMPTY DIFF, NO CODE CHANGES IN THIS PR."
-        added: set[str] = set()
-        self._pr_diff_cache = filter_diff_text(diff, added, keep)
+                formatted, before = shas.split()
+                spans.append((start, before))
+                start = formatted
+        if spans:
+            spans.append((start, "FETCH_HEAD"))
+            keep = set("".join(self.git("diff", "-z", "--name-only", "--no-renames", *s) for s in spans).split("\0"))
+        self._pr_diff_cache = filter_diff_text(diff or "ERROR: EMPTY DIFF, NO CODE CHANGES IN THIS PR.", added, keep)
         self._added_files = sorted(added)
         return self._pr_diff_cache
 

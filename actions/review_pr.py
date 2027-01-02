@@ -779,7 +779,8 @@ def generate_pr_review(
         f"Files with reviewable diffs: {len(file_list)} "
         f"({', '.join(file_list[:30])}{'...' if len(file_list) > 30 else ''}), Lines: {lines_changed}"
         + (
-            "\nLarge PR: the diff below is truncated. Use list_changed_files and read_diff for the rest."
+            "\nLarge PR: the diff below is shortened. Read what you need of the rest with list_changed_files and "
+            "read_diff, and never approve code that you have not read."
             if diff_truncated
             else ""
         )
@@ -1011,7 +1012,6 @@ def post_review_summary(event: Action, review_data: dict, history: dict | None =
         or not review_data.get("diff_files")
         or any(c.get("severity") != "SUGGESTION" for c in comments)
         or review_data.get("comments_before_filtering", 0) > len(comments)
-        or review_data.get("diff_truncated")
     )
     # Fork PRs and the reviewer's own PRs never receive a formal approval
     pr_author = (event.pr.get("user") or {}).get("login")

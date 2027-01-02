@@ -9,6 +9,8 @@ import requests
 from actions import first_interaction, review_pr
 from actions.first_interaction import get_event_content, get_first_interaction_response, get_pr_first_comment_template
 
+REAL_GIT = review_pr.Action.git  # before the github_api fixture replaces it
+
 
 def test_pr_first_comment_preserves_contributor_guidance():
     """Test PR acknowledgments retain the complete contributor checklist and links."""
@@ -262,43 +264,68 @@ def test_pr_head_sha_prefers_live_value():
 
 
 @pytest.mark.parametrize(
-    "description, merged, reviewed",
-    [("In progress (formatted)", False, False), ("In progress", False, True), ("In progress (formatted)", True, True)],
+    "description, merged, expected",
+    [
+        ("In progress (formatted)", False, {"new.py", "fake.py", "after.py"}),
+        ("In progress (formatted)", True, {"new.py", "fake.py", "after.py", "main.py"}),
+        ("In progress", False, {"new.py", "fake.py", "after.py", "main.py", "app.py"}),
+    ],
 )
-def test_pr_diff_is_filtered_at_retrieval(github_api, description, merged, reviewed):
-    """Test every PR diff consumer skips generated files and those only the App formatted, never a copied message's or
-    those a merge may have reverted.
-    """
+def test_pr_diff_covers_what_people_changed(github_api, monkeypatch, tmp_path, description, merged, expected):
+    """Test a real history's diff leaves out what only the App formatted, never a copied message's or a merge's undo."""
     routes, calls = github_api
-    pr = {"number": 1, "base": {"sha": "base"}, "head": {"sha": "head"}}
-    names = ("before.py", "after.py", "main.py", "app.py", "dist/client.js")
-    diff = "\n".join(f"diff --git a/{name} b/{name}\n+{name}" for name in names)
-    message = {"message": "Auto-format by https://x"}
-    copied = {"sha": "copied", "parents": [{"sha": "base"}], "commit": message}
-    commit = {"sha": "fmt", "parents": [{"sha": "opened"}], "commit": message}
-    merges = [{"sha": "m", "parents": [{"sha": "fmt"}, {"sha": "main"}], "commit": {"message": "Merge"}}] * merged
-    routes.update(
+
+    def git(*args):
+        """Run Git in the test repository."""
+        user = ("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false")
+        return subprocess.run(
+            ["git", "-C", tmp_path, *user, *args], check=True, stdout=subprocess.PIPE, text=True
+        ).stdout
+
+    def commit(message, *names):
+        """Append a line to each file, commit and return the commit."""
+        for name in names:
+            with open(tmp_path / name, "a") as f:
+                f.write(f"{message}\n" * (30 if message == "base" else 3))
+        git("add", "-A")
+        git("commit", "-qm", message)
+        return git("rev-parse", "HEAD").strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "uploadpack.allowFilter", "true")
+    (tmp_path / "dist").mkdir()
+    base = commit("base", "old.py", "after.py", "main.py", "app.py", "dist/client.js")
+    git("checkout", "-qb", "pr")
+    git("mv", "old.py", "new.py")
+    commit("open", "dist/client.js")
+    commit("Auto-format by https://x", "fake.py")
+    formatted = commit("Auto-format by https://x", "new.py", "after.py", "main.py", "app.py")
+    head = commit("more", "after.py")
+    if merged:
+        git("checkout", "-q", "main")
+        base = commit("fix", "main.py")
+        git("checkout", "-q", "pr")
+        git("merge", "-q", "-s", "ours", "-m", "merge", "main")
+        head = git("rev-parse", "HEAD").strip()
+
+    pr = {"number": 1, "base": {"sha": base}, "head": {"sha": head}}
+    routes["get", "repos/org/repo/pulls/1"] = (200, pr)
+    routes["get", f"repos/org/repo/commits/{formatted}/statuses"] = (200, [{"description": description}])
+    routes["get", f"repos/org/repo/compare/{base}...{head}?per_page=1&page=2"] = (
+        200,
         {
-            ("get", "repos/org/repo/pulls/1"): (200, pr),
-            ("get", "repos/org/repo/compare/base...head"): (200, {"diff": diff, "commits": [copied, commit, *merges]}),
-            ("get", "repos/org/repo/commits/fmt/statuses"): (200, [{"description": description}]),
-            ("get", "repos/org/repo/compare/base...opened"): (
-                200,
-                {"files": [{"filename": "new.py", "previous_filename": "before.py"}, {"filename": "dist/client.js"}]},
-            ),
-            ("get", "repos/org/repo/compare/fmt...fmt"): (200, {"files": []}),
-            ("get", "repos/org/repo/compare/fmt...main"): (200, {"files": [{"filename": "main.py"}]}),
-            ("get", "repos/org/repo/compare/fmt...head"): (200, {"files": [{"filename": "after.py"}]}),
-        }
+            "merge_base_commit": {"sha": git("merge-base", base, head).strip()},
+            "ahead_by": int(git("rev-list", "--count", f"{base}..{head}")),
+        },
     )
+    monkeypatch.setattr(review_pr.Action, "git", REAL_GIT)
     event = review_pr.Action(token="t", event_data={"repository": {"full_name": "org/repo"}, "pull_request": pr})
+    event.git("remote", "set-url", "origin", tmp_path.as_uri())
     text, skipped = event.get_pr_diff()
     count = len(calls)
     assert event.get_pr_diff() == (text, skipped) and len(calls) == count  # cached
-    assert "+before.py" in text and "+after.py" in text
-    assert ("+main.py" in text) is reviewed
-    assert ("+app.py" in text) is (description == "In progress")
-    assert skipped == ["dist/client.js"]
+    assert set(review_pr.parse_diff_files(text)[0]) == expected
+    assert skipped == ["dist/client.js"] and event._added_files == ["fake.py"]
 
 
 def test_post_review_summary_numbers_reviews_and_logs_findings():
@@ -411,7 +438,7 @@ def test_limit_diff_shortens_long_files_and_long_lists():
 
 
 def test_incomplete_review_evidence_cannot_approve():
-    """Test unavailable or truncated diffs produce comments rather than approvals."""
+    """Test an unavailable diff produces a comment and a shortened one a warning."""
     event = MagicMock()
     event.repository = "org/repo"
     event.pr = {"number": 7, "head": {"repo": {"full_name": "org/repo"}}}  # same-repository: only the guards comment
@@ -422,8 +449,9 @@ def test_incomplete_review_evidence_cannot_approve():
     assert event.post.call_args.kwargs["json"]["event"] == "COMMENT"
 
     clean = {"head_sha": "abc", "summary": "LGTM", "approve": True, "comments": [], "diff_files": {"a": {}}}
-    review_pr.post_review_summary(event, dict(clean, diff_truncated=True))
-    assert event.post.call_args.kwargs["json"]["event"] == "COMMENT"
+    review_pr.post_review_summary(event, dict(clean, diff_truncated=True))  # the session could read the rest
+    assert event.post.call_args.kwargs["json"]["event"] == "APPROVE"
+    assert "**Large PR**" in event.post.call_args.kwargs["json"]["body"]
 
     binary_review = review_pr.generate_pr_review("org/repo", ("", ["image.png"]), "PR", "", event, "abc")
     review_pr.post_review_summary(event, binary_review)
