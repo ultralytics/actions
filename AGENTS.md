@@ -32,36 +32,42 @@ Work on a feature branch in a new git worktree (`git fetch origin main && git wo
 5. **Share the branch.** Bots and people push to it too: `git pull --rebase` before pushing, and never reset or revert commits you did not author.
 6. **Clean up after the merge:** remove the PR's worktree and branch, and fast-forward local `main` if nobody is working in it.
 
-## Commands
-
-```bash
-uv venv --python 3.15 && source .venv/bin/activate && uv pip install -e ".[dev]"
-pytest tests -v
-INPUTS_PRETTIER=false INPUTS_SPELLING=false ultralytics-actions-format # the bot's exact ruff and docstring pass
-```
-
-Keep Python 3.8 compatibility; CI tests 3.8 and 3.15 on Ubuntu and macOS. Run pytest from the repository root. Tests patch env vars and network calls, never reach the network, and leave the working tree untouched.
-
 ## How it runs
 
-- This repository has two consumers, and every merge to `main` goes live for both at once:
-  - `action.yml` and the sub-actions (`<name>/action.yml`), which other repositories and users run from `ultralytics/actions@main`, built from the action checkout.
-  - The Ultralytics GitHub App (`ultralytics/automations`, redeployed by `publish.yml`'s `deploy-actions` job), which runs the same CLIs for every PR, new issue and new discussion in all other `ultralytics` repositories, and for fork PRs here. It also runs `actions/dispatch_actions.py`, which has no caller in this repository, for `@ultralytics/run-*` PR comments.
-- This is the only `ultralytics` repository that keeps a `format.yml`, as the live test of `action.yml`. It runs `@main`, so a PR's own `action.yml` edits run only after merge.
-- The App ignores `action.yml`, its inputs and its `if:` gates. It uses the package defaults plus Swift and Dart, with a few per-repository `INPUTS_*` and `HEADER` exceptions. Keep input semantics in the CLIs, and keep CLI names and env variables stable.
-- PR open (labels, summary, first review) → `actions/first_interaction.py`; requested reviews → `actions/review_pr.py`; models, providers and shared prompts → `actions/utils/openai_utils.py`. Formatting → `actions/format_code.py` for both consumers, except that `action.yml` has its own Dart step, which resolves packages first.
+Every merge to `main` goes live at once for the first two of these three consumers:
+
+- **`action.yml` and the sub-actions** (`<name>/action.yml`), which other repositories and outside users run from `ultralytics/actions@main`. Inputs, their defaults, CLI names and env variables are a public interface: keep them stable.
+- **The Ultralytics GitHub App** (`ultralytics/automations`, redeployed by `publish.yml`'s `deploy-actions` job), which handles every PR, new issue and new discussion in all other `ultralytics` repositories, and fork PRs here. It also runs `actions/dispatch_actions.py`, which has no caller in this repository, for `@ultralytics/run-*` PR comments.
+  - It ignores `action.yml`, its inputs and its `if:` gates, so input semantics belong in the CLIs. It uses the package defaults plus Swift and Dart, with a few per-repository `INPUTS_*` and `HEADER` exceptions.
+  - It also imports functions from this package, private ones included. Before you rename, delete or change the signature of one, search `ultralytics/automations` for it. If both repositories must change, say so in both PRs, so that they merge together.
+  - It has 300 seconds per event, so a slower model or service tier, or one more sequential model call, can cut a review off.
+- **The PyPI package**, whose newest release the release workflows of other repositories install for `version_utils.py` and `summarize_release.py`. They get a change only after a version bump is published.
+
+## Releases
+
+- Bump `__version__` in `actions/__init__.py` when package behavior changes, not for `action.yml` alone. Use `MAJOR.MINOR.PATCH` without suffixes, and raise only the patch number unless a maintainer asks for more, because the merge publishes to PyPI at once and that cannot be undone.
+- `publish.yml`'s `check` job runs only for the account it names. A bump merged by another account is skipped without an error and ships with that account's next push to `main`, unless `main` is by then more than two patch versions ahead of PyPI. That account must then run `publish.yml` by hand with `pypi` checked.
+- That job uses the `ultralytics-actions` already on PyPI, so a change to `version_utils.py` or `summarize_release.py` affects only the release after the one that ships it.
+
+## Verifying a change
+
+- `INPUTS_PRETTIER=false INPUTS_SPELLING=false ultralytics-actions-format` is the bot's exact Ruff and docstring pass.
+- `format.yml` runs `@main` and is active only in this repository, as the live test of `action.yml`. A PR's own `action.yml` edits therefore do not run on it. To test them live, open a throwaway PR whose `format.yml` uses `ultralytics/actions@<commit SHA>` and close it unmerged. The sub-actions it calls still come from `@main`.
+- The prompts serve every repository and outside users, so do not add a rule for a single case. Before changing their wording, run the old and new prompt several times on past PRs or issues that show the problem and on controls that should not change. Plausible rewordings have often changed nothing.
 
 ## Conventions
 
-- Bump `__version__` in `actions/__init__.py` (`MAJOR.MINOR.PATCH`, no suffixes) when package behavior changes; it gates only PyPI publishing.
+- Keep Python 3.8 compatibility, which CI tests. Ruff misses newer standard library methods such as `str.removesuffix`.
+- Call model providers with plain `requests`, never their SDKs: every consumer installs this package on each run, and most need one provider or none.
+- `ultralytics/actions/*@main`, Biome and lychee are unpinned on purpose, so that fixes reach every consumer. Do not pin them or report them in a review. Prettier is pinned because new releases have corrupted Jinja templates and list indentation in Markdown. Before changing `PRETTIER_VERSION`, format the `ultralytics/ultralytics` docs several times and check that the templates still parse and that later passes change nothing.
+- Tests never reach the network and leave the working tree untouched.
 - `ultralytics-actions-headers` adds license headers automatically; do not add or revert them by hand.
-- Google-style docstrings, single-line summaries where possible.
 - Commits and PRs use plain git identity: no AI attribution, co-author lines or generated-with footers.
 
 ## Pitfalls
 
+- **Partial GitHub data looks complete.** Lists default to 30 items per page, recursive trees can return `truncated: true`, and `Action.paginate` returns the pages it has when a request fails, unless you pass `hard=True`. Rule this out before reading a missing item as "none", "passed" or "deleted".
+- `Action` retries connection failures on every method, but 5xx responses only on `GET`, `PUT` and `DELETE`, because a repeated `POST` can post twice. The caller must handle a failed `POST` or `PATCH`.
+- Diffs, file reads and searches use the run's Git clone (`Action.git`), so every workflow or event that needs a diff must run in one.
 - Most configuration env vars (API keys, models, feature switches such as `REVIEW`, `HEADER`) are read into module constants at import. Setting `os.environ` later has no effect; patch the module attribute, such as `patch("actions.first_interaction.AUTO_PR_REVIEW", False)`.
-- Diffs, file reads and searches use the run's one Git clone (`Action.git`), which `get_diff` completes with the PR's commits and the one it starts from. Every event that needs a diff must therefore run in a clone: `action.yml` checks out the base branch, never PR code, for `pull_request_target` and closed PRs.
-- `Action`'s session retries connection failures on every method but 5xx responses only on `GET`/`PUT`/`DELETE`, so a `POST`/`PATCH` 5xx reaches the caller unretried.
-- `publish.yml`'s `check` job gates releases with the `ultralytics-actions` installed from PyPI, so a change to `version_utils.py` or `summarize_release.py` affects only the release after the one that ships it.
-- For a non-member, an `Alert` label from the model, in repositories that have that label, rewrites the title and body, locks the item and closes issues and discussions (`apply_and_check_labels`); `BLOCK_USER=true` also blocks the account org-wide.
+- For a non-member, an `Alert` label from the model, in repositories that have that label, rewrites the title and body, locks the item and closes issues and discussions (`apply_and_check_labels`); `BLOCK_USER=true` also blocks the account org-wide. A prompt change that makes `Alert` more likely hides real users' posts.
