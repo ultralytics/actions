@@ -11,7 +11,6 @@ import threading
 from fnmatch import translate as glob_to_regex
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import quote
 
 from requests import RequestException
 
@@ -73,40 +72,12 @@ def _match_glob(path: str, pattern: str | None) -> bool:
     return bool(_compile_glob(pattern).fullmatch(path))
 
 
-def _head_blobs(
-    event: Action | None, head_sha: str | None, local_checkout: bool, cache: dict | None = None
-) -> tuple[dict[str, int | None], bool]:
-    """Return `({path: size}, truncated)` for every blob at `head_sha`, optionally cached in `cache`."""
-    key = (head_sha, local_checkout)
-    if cache is not None and key in cache:
-        return cache[key]
-    if local_checkout:
-        result = subprocess.run(["git", "ls-tree", "-rlz", head_sha], capture_output=True, check=True)
-        value = (
-            {
-                path.decode("utf-8", errors="replace"): int(meta.split()[-1])
-                for entry in result.stdout.split(b"\0")
-                for meta, _, path in (entry.partition(b"\t"),)
-                if path and meta.split()[1] == b"blob"
-            },
-            False,
-        )
-    else:
-        response = event.get(f"{GITHUB_API_URL}/repos/{event.repository}/git/trees/{head_sha}?recursive=1")
-        if response.status_code != 200:
-            raise RuntimeError(f"list_files failed: HTTP {response.status_code}")
-        payload = response.json()
-        value = (
-            {
-                t["path"]: t["size"] if isinstance(t.get("size"), int) else None
-                for t in payload.get("tree", [])
-                if t.get("type") == "blob"
-            },
-            bool(payload.get("truncated")),
-        )
-    if cache is not None:
-        cache[key] = value
-    return value
+def _head_blobs(event: Action, head_sha: str, cache: dict) -> dict[str, int]:
+    """Return `{path: size}` for every file at `head_sha`, read once into `cache`."""
+    if head_sha not in cache:
+        entries = (entry.partition("\t") for entry in event.git("ls-tree", "-rlz", head_sha).split("\0"))
+        cache[head_sha] = {path: int(meta.split()[-1]) for meta, _, path in entries if " blob " in meta}
+    return cache[head_sha]
 
 
 def _clip(text: str, limit: int | None) -> str:
@@ -237,46 +208,17 @@ def _format_review_history(
     return "\n\n".join(kept_rev + sections)
 
 
-def _fetch_head_file(event: Action, sha: str, path: str) -> str | None:
-    """Fetch one file's text from the PR head via the GitHub contents API; None only if it does not exist (404)."""
-    url = f"{GITHUB_API_URL}/repos/{event.repository}/contents/{quote(path)}?ref={sha}"
-    headers = {**event.headers, "Accept": "application/vnd.github.raw+json"}
-    response = event.get(url, headers=headers, expected_status=[200, 403, 404])
-    if response.status_code == 200:
-        content_type = response.headers.get("Content-Type", "") if response.headers else ""
-        if isinstance(content_type, str) and content_type.startswith("application/json"):  # dirs/submodules ignore raw
-            raise ValueError(path)
-        return response.text
-    if response.status_code == 404:
-        return None
-    if response.status_code == 403 and "too_large" in (response.text or ""):
-        raise OverflowError(path)
-    raise RuntimeError(f"fetch failed for {path} at PR head: HTTP {response.status_code}")
-
-
-def _read_head_file(event: Action, head_sha: str | None, local_checkout: bool, path: str) -> str | None:
-    """Read the reviewed commit from local Git objects when available, otherwise the GitHub API."""
+def _read_head_file(event: Action, head_sha: str, path: str) -> str | None:
+    """Read a file from the reviewed commit, or return None if it does not exist."""
     if not path or Path(path).is_absolute() or ".." in Path(path).parts or "\n" in path or "\r" in path:
         raise ValueError(path)
-    if local_checkout:
-        result = subprocess.run(
-            ["git", "cat-file", "--batch", "--follow-symlinks"],
-            input=f"{head_sha}:{path}\n",
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="ignore",
-            check=True,
-        )
-        header, _, content = result.stdout.partition("\n")
-        if header.endswith(" missing"):
-            return None
-        if " blob " not in header:
-            raise ValueError(path)
-        return content[:-1]  # cat-file adds one newline after the blob
-    if not (event and head_sha):
+    output = event.git("cat-file", "--batch", "--follow-symlinks", stdin=f"{head_sha}:{path}\n")
+    header, _, content = output.partition("\n")
+    if header.endswith(" missing"):
         return None
-    return _fetch_head_file(event, head_sha, path)
+    if " blob " not in header:
+        raise ValueError(path)
+    return content[:-1]  # cat-file adds one newline after the blob
 
 
 def _split_augmented_diff_by_file(augmented_diff: str) -> dict[str, list[str]]:
@@ -293,24 +235,18 @@ def _split_augmented_diff_by_file(augmented_diff: str) -> dict[str, list[str]]:
 
 
 def _find_oversized_added_files(
-    event: Action | None,
-    head_sha: str | None,
-    local_checkout: bool,
-    limit: int = 1_000_000,
-    tree_cache: dict | None = None,
+    event: Action | None, head_sha: str | None, tree_cache: dict, limit: int = 1_000_000
 ) -> list[tuple[str, int]] | None:
     """Return newly added files larger than `limit` bytes, or None when candidate sizes could not be verified."""
     candidates = getattr(event, "_added_files", None)
     if not isinstance(candidates, list) or not candidates:
         return []
-    if not head_sha or (not local_checkout and not event):
-        return None
     try:
-        blobs, _ = _head_blobs(event, head_sha, local_checkout, tree_cache)
+        blobs = _head_blobs(event, head_sha, tree_cache)
         oversized = []
         for p in candidates:
             if "\ufffd" in p or (sz := blobs.get(p)) is None:
-                return None  # undecodable or missing addition (e.g. truncated tree): fail closed
+                return None  # undecodable or missing addition: fail closed
             if sz > limit:
                 oversized.append((p, sz))
         return oversized
@@ -323,37 +259,34 @@ def build_review_agent_tools(
     augmented_diff: str = "",
     event: Action = None,
     head_sha: str | None = None,
-    local_checkout: bool = False,
     review_history: dict | None = None,
     skipped_files: list[str] | None = None,
     tree_cache: dict | None = None,
     prompt_history: str = "",
 ) -> tuple[list[dict], dict]:
-    """Build read-only tools for the review commit, using local Git objects when available."""
+    """Build read-only tools for the review commit."""
     diff_files = diff_files or {}
     review_history = review_history or {}
     diff_chunks = _split_augmented_diff_by_file(augmented_diff)
     lock = threading.Lock()
     tree_cache = {} if tree_cache is None else tree_cache
 
-    def _reviewable_blobs(path_glob=None) -> tuple[list[tuple[str, int]], bool]:
-        """Return cached reviewable `(path, size)` entries and API truncation flag for `head_sha`."""
+    def _reviewable_blobs(path_glob=None) -> list[tuple[str, int]]:
+        """Return cached reviewable `(path, size)` entries for `head_sha`."""
         with lock:
-            blobs, truncated = _head_blobs(event, head_sha, local_checkout, tree_cache)
+            blobs = _head_blobs(event, head_sha, tree_cache)
         return [
             (p, sz)
             for p, sz in blobs.items()
             if _match_glob(p, path_glob)
             and not should_skip_file(p)
             and not any(part in COMMON_EXCLUDED_DIRS for part in Path(p).parent.parts)
-        ], truncated
+        ]
 
     def read_file(path: str, start_line=None, end_line=None) -> str:
         """Read a bounded line range from a file at the PR head."""
         try:
-            text = _read_head_file(event, head_sha, local_checkout, path)
-        except OverflowError:
-            return f"{path} is skipped because it is binary or too large."
+            text = _read_head_file(event, head_sha, path)
         except ValueError:
             return f"{path} is not a readable file at the PR head."
         if text is None:
@@ -374,23 +307,17 @@ def build_review_agent_tools(
 
     def list_files(path_glob=None) -> str:
         """List files at the PR head matching an optional glob."""
-        if not local_checkout and not (event and head_sha):
-            return "list_files is unavailable: no PR head to list from."
-        entries, truncated = _reviewable_blobs(path_glob)
-        files = sorted(path for path, _ in entries)
+        files = sorted(path for path, _ in _reviewable_blobs(path_glob))
         result = "\n".join(files[:300]) if files else "No matching files found."
         if len(files) > 300:
             result += f"\n... (showing 300 of {len(files)} files; pass path_glob to narrow)"
-        if truncated:
-            result += "\n... (repository tree truncated by GitHub API; listing may be incomplete)"
         return _clip_tool_output(result)
 
     def search_repo(query: str, path_glob=None) -> str:
         """Search committed repository text for agent review context."""
         if not query:
             return "query is required."
-        entries, _ = _reviewable_blobs(path_glob)
-        files = [path for path, size in entries if size is not None and size <= 500_000]
+        files = [path for path, size in _reviewable_blobs(path_glob) if size <= 500_000]
         matches = []
         batches, batch, batch_chars = [], [], 0
         for path in files:
@@ -402,22 +329,18 @@ def build_review_agent_tools(
         if batch:
             batches.append(batch)
         for chunk in batches:
-            with subprocess.Popen(
-                ["git", "--literal-pathspecs", "grep", "-nIzFe", query, head_sha, "--", *chunk],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                errors="ignore",
-            ) as process:
-                for match in process.stdout:
-                    path, _, rest = match.rstrip("\n").partition("\0")
-                    matches.append(f"{path[len(head_sha) + 1 :]}:{rest.replace(chr(0), ':', 1)}")
-                    if len(matches) >= 200 or sum(map(len, matches)) >= MAX_TOOL_OUTPUT_CHARS:
-                        process.terminate()
-                        process.wait()
-                        return _clip_tool_output("\n".join(matches))
-                if process.wait() not in (0, 1):
-                    raise RuntimeError(process.stderr.read())
+            try:
+                found = event.git("--literal-pathspecs", "grep", "-nIzFe", query, head_sha, "--", *chunk)
+            except subprocess.CalledProcessError as e:
+                if e.returncode != 1:  # 1 means no match
+                    raise
+                continue
+            for match in found.rstrip("\n").split("\n"):
+                path, _, rest = match.partition("\0")
+                matches.append(f"{path[len(head_sha) + 1 :]}:{rest.replace(chr(0), ':', 1)}")
+            if len(matches) >= 200:
+                break
+        matches = matches[:200]
         return _clip_tool_output("\n".join(matches)) if matches else "No matches found."
 
     def list_changed_files(path_glob=None) -> str:
@@ -520,20 +443,19 @@ def build_review_agent_tools(
     active = [
         (fn, desc, props)
         for fn, desc, props in specs
-        if (local_checkout or fn is not search_repo)
-        and (full_history != prompt_history or fn is not read_pr_conversation)
+        if full_history != prompt_history or fn is not read_pr_conversation
     ]
     tools = [{"type": "web_search"}, *(_tool(fn.__name__, desc, **props) for fn, desc, props in active)]
     handlers = {fn.__name__: fn for fn, _, _ in active}
     return tools, handlers
 
 
-def get_repo_guidelines(event: Action = None, head_sha: str | None = None, local_checkout: bool = False) -> str:
+def get_repo_guidelines(event: Action, head_sha: str) -> str:
     """Read the first available guideline file from the PR head, AGENTS.md before any other."""
     for filename in ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"):
         try:
-            content = (_read_head_file(event, head_sha, local_checkout, filename) or "")[:MAX_CONTEXT_FILE_CHARS]
-        except (ValueError, OverflowError) as e:  # non-file or >1 MB; let API/git retrieval errors propagate
+            content = (_read_head_file(event, head_sha, filename) or "")[:MAX_CONTEXT_FILE_CHARS]
+        except ValueError as e:  # not a file
             print(f"Skipping unreadable guideline {filename}: {e}")
             continue
         if content:
@@ -670,12 +592,11 @@ def generate_pr_review(
     lines_changed = sum(len(sides["RIGHT"]) + len(sides["LEFT"]) for sides in diff_files.values())
 
     review_model = get_review_model()
-    local_checkout = _verified_local_checkout(head_sha)
     if head_sha:
-        print(f"Reviewing PR head {head_sha[:7]} ({'local checkout' if local_checkout else 'via GitHub API'})")
+        print(f"Reviewing PR head {head_sha[:7]}")
     tree_cache = {}
-    guidelines_section = get_repo_guidelines(event, head_sha, local_checkout)
-    oversized_added_files = _find_oversized_added_files(event, head_sha, local_checkout, tree_cache=tree_cache)
+    guidelines_section = get_repo_guidelines(event, head_sha)
+    oversized_added_files = _find_oversized_added_files(event, head_sha, tree_cache)
 
     history = _format_review_history(
         review_history, limit=MAX_HISTORY_REVIEWS, clip=MAX_HISTORY_ITEM_CHARS, budget=MAX_HISTORY_CHARS
@@ -841,7 +762,6 @@ def generate_pr_review(
             augmented_diff,
             event,
             head_sha,
-            local_checkout,
             review_history,
             skipped_files,
             tree_cache=tree_cache,
@@ -924,17 +844,6 @@ def generate_pr_review(
         traceback.print_exc()
         summary = f"{ERROR_MARKER} (`{type(exc).__name__}`). Check the workflow log and request another review."
         return {"comments": [], "summary": summary, "head_sha": head_sha}
-
-
-def _verified_local_checkout(head_sha: str | None) -> bool:
-    """Check whether the reviewed commit is available locally, regardless of working-tree edits."""
-    return (
-        bool(head_sha)
-        and subprocess.run(
-            ["git", "cat-file", "-e", f"{head_sha}^{{commit}}"], capture_output=True, check=False
-        ).returncode
-        == 0
-    )
 
 
 def _discussion_body(comment: dict, bot_username: str | None = None) -> str:

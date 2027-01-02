@@ -157,7 +157,7 @@ def test_main_review_request_runs_agent_tools_and_posts_body_when_anchors_reject
                 _function_call("c8", "list_changed_files", path_glob="*.md"),
                 _function_call("locks", "list_changed_files", path_glob="*.lock"),
                 _function_call("lock", "read_diff", path="bun.lock", start_line=None, end_line=None),
-                _function_call("c9", "search_repo", query="y", path_glob=None),  # dropped without a local checkout
+                _function_call("c9", "search_repo", query="y", path_glob=None),
                 {"type": "function_call", "call_id": "c10", "name": "read_file", "arguments": "[1]"},
             ],
             "usage": {"input_tokens": 100, "output_tokens": 50, "output_tokens_details": {"reasoning_tokens": 40}},
@@ -206,7 +206,7 @@ def test_main_review_request_runs_agent_tools_and_posts_body_when_anchors_reject
     assert outputs["c8"] == "No changed files found."
     assert outputs["locks"] == "bun.lock (diff omitted)"
     assert outputs["lock"] == "bun.lock changed, but its diff was omitted."
-    assert outputs["c9"] == "Tool search_repo failed: KeyError: 'Unknown tool: search_repo'"
+    assert outputs["c9"] == "No matches found."
     assert outputs["c10"] == "Tool read_file failed: TypeError: function call arguments must decode to an object"
 
     posted = [body for method, url, body in calls if (method, url) == ("post", "repos/org/repo/pulls/7/reviews")]
@@ -265,7 +265,8 @@ def test_review_tools_read_local_checkout_safely(tmp_path, monkeypatch):
     subprocess.run(["git", "add", "."], check=True)
     subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "x"], check=True)
     head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    _, handlers = review_pr.build_review_agent_tools(head_sha=head_sha, local_checkout=True)
+    event = review_pr.Action(token="t", event_data={"repository": {"full_name": "org/repo"}})
+    _, handlers = review_pr.build_review_agent_tools(event=event, head_sha=head_sha)
 
     for path in ("../outside.py", "pkg"):  # path escapes and directories are not readable files
         assert handlers["read_file"](path=path, start_line=None, end_line=None).endswith(
@@ -273,7 +274,6 @@ def test_review_tools_read_local_checkout_safely(tmp_path, monkeypatch):
         )
     assert handlers["search_repo"](query="", path_glob=None) == "query is required."
     assert handlers["search_repo"](query="hit", path_glob=None).count("\n") == 199  # capped at 200 matches
-    assert review_pr.build_review_agent_tools()[1]["list_files"](path_glob=None).startswith("list_files is unavailable")
     assert handlers["read_file"](path="absent.py", start_line=None, end_line=None).endswith(
         "does not exist at the PR head."
     )

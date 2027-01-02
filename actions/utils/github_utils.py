@@ -11,7 +11,6 @@ import time
 from base64 import b64encode
 from itertools import count
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -78,7 +77,6 @@ class Action:
         self.session.mount("https://", HTTPAdapter(max_retries=retry))
         self.verbose = verbose
         self.eyes_reaction_id = None
-        self._history = None
         self._pr_diff_cache = None
         self._added_files = None
         self._username_cache = None
@@ -213,31 +211,32 @@ class Action:
             return True
         return False
 
-    def git(self, *args: str) -> str:
-        """Run Git in a private repository that holds only the commits it fetches and the files that a diff needs."""
-        if not self._history:
-            self._history = TemporaryDirectory()
-            self.git("init", "-q", "--bare")
-            self.git("remote", "add", "origin", f"https://github.com/{self.repository}.git")
+    def git(self, *args: str, stdin: str = "") -> str:
+        """Run Git in this run's clone with its token."""
+        auth = b64encode(f"x-access-token:{self.token}".encode()).decode()
         env = {
             **os.environ,
-            "GIT_DIR": self._history.name,
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_COUNT": "1",
+            "GIT_ATTR_SOURCE": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",  # no .gitattributes can hide files from a diff
+            "GIT_CONFIG_COUNT": "2",
             "GIT_CONFIG_KEY_0": "http.https://github.com/.extraHeader",
-            "GIT_CONFIG_VALUE_0": f"Authorization: Basic {b64encode(f'x-access-token:{self.token}'.encode()).decode()}",
+            "GIT_CONFIG_VALUE_0": "",  # replace the token that actions/checkout stored
+            "GIT_CONFIG_KEY_1": "http.https://github.com/.extraHeader",
+            "GIT_CONFIG_VALUE_1": f"Authorization: Basic {auth}",
         }
-        result = subprocess.run(["git", *args], env=env, stdout=subprocess.PIPE, check=True)
+        result = subprocess.run(["git", *args], env=env, input=stdin.encode(), stdout=subprocess.PIPE, check=True)
         return result.stdout.decode("utf-8", "replace")
 
     def _diff(self, base: str, head: str) -> tuple[str, str]:
-        """Fetch only what `head`, a commit or tag, adds to `base`. Return the commit where it starts and its diff."""
+        """Fetch all files of `head`, a commit or tag, and of the commit where it left `base`. Return that and the diff."""
         url = f"{GITHUB_API_URL}/repos/{self.repository}/compare/{base}...{head}?per_page=1&page=2"  # no file list
         response = self.get(url, retry_statuses=(404,))  # a push to a fork takes a moment to arrive
         for _ in range(3 if response.status_code == 200 else 0):
             start, depth = response.json()["merge_base_commit"]["sha"], response.json()["ahead_by"] + 1
             try:
-                self.git("fetch", "-q", "--filter=blob:none", f"--depth={depth}", "origin", head)
+                repo = f"https://github.com/{self.repository}.git"
+                shallow = self.git("rev-parse", "--is-shallow-repository").strip() == "true"
+                limit = [f"--depth={depth}"] if shallow else []  # a depth would cut a full clone's history
+                self.git("fetch", "-q", "--no-tags", "--no-recurse-submodules", *limit, repo, head)
                 return start, self.git("diff", start, "FETCH_HEAD")
             except subprocess.CalledProcessError:
                 time.sleep(3)

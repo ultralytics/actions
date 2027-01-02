@@ -150,11 +150,8 @@ def test_get_first_interaction_response(mock_get_response, mock_check_links):
 
 
 @patch("actions.review_pr._read_head_file", return_value=None)
-@patch("actions.review_pr._verified_local_checkout", return_value=True)
 @patch("actions.review_pr.get_agent_response")
-def test_generate_pr_review_uses_synchronous_response(
-    mock_get_agent_response, mock_checkout, mock_read, tmp_path, monkeypatch
-):
+def test_generate_pr_review_uses_synchronous_response(mock_get_agent_response, mock_read, tmp_path, monkeypatch):
     """Test PR reviews avoid background polling for code diffs."""
     monkeypatch.chdir(tmp_path)
     mock_get_agent_response.return_value = {"comments": [], "summary": "LGTM"}
@@ -205,7 +202,7 @@ def test_generate_pr_review_uses_synchronous_response(
 
 
 def test_review_agent_search_scans_local_checkout_only(tmp_path, monkeypatch):
-    """Test repo search scans the local checkout without escaping it and is dropped without a checkout."""
+    """Test repo search scans the local checkout without escaping it."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "secret.py").write_text("secret = True\n", encoding="utf-8")
     (tmp_path / "patterns.py").write_text("literal = '(a+)+$'\n", encoding="utf-8")
@@ -226,8 +223,8 @@ def test_review_agent_search_scans_local_checkout_only(tmp_path, monkeypatch):
     )
     head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     (tmp_path / "secret.py").write_text("uncommitted = True\n", encoding="utf-8")
-    assert review_pr._verified_local_checkout(head_sha)
-    tools, handlers = review_pr.build_review_agent_tools(head_sha=head_sha, local_checkout=True)
+    event = review_pr.Action(token="t", event_data={"repository": {"full_name": "org/repo"}})
+    tools, handlers = review_pr.build_review_agent_tools(event=event, head_sha=head_sha)
 
     assert "search_repo" in {t.get("name") for t in tools}
     assert "1: secret = True" in handlers["read_file"](path="secret.py", start_line=None, end_line=None)
@@ -244,10 +241,6 @@ def test_review_agent_search_scans_local_checkout_only(tmp_path, monkeypatch):
         query="workflow = True", path_glob=".github/**"
     )
     assert "No matches found." == handlers["search_repo"](query="outside_secret = True", path_glob=None)
-
-    tools, handlers = review_pr.build_review_agent_tools(local_checkout=False)
-    assert "search_repo" not in handlers
-    assert "search_repo" not in {t.get("name") for t in tools}
 
 
 def test_pr_head_sha_prefers_live_value():
@@ -292,7 +285,6 @@ def test_pr_diff_covers_what_people_changed(github_api, monkeypatch, tmp_path, d
         return git("rev-parse", "HEAD").strip()
 
     git("init", "-q", "-b", "main")
-    git("config", "uploadpack.allowFilter", "true")
     (tmp_path / "dist").mkdir()
     base = commit("base", "old.py", "after.py", "main.py", "app.py", "dist/client.js")
     git("checkout", "-qb", "pr")
@@ -319,8 +311,10 @@ def test_pr_diff_covers_what_people_changed(github_api, monkeypatch, tmp_path, d
         },
     )
     monkeypatch.setattr(review_pr.Action, "git", REAL_GIT)
+    git("clone", "-q", "--depth=1", "-b", "pr", tmp_path.as_uri(), tmp_path / "clone")
+    monkeypatch.chdir(tmp_path / "clone")
+    git("-C", "clone", "config", f"url.{tmp_path.as_uri()}.insteadOf", "https://github.com/org/repo.git")
     event = review_pr.Action(token="t", event_data={"repository": {"full_name": "org/repo"}, "pull_request": pr})
-    event.git("remote", "set-url", "origin", tmp_path.as_uri())
     text, skipped = event.get_pr_diff()
     count = len(calls)
     assert event.get_pr_diff() == (text, skipped) and len(calls) == count  # cached
@@ -522,46 +516,7 @@ def test_rejected_dismissal_of_active_approval_fails():
         review_pr.post_review_summary(event, {"head_sha": "abc", "summary": "Fix"}, history)
 
 
-def test_review_agent_tools_read_pr_head_via_api(tmp_path, monkeypatch):
-    """Test review tools serve PR-head content via the GitHub API regardless of local checkout."""
-    monkeypatch.chdir(tmp_path)
-    event = MagicMock()
-    event.repository = "org/repo"
-    event.headers = {"Authorization": "Bearer x"}
-    file_response = MagicMock(status_code=200, text="import torch\ntorch.zeros(1)\n")
-    missing_response = MagicMock(status_code=404)
-    tree_response = MagicMock(status_code=200)
-    tree_response.json.return_value = {
-        "tree": [{"path": "tests/test_python.py", "type": "blob"}, {"path": "docs", "type": "tree"}]
-    }
-
-    def fake_get(url, **kwargs):
-        if "/git/trees/" in url:
-            return tree_response
-        if "missing.py" in url:
-            return missing_response
-        return MagicMock(status_code=500) if "flaky.py" in url else file_response
-
-    event.get.side_effect = fake_get
-
-    _, handlers = review_pr.build_review_agent_tools({}, "", event, "a" * 40, local_checkout=False)
-
-    excerpt = handlers["read_file"](path="package-lock.json", start_line=1, end_line=1)
-    assert "1: import torch" in excerpt
-    assert handlers["read_file"](path="missing.py", start_line=None, end_line=None).endswith(
-        "does not exist at the PR head."
-    )
-    with pytest.raises(RuntimeError):  # transient API errors must not read as "file missing"
-        handlers["read_file"](path="flaky.py", start_line=None, end_line=None)
-
-    tree_response.status_code = 500
-    with pytest.raises(RuntimeError, match="list_files failed: HTTP 500"):
-        handlers["list_files"](path_glob=None)
-    tree_response.status_code = 200
-    assert handlers["list_files"](path_glob=None).splitlines() == ["tests/test_python.py"]
-
-
-@patch("actions.review_pr._fetch_head_file")
+@patch("actions.review_pr._read_head_file")
 def test_get_repo_guidelines_fetches_pr_head(mock_fetch):
     """Test guidelines prefer AGENTS.md over every other file and fall back only when it does not exist."""
     files = {"CLAUDE.md": "Other rules", "AGENTS.md": "Be nice", "CONTRIBUTING.md": "Onboarding"}
@@ -575,7 +530,6 @@ def test_get_repo_guidelines_fetches_pr_head(mock_fetch):
     del files["CLAUDE.md"]
     fallback = review_pr.get_repo_guidelines(event=MagicMock(), head_sha="abc")
     assert "CONTRIBUTING.md" in fallback and "Onboarding" in fallback
-    assert review_pr.get_repo_guidelines(event=None, head_sha="abc") == ""
 
 
 def test_review_agent_tools_can_list_and_read_changed_file_diffs():

@@ -1,5 +1,6 @@
 # Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 
+import subprocess
 from unittest.mock import MagicMock
 
 import pytest
@@ -41,8 +42,17 @@ def github_api(monkeypatch):
     for method in ("get", "post", "patch", "put", "delete"):
         monkeypatch.setattr(f"requests.Session.{method}", MagicMock(side_effect=handler(method)))
 
-    def git(self, *args):
-        """Serve a diff from its compare route."""
+    def git(self, *args, stdin=""):
+        """Serve a diff from its compare route, and files from their contents and trees routes."""
+        if args[0] == "cat-file":
+            sha, _, path = stdin.strip().partition(":")
+            status, text = routes.get(("get", f"repos/{self.repository}/contents/{path}?ref={sha}"), (404, ""))
+            return f"{sha} blob {len(text)}\n{text}\n" if status == 200 else f"{stdin.strip()} missing\n"
+        if args[0] == "ls-tree":
+            tree = routes["get", f"repos/{self.repository}/git/trees/{args[-1]}?recursive=1"][1]["tree"]
+            return "".join(f"100644 blob {'a' * 40} 1\t{entry['path']}\0" for entry in tree)
+        if "grep" in args:
+            raise subprocess.CalledProcessError(1, "git grep")  # no match
         if args[0] != "diff":
             return ""
         data = routes["get", args[1]][1]
