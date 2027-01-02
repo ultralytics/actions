@@ -262,16 +262,10 @@ def test_pr_head_sha_prefers_live_value():
 
 
 @pytest.mark.parametrize(
-    "description, merged, too_large, reviewed",
-    [
-        ("In progress (formatted)", False, False, False),
-        ("In progress (formatted)", False, True, False),
-        ("In progress", False, False, True),
-        ("In progress (formatted)", True, False, True),
-        ("In progress (formatted)", True, True, True),
-    ],
+    "description, merged, reviewed",
+    [("In progress (formatted)", False, False), ("In progress", False, True), ("In progress (formatted)", True, True)],
 )
-def test_pr_diff_is_filtered_at_retrieval(github_api, description, merged, too_large, reviewed):
+def test_pr_diff_is_filtered_at_retrieval(github_api, description, merged, reviewed):
     """Test every PR diff consumer skips generated files and those only the App formatted, never a copied message's or
     those a merge may have reverted.
     """
@@ -283,14 +277,10 @@ def test_pr_diff_is_filtered_at_retrieval(github_api, description, merged, too_l
     copied = {"sha": "copied", "parents": [{"sha": "base"}], "commit": message}
     commit = {"sha": "fmt", "parents": [{"sha": "opened"}], "commit": message}
     merges = [{"sha": "m", "parents": [{"sha": "fmt"}, {"sha": "main"}], "commit": {"message": "Merge"}}] * merged
-    files = [{"filename": n, "status": "modified", "patch": f"+{n}", "additions": 1, "deletions": 0} for n in names]
-    compare = {"diff": diff, "commits": [copied, commit, *merges], "files": files * 60}  # GitHub stops at 300
-    replies = iter([(406 if too_large else 200, compare), (200, compare)])
     routes.update(
         {
             ("get", "repos/org/repo/pulls/1"): (200, pr),
-            ("get", "repos/org/repo/pulls/1/files"): (200, files),
-            ("get", "repos/org/repo/compare/base...head"): lambda _: next(replies),
+            ("get", "repos/org/repo/compare/base...head"): (200, {"diff": diff, "commits": [copied, commit, *merges]}),
             ("get", "repos/org/repo/commits/fmt/statuses"): (200, [{"description": description}]),
             ("get", "repos/org/repo/compare/base...opened"): (
                 200,
@@ -404,6 +394,20 @@ def test_load_review_history():
     ]
     event.put.assert_not_called()
     event.delete.assert_not_called()
+
+
+def test_limit_diff_shortens_long_files_and_long_lists():
+    """Test one huge file never crowds out the others, and a PR of any size is shortened instead of refused."""
+    small, long, wide = (f"diff --git a/{n} b/{n}\n" + "+x\n" * 9 for n in ("a.py", "long.py", "wide.json"))
+    long, wide = long + "+x\n" * 5000, wide + "+" + "x" * 90000 + "\n"
+    assert review_pr.limit_diff(small, 10**6) == (small, False)
+
+    text, cut = review_pr.limit_diff(long + wide + small, 10**6)
+    assert cut and text.count("rest of this file not shown") == 2 and text.endswith(small) and len(text) < 5000
+    text, cut = review_pr.limit_diff(small * 1700, 10**6)
+    assert cut and text == small * 300
+    text, cut = review_pr.limit_diff(small * 300, 1000)
+    assert cut and len(text) <= 1000 and small in text
 
 
 def test_incomplete_review_evidence_cannot_approve():

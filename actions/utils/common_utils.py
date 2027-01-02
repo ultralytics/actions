@@ -284,6 +284,20 @@ def filter_diff_text(
     return "\n".join(filtered_lines), sorted(skipped_files)
 
 
+def limit_diff(diff_text: str, max_chars: int) -> tuple[str, bool]:
+    """Return the first 300 files, each up to 1,000 lines and 50,000 characters, and whether anything was left out."""
+    files = []
+    for file in re.split(r"^(?=diff --git )", diff_text, maxsplit=301, flags=re.MULTILINE)[:301]:  # [0] is empty
+        shown = "\n".join(file.split("\n", 1000)[:1000])[:50000]
+        if shown != file:
+            shown = shown.rpartition("\n")[0] + "\n... (rest of this file not shown)\n"
+        files.append(shown)
+    text = "".join(files)
+    if len(text) > max_chars:
+        text = text[:max_chars].rpartition("\n")[0]
+    return text, text != diff_text
+
+
 def _escape_md_path(path: str) -> str:
     """Escape ASCII control characters so filenames stay on a single line in Markdown."""
     return re.sub(r"[\x00-\x1f\x7f]", lambda m: repr(m.group())[1:-1], path)

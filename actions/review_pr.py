@@ -27,6 +27,7 @@ from .utils import (
     get_agent_response,
     get_review_model,
     json_schema_format,
+    limit_diff,
     parse_diff_path,
     remove_html_comments,
     sanitize_ai_text,
@@ -691,9 +692,7 @@ def generate_pr_review(
         f"{history}\n\n{changes}{_review_checks(event, head_sha, MAX_HISTORY_CHARS)}\n\n{guidelines_section}"
     )
     diff_budget = max(1000, REVIEW_PROMPT_CHARS - len(context))
-    diff_truncated = len(augmented_diff) > diff_budget
-    cut = augmented_diff.rfind("\n", 0, diff_budget) if diff_truncated else -1
-    diff_excerpt = augmented_diff[: cut if cut > 0 else diff_budget] if diff_truncated else augmented_diff
+    diff_excerpt, diff_truncated = limit_diff(augmented_diff, diff_budget)
     oversized_note = (
         "\n\nOVERSIZED ADDED FILES (> 1 MB — DO NOT APPROVE):\n"
         + "\n".join(f"- `{p}` ({sz / 1_000_000:.2f} MB)" for p, sz in oversized_added_files)
@@ -780,7 +779,7 @@ def generate_pr_review(
         f"Files with reviewable diffs: {len(file_list)} "
         f"({', '.join(file_list[:30])}{'...' if len(file_list) > 30 else ''}), Lines: {lines_changed}"
         + (
-            "\nLarge PR: the diff below is truncated. Use list_changed_files and read_diff for remaining files."
+            "\nLarge PR: the diff below is truncated. Use list_changed_files and read_diff for the rest."
             if diff_truncated
             else ""
         )
@@ -1008,7 +1007,6 @@ def post_review_summary(event: Action, review_data: dict, history: dict | None =
         or not summary
         or errored
         or review_data.get("oversized_added_files", []) != []  # non-empty or None (unverified)
-        or getattr(event, "_diff_incomplete", False) is True
         or head_moved
         or not review_data.get("diff_files")
         or any(c.get("severity") != "SUGGESTION" for c in comments)

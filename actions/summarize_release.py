@@ -12,6 +12,7 @@ from .utils import (
     Action,
     format_skipped_files_note,
     get_response,
+    limit_diff,
     remove_html_comments,
 )
 
@@ -169,7 +170,7 @@ def generate_release_summary(
             f"## 🎯 Purpose & Impact (bullet points explaining any benefits and potential impact to users)\n\n\n"
             f"Here's the information about the current PR:\n\n{current_pr_summary}\n\n"
             f"Here's the information about PRs merged between the previous release and this one:\n\n{pr_summaries[:30000]}\n\n"
-            f"Here's the release diff:\n\n{diff_text[:300000]}{format_skipped_files_note(skipped_files)}",
+            f"Here's the release diff:\n\n{limit_diff(diff_text, 300000)[0]}{format_skipped_files_note(skipped_files)}",
         },
     ]
     return get_response(messages) + release_suffix

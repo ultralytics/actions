@@ -15,7 +15,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from actions import __version__
-from actions.utils.common_utils import filter_diff_text, parse_diff_path, should_skip_file, split_pr_summary
+from actions.utils.common_utils import filter_diff_text, split_pr_summary
 
 GITHUB_API_URL = "https://api.github.com"
 GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
@@ -78,7 +78,6 @@ class Action:
         self.eyes_reaction_id = None
         self._pr_diff_cache = None
         self._added_files = None
-        self._diff_incomplete = False
         self._username_cache = None
         self._default_status = {
             "get": [200, 204],
@@ -250,71 +249,12 @@ class Action:
             files = [r.json().get("files") if r.status_code == 200 else None for r in replies]
             if all(f is not None and len(f) < 300 for f in files):  # GitHub lists at most 300
                 keep = {f.get(k) for span in files for f in span for k in ("filename", "previous_filename")}
+        diff = "ERROR: UNABLE TO RETRIEVE DIFF."
         if response.status_code == 200:
             diff = response.text or "ERROR: EMPTY DIFF, NO CODE CHANGES IN THIS PR."
-            added: set[str] = set()
-            self._pr_diff_cache = filter_diff_text(diff, added, keep)
-            self._added_files = sorted(added)
-            self._diff_incomplete = False
-            return self._pr_diff_cache
-        if response.status_code == 406:
-            # Lockfile-bloated PRs exceed GitHub's 20,000-line raw diff cap; rebuild from pinned compare JSON patches
-            files = data.get("files")
-            if keep is not None:
-                if len(files) >= 300:  # GitHub lists at most 300 here and 3000 there
-                    files = self.paginate(f"{repo}/pulls/{self.pr['number']}/files", hard=True)
-                    if len(files) >= 3000 or self.get_pr_head_sha() != head:  # cut off, or a newer commit's
-                        files = None
-                files = files and [f for f in files if f["filename"] in keep]
-            if files is not None and (files or keep is not None) and len(files) < 300:
-                chunks, skipped, added_list = [], [], []
-                for f in files:
-                    if not (name := f.get("filename")):
-                        continue
-                    status = f.get("status")
-                    if status in {"added", "copied"}:
-                        added_list.append(name)
-                    if should_skip_file(name):
-                        skipped.append(name)
-                        continue
-                    patch = f.get("patch")
-                    patch_lines = patch.split("\n") if patch else []
-                    complete = (
-                        isinstance(f.get("additions"), int)
-                        and isinstance(f.get("deletions"), int)
-                        and sum(line.startswith("+") for line in patch_lines) == f["additions"]
-                        and sum(line.startswith("-") for line in patch_lines) == f["deletions"]
-                        if patch
-                        else f.get("changes") == 0
-                    )
-                    header = f"diff --git a/{name} b/{name}"
-                    prev = f.get("previous_filename") or name
-                    if not complete or any(c in name + prev for c in "\r\n") or parse_diff_path(header) != name:
-                        break  # omitted, truncated, or unrepresentable path: fail closed
-                    headers = [header]
-                    if status in {"renamed", "copied"} and prev != name:
-                        headers.append(f"# {status} from {prev}")
-                    elif status and status != "modified":
-                        headers.append(f"# {status} file")
-                    if patch:
-                        headers.append(patch)
-                    elif not status or status == "modified":
-                        headers.append(f"# status: {status or 'unknown'} (mode/binary change; raw diff unavailable)")
-                    chunks.append("\n".join(headers))
-                else:
-                    if chunks or skipped or not files:
-                        self._added_files = sorted(set(added_list))
-                        self._diff_incomplete = (
-                            True  # compare JSON omits file modes (symlinks/exec bits); block auto-approve
-                        )
-                        self._pr_diff_cache = ("\n".join(chunks), sorted(set(skipped)))
-                        return self._pr_diff_cache
-            diff = "ERROR: PR diff exceeds GitHub's 20,000 line limit, unable to retrieve diff."
-        else:
-            diff = "ERROR: UNABLE TO RETRIEVE DIFF."
-        self._added_files = []
-        self._diff_incomplete = False
-        self._pr_diff_cache = filter_diff_text(diff)
+        added: set[str] = set()
+        self._pr_diff_cache = filter_diff_text(diff, added, keep)
+        self._added_files = sorted(added)
         return self._pr_diff_cache
 
     def get_pr_head_sha(self) -> str | None:
