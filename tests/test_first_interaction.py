@@ -268,22 +268,23 @@ def test_pr_head_sha_prefers_live_value():
         ("In progress (formatted)", False, True, False),
         ("In progress", False, False, True),
         ("In progress (formatted)", True, False, True),
+        ("In progress (formatted)", True, True, True),
     ],
 )
 def test_pr_diff_is_filtered_at_retrieval(github_api, description, merged, too_large, reviewed):
     """Test every PR diff consumer skips generated files and those only the App formatted, never a copied message's or
-    those a later merge may have reverted.
+    those a merge may have reverted.
     """
     routes, calls = github_api
     pr = {"number": 1, "base": {"sha": "base"}, "head": {"sha": "head"}}
-    names = ("before.py", "after.py", "app.py", "dist/client.js")
+    names = ("before.py", "after.py", "main.py", "app.py", "dist/client.js")
     diff = "\n".join(f"diff --git a/{name} b/{name}\n+{name}" for name in names)
     message = {"message": "Auto-format by https://x"}
     copied = {"sha": "copied", "parents": [{"sha": "base"}], "commit": message}
     commit = {"sha": "fmt", "parents": [{"sha": "opened"}], "commit": message}
     merges = [{"sha": "m", "parents": [{"sha": "fmt"}, {"sha": "main"}], "commit": {"message": "Merge"}}] * merged
     files = [{"filename": n, "status": "modified", "patch": f"+{n}", "additions": 1, "deletions": 0} for n in names]
-    compare = {"diff": diff, "commits": [copied, commit, *merges], "files": files * 75}  # GitHub stops at 300
+    compare = {"diff": diff, "commits": [copied, commit, *merges], "files": files * 60}  # GitHub stops at 300
     replies = iter([(406 if too_large else 200, compare), (200, compare)])
     routes.update(
         {
@@ -295,6 +296,8 @@ def test_pr_diff_is_filtered_at_retrieval(github_api, description, merged, too_l
                 200,
                 {"files": [{"filename": "new.py", "previous_filename": "before.py"}, {"filename": "dist/client.js"}]},
             ),
+            ("get", "repos/org/repo/compare/fmt...fmt"): (200, {"files": []}),
+            ("get", "repos/org/repo/compare/fmt...main"): (200, {"files": [{"filename": "main.py"}]}),
             ("get", "repos/org/repo/compare/fmt...head"): (200, {"files": [{"filename": "after.py"}]}),
         }
     )
@@ -303,7 +306,8 @@ def test_pr_diff_is_filtered_at_retrieval(github_api, description, merged, too_l
     count = len(calls)
     assert event.get_pr_diff() == (text, skipped) and len(calls) == count  # cached
     assert "+before.py" in text and "+after.py" in text
-    assert ("+app.py" in text) is reviewed
+    assert ("+main.py" in text) is reviewed
+    assert ("+app.py" in text) is (description == "In progress")
     assert skipped == ["dist/client.js"]
 
 

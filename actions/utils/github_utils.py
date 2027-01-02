@@ -243,8 +243,8 @@ class Action:
             ):
                 spans.append(f"{start}...{commit['parents'][0]['sha']}")
                 start = sha
-            elif len(commit["parents"]) > 1:
-                start, spans = base, []  # a merge can undo the base branch's changes: review everything up to it
+            elif spans and len(commit["parents"]) > 1:  # a merge can undo what the base branch changed
+                spans += [f"{start}...{parent['sha']}" for parent in commit["parents"]]
         if spans and len(data["commits"]) < 250:  # GitHub lists at most 250
             replies = [self.get(f"{repo}/compare/{span}") for span in (*spans, f"{start}...{head}")]
             files = [r.json().get("files") if r.status_code == 200 else None for r in replies]
@@ -264,8 +264,8 @@ class Action:
                 if len(files) >= 300:  # GitHub lists at most 300 here and 3000 there
                     files = self.paginate(f"{repo}/pulls/{self.pr['number']}/files", hard=True)
                     if len(files) >= 3000 or self.get_pr_head_sha() != head:  # cut off, or a newer commit's
-                        return "ERROR: UNABLE TO RETRIEVE DIFF.", []
-                files = [f for f in files if f["filename"] in keep]
+                        files = None
+                files = files and [f for f in files if f["filename"] in keep]
             if files is not None and (files or keep is not None) and len(files) < 300:
                 chunks, skipped, added_list = [], [], []
                 for f in files:
