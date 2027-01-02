@@ -6,6 +6,7 @@ import http.cookiejar
 import json
 import os
 import re
+import subprocess
 import time
 from itertools import count
 from pathlib import Path
@@ -15,7 +16,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from actions import __version__
-from actions.utils.common_utils import filter_diff_text, parse_diff_path, should_skip_file, split_pr_summary
+from actions.utils.common_utils import filter_diff_text, split_pr_summary
 
 GITHUB_API_URL = "https://api.github.com"
 GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
@@ -60,7 +61,6 @@ class Action:
         self.repository = self.event_data.get("repository", {}).get("full_name")
         self.owner, self.repo_name = self.repository.split("/") if self.repository else (None, None)
         self.headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json"}
-        self.headers_diff = {"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github.v3.diff"}
         self.session = requests.Session()
         self.session.cookies.set_policy(http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))  # thread-safe Bearer
         # Retry transient GitHub failures: connection errors for every method, 429/5xx only for idempotent methods so a
@@ -78,7 +78,6 @@ class Action:
         self.eyes_reaction_id = None
         self._pr_diff_cache = None
         self._added_files = None
-        self._diff_incomplete = False
         self._username_cache = None
         self._default_status = {
             "get": [200, 204],
@@ -211,8 +210,31 @@ class Action:
             return True
         return False
 
+    @staticmethod
+    def git(*args: str, stdin: str = "") -> str:
+        """Run Git in this run's clone."""
+        result = subprocess.run(["git", *args], input=stdin.encode(), capture_output=True, check=True)
+        return result.stdout.decode("utf-8", "replace")
+
+    def get_diff(self, base: str, head: str) -> tuple[str, str]:
+        """Fetch `head`, a commit or tag, into the clone. Return the commit where it left `base` and the diff from it."""
+        url = f"{GITHUB_API_URL}/repos/{self.repository}/compare/{base}...{head}?per_page=1&page=2"  # no file list
+        response = self.get(url, retry_statuses=(404,))  # a push to a fork takes a moment to arrive
+        if response.status_code != 200:
+            return base, "ERROR: UNABLE TO RETRIEVE DIFF."
+        start, depth = response.json()["merge_base_commit"]["sha"], response.json()["ahead_by"] + 1
+        try:
+            shallow = self.git("rev-parse", "--is-shallow-repository").strip() == "true"
+            limit = [f"--depth={depth}"] if shallow else []  # a depth would cut a full clone's history
+            self.git("fetch", "-q", "--no-tags", *limit, f"https://github.com/{self.repository}.git", head)
+            # Attributes come from the start, or a PR's own .gitattributes could hide its code from the review
+            return start, self.git(f"--attr-source={start}", "diff", start, "FETCH_HEAD")
+        except subprocess.CalledProcessError as e:
+            print(f"Git failed: {e.stderr.decode('utf-8', 'replace')}")
+            return base, "ERROR: UNABLE TO RETRIEVE DIFF."
+
     def get_pr_diff(self) -> tuple[str, list[str]]:
-        """Retrieve the live PR once and cache its diff pinned to immutable base and head commits."""
+        """Reload the PR once and cache its diff between immutable base and head commits."""
         if self._pr_diff_cache:
             return self._pr_diff_cache
 
@@ -223,69 +245,34 @@ class Action:
             not original_head or self.pr["head"]["sha"] == original_head
         ):
             self.pr["head"]["sha"] = pushed_sha
-        url = f"{GITHUB_API_URL}/repos/{self.repository}/compare/{self.pr['base']['sha']}...{self.pr['head']['sha']}"
-        # A head just pushed to a fork can briefly 404 on the base repo while propagating asynchronously
-        response = self.get(url, headers=self.headers_diff, retry_statuses=(404,))
-        if response.status_code == 200:
-            diff = response.text or "ERROR: EMPTY DIFF, NO CODE CHANGES IN THIS PR."
-            added: set[str] = set()
-            self._pr_diff_cache = filter_diff_text(diff, added)
-            self._added_files = sorted(added)
-            self._diff_incomplete = False
-            return self._pr_diff_cache
-        if response.status_code == 406:
-            # Lockfile-bloated PRs exceed GitHub's 20,000-line raw diff cap; rebuild from pinned compare JSON patches
-            json_resp = self.get(url)
-            files = json_resp.json().get("files") if json_resp.status_code == 200 else None
-            if isinstance(files, list) and 0 < len(files) < 300:
-                chunks, skipped, added_list = [], [], []
-                for f in files:
-                    if not (name := f.get("filename")):
-                        continue
-                    status = f.get("status")
-                    if status in {"added", "copied"}:
-                        added_list.append(name)
-                    if should_skip_file(name):
-                        skipped.append(name)
-                        continue
-                    patch = f.get("patch")
-                    patch_lines = patch.split("\n") if patch else []
-                    complete = (
-                        isinstance(f.get("additions"), int)
-                        and isinstance(f.get("deletions"), int)
-                        and sum(line.startswith("+") for line in patch_lines) == f["additions"]
-                        and sum(line.startswith("-") for line in patch_lines) == f["deletions"]
-                        if patch
-                        else f.get("changes") == 0
-                    )
-                    header = f"diff --git a/{name} b/{name}"
-                    prev = f.get("previous_filename") or name
-                    if not complete or any(c in name + prev for c in "\r\n") or parse_diff_path(header) != name:
-                        break  # omitted, truncated, or unrepresentable path: fail closed
-                    headers = [header]
-                    if status in {"renamed", "copied"} and prev != name:
-                        headers.append(f"# {status} from {prev}")
-                    elif status and status != "modified":
-                        headers.append(f"# {status} file")
-                    if patch:
-                        headers.append(patch)
-                    elif not status or status == "modified":
-                        headers.append(f"# status: {status or 'unknown'} (mode/binary change; raw diff unavailable)")
-                    chunks.append("\n".join(headers))
-                else:
-                    if chunks:
-                        self._added_files = sorted(set(added_list))
-                        self._diff_incomplete = (
-                            True  # compare JSON omits file modes (symlinks/exec bits); block auto-approve
-                        )
-                        self._pr_diff_cache = ("\n".join(chunks), sorted(set(skipped)))
-                        return self._pr_diff_cache
-            diff = "ERROR: PR diff exceeds GitHub's 20,000 line limit, unable to retrieve diff."
-        else:
-            diff = "ERROR: UNABLE TO RETRIEVE DIFF."
-        self._added_files = []
-        self._diff_incomplete = False
-        self._pr_diff_cache = filter_diff_text(diff)
+        start, diff = self.get_diff(self.pr["base"]["sha"], self.pr["head"]["sha"])
+        self.pr["base"]["sha"] = start
+        # The App formats every file when a PR opens: keep those that differ before its commits or after them. Only its
+        # status proves who made a commit, since anyone can copy the message to hide code from the review
+        log = (
+            ""
+            if diff.startswith("ERROR:")
+            else self.git(
+                "log", "--reverse", "--min-parents=1", "--max-parents=1", "--format=%H %P\t%s", f"{start}..FETCH_HEAD"
+            )
+        )
+        spans, keep, added = [], None, set()
+        for commit in filter(None, log.split("\n")):
+            shas, _, subject = commit.partition("\t")
+            if subject.startswith("Auto-format by ") and any(
+                status["description"] == "In progress (formatted)"
+                for status in self.paginate(
+                    f"{GITHUB_API_URL}/repos/{self.repository}/commits/{shas.split()[0]}/statuses"
+                )
+            ):
+                formatted, before = shas.split()
+                spans.append((start, before))
+                start = formatted
+        if spans:
+            spans.append((start, "FETCH_HEAD"))
+            keep = set("".join(self.git("diff", "-z", "--name-only", "--no-renames", *s) for s in spans).split("\0"))
+        self._pr_diff_cache = filter_diff_text(diff or "ERROR: EMPTY DIFF, NO CODE CHANGES IN THIS PR.", added, keep)
+        self._added_files = sorted(added)
         return self._pr_diff_cache
 
     def get_pr_head_sha(self) -> str | None:

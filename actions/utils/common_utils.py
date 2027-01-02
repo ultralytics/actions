@@ -252,8 +252,12 @@ def parse_diff_path(line: str) -> str | None:
     return match.group(1).rstrip('"') if (match := DIFF_FILE_PATTERN.search(line)) else None
 
 
-def filter_diff_text(diff_text: str, added_files: set[str] | None = None) -> tuple[str, list[str]]:
-    """Filter diff text to exclude lock/generated files, optionally recording all added/copied non-submodule paths."""
+def filter_diff_text(
+    diff_text: str, added_files: set[str] | None = None, keep: set[str] | None = None
+) -> tuple[str, list[str]]:
+    """Filter diff text to exclude lock/generated files and any not in `keep`, optionally recording all added/copied
+    non-submodule paths.
+    """
     if not diff_text or diff_text.startswith("ERROR"):
         return diff_text, []
     filtered_lines, skipped_files = [], set()
@@ -262,10 +266,10 @@ def filter_diff_text(diff_text: str, added_files: set[str] | None = None) -> tup
     for line in diff_text.split("\n"):
         if line.startswith("diff --git"):
             current = parse_diff_path(line)
-            skip_current = bool(current and should_skip_file(current))
+            skip_current = bool(current and (should_skip_file(current) or (keep is not None and current not in keep)))
             in_header = added_files is not None and bool(current)
             if skip_current:
-                skipped_files.add(current)
+                skipped_files.update({current} if keep is None else {current} & keep)
             else:
                 filtered_lines.append(line)
         else:
@@ -278,6 +282,20 @@ def filter_diff_text(diff_text: str, added_files: set[str] | None = None) -> tup
             if not skip_current:
                 filtered_lines.append(line)
     return "\n".join(filtered_lines), sorted(skipped_files)
+
+
+def limit_diff(diff_text: str, max_chars: int) -> tuple[str, bool]:
+    """Return the first 300 files, each up to 1,000 lines and 50,000 characters, and whether anything was left out."""
+    files = []
+    for file in re.split(r"^(?=diff --git )", diff_text, maxsplit=301, flags=re.MULTILINE)[:301]:  # [0] is empty
+        shown = "\n".join(file.split("\n", 1000)[:1000])[:50000]
+        if shown != file:
+            shown = shown.rpartition("\n")[0] + "\n... (rest of this file not shown)\n"
+        files.append(shown)
+    text = "".join(files)
+    if len(text) > max_chars:
+        text = text[:max_chars].rpartition("\n")[0]
+    return text, text != diff_text
 
 
 def _escape_md_path(path: str) -> str:

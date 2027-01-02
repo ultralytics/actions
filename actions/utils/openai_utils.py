@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import requests
 
-from actions.utils.common_utils import check_links_in_string, format_skipped_files_note
+from actions.utils.common_utils import check_links_in_string, format_skipped_files_note, limit_diff
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL")  # Optional OpenAI-compatible Chat Completions endpoint
@@ -185,12 +185,13 @@ def get_pr_summary_prompt(
 ) -> tuple[str, bool]:
     """Return the complete PR summary generation prompt."""
     diff_text, skipped_files = diff
+    diff_text, is_large = limit_diff(diff_text, MAX_PROMPT_CHARS)
     prompt = (
         f"{get_pr_summary_guidelines()}\n\nRepository: {repository}\nPR title: {title}\n"
-        f"PR description:\n{description[:8000]}\n\nPR diff:\n{diff_text[:MAX_PROMPT_CHARS]}"
+        f"PR description:\n{description[:8000]}\n\nPR diff:\n{diff_text}"
     )
     prompt += format_skipped_files_note(skipped_files)
-    return prompt, len(diff_text) > MAX_PROMPT_CHARS
+    return prompt, is_large
 
 
 def _is_anthropic_model(model: str) -> bool:
@@ -979,7 +980,7 @@ def get_pr_open_response(
 ) -> dict:
     """Generate a PR summary and labels in a single API call."""
     diff_text, skipped_files = diff
-    is_large = len(diff_text) > MAX_PROMPT_CHARS
+    diff_text, is_large = limit_diff(diff_text, MAX_PROMPT_CHARS)
 
     filtered_labels = filter_labels(available_labels, current_labels) if available_labels else {}
     labels_str = "\n".join(f"- {name}: {description}" for name, description in filtered_labels.items())
@@ -996,7 +997,7 @@ Repository context: {repository_context or "No additional metadata provided."}
 PR description: {description[:8000] or "No description provided."}
 
 Generate 2 outputs in a single JSON response for the PR titled '{title}' with the following diff:
-{diff_text[:MAX_PROMPT_CHARS]}{format_skipped_files_note(skipped_files)}
+{diff_text}{format_skipped_files_note(skipped_files)}
 
 
 --- FIRST JSON OUTPUT (PR SUMMARY) ---

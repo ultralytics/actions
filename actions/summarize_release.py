@@ -13,19 +13,13 @@ from .utils import (
     filter_diff_text,
     format_skipped_files_note,
     get_response,
+    limit_diff,
     remove_html_comments,
 )
 
 # Environment variables
 CURRENT_TAG = os.getenv("CURRENT_TAG")
 PREVIOUS_TAG = os.getenv("PREVIOUS_TAG")
-
-
-def get_release_diff(event, previous_tag: str, latest_tag: str) -> tuple[str, list[str]]:
-    """Retrieves the differences between two specified Git tags in a GitHub repository."""
-    url = f"{GITHUB_API_URL}/repos/{event.repository}/compare/{previous_tag}...{latest_tag}"
-    r = event.get(url, headers=event.headers_diff)
-    return filter_diff_text(r.text if r.status_code == 200 else f"Failed to get diff: {r.text}")
 
 
 def get_prs_between_tags(event, previous_tag: str, latest_tag: str) -> list:
@@ -177,7 +171,7 @@ def generate_release_summary(
             f"## 🎯 Purpose & Impact (bullet points explaining any benefits and potential impact to users)\n\n\n"
             f"Here's the information about the current PR:\n\n{current_pr_summary}\n\n"
             f"Here's the information about PRs merged between the previous release and this one:\n\n{pr_summaries[:30000]}\n\n"
-            f"Here's the release diff:\n\n{diff_text[:300000]}{format_skipped_files_note(skipped_files)}",
+            f"Here's the release diff:\n\n{limit_diff(diff_text, 300000)[0]}{format_skipped_files_note(skipped_files)}",
         },
     ]
     return get_response(messages) + release_suffix
@@ -196,21 +190,16 @@ def create_github_release(event, tag_name: str, name: str, body: str):
         event.get(f"{url}/tags/{tag_name}", hard=True)
 
 
-def _git(*args: str) -> str:
-    """Run a git command and return stdout."""
-    return subprocess.run(["git", *args], check=True, text=True, capture_output=True).stdout
-
-
 def get_actual_previous_tag(current_tag: str) -> str:
     """Gets the actual previous tag or commit SHA using git, excluding the current tag."""
     try:
-        return _git("describe", "--tags", "--abbrev=0", "--exclude", current_tag).strip()
+        return Action.git("describe", "--tags", "--abbrev=0", "--exclude", current_tag).strip()
     except subprocess.CalledProcessError:
         try:
-            first = _git("rev-list", "--max-parents=0", "HEAD").split()[0]
+            first = Action.git("rev-list", "--max-parents=0", "HEAD").split()[0]
             if (
-                first == _git("rev-parse", "HEAD").strip()
-                and _git("rev-parse", "--is-shallow-repository").strip() == "true"
+                first == Action.git("rev-parse", "HEAD").strip()
+                and Action.git("rev-parse", "--is-shallow-repository").strip() == "true"
             ):
                 fallback = f"{current_tag}~1" if current_tag else "HEAD~1"
                 print(f"Shallow depth-1 clone has no previous tag, using {fallback}")
@@ -239,7 +228,7 @@ def main(*args, **kwargs):
         print(f"Using actual previous tag: {previous_tag}")
 
     # Get the diff between the tags
-    diff = get_release_diff(event, previous_tag, CURRENT_TAG)
+    diff = filter_diff_text(event.get_diff(previous_tag, CURRENT_TAG)[1])
 
     # Get PRs merged between the tags; a release without its PR list beats a failed release
     try:
@@ -255,7 +244,7 @@ def main(*args, **kwargs):
         print(f"Failed to generate summary: {e}")
         summary = "Failed to generate summary."
 
-    commit_message = _git("log", "-1", "--pretty=%B").split("\n")[0].strip()
+    commit_message = Action.git("log", "-1", "--pretty=%B").split("\n")[0].strip()
     create_github_release(event, CURRENT_TAG, f"{CURRENT_TAG} - {commit_message}", summary)
 
 

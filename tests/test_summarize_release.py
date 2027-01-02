@@ -11,30 +11,9 @@ from actions.summarize_release import (
     get_actual_previous_tag,
     get_new_contributors,
     get_prs_between_tags,
-    get_release_diff,
     main,
 )
 from actions.utils import Action
-
-
-def test_get_release_diff():
-    """Test retrieving diff between tags."""
-    mock_event = MagicMock()
-    mock_event.repository = "test/repo"
-    mock_event.headers_diff = {"Accept": "application/vnd.github.v3.diff"}
-
-    # Mock response
-    mock_response = MagicMock()
-    mock_response.status_code = 200
-    mock_response.text = "diff content"
-    mock_event.get.return_value = mock_response
-
-    diff = get_release_diff(mock_event, "v1.0.0", "v1.1.0")
-
-    assert diff == ("diff content", [])
-    mock_event.get.assert_called_once_with(
-        "https://api.github.com/repos/test/repo/compare/v1.0.0...v1.1.0", headers=mock_event.headers_diff
-    )
 
 
 def test_get_prs_between_tags():
