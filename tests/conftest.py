@@ -62,8 +62,8 @@ def github_api(monkeypatch):
             return "".join(f"100644 blob {'a' * 40} 1\t{entry['path']}\0" for entry in tree)
         if "grep" in args:
             raise subprocess.CalledProcessError(1, "git grep")  # no match
-        if args[0] == "diff":
-            data = routes["get", args[1]][1]
+        if "diff" in args:
+            data = routes["get", args[2]][1]
             return data.get("diff", "") if isinstance(data, dict) else data
         return "" if args[0] == "fetch" or "--reverse" in args else real_git(*args)
 

@@ -226,7 +226,8 @@ class Action:
         shallow = self.git("rev-parse", "--is-shallow-repository").strip() == "true"
         limit = [f"--depth={depth}"] if shallow else []  # a depth would cut a full clone's history
         self.git("fetch", "-q", "--no-tags", *limit, f"https://github.com/{self.repository}.git", head)
-        return start, self.git("diff", start, "FETCH_HEAD")
+        # Attributes come from the start, or a PR's own .gitattributes could hide its code from the review
+        return start, self.git(f"--attr-source={start}", "diff", start, "FETCH_HEAD")
 
     def get_pr_diff(self) -> tuple[str, list[str]]:
         """Reload the PR once and cache its diff between immutable base and head commits."""
